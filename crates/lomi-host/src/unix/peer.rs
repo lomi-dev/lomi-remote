@@ -301,6 +301,10 @@ pub(super) fn durable<T>(value: Result<T, StoreError>) -> ResultPeer<T> {
         | StoreError::NotFound
         | StoreError::Invalid => PeerError::Invalid,
         StoreError::Busy | StoreError::NativeWriterBusy => PeerError::Fatal(StepError::Stale),
+        StoreError::Storage => {
+            log_store_cause(&error);
+            PeerError::Fatal(StepError::StoreFailure)
+        }
         error => {
             log_store_cause(&error);
             PeerError::Fatal(StepError::Auth(lomi_host_auth::Error::Sealed))
@@ -320,7 +324,7 @@ pub(super) fn owner_error(error: shared_owner::Error) -> PeerError {
         shared_owner::Error::Store(error) => durable::<()>(Err(error)).err().unwrap(),
         shared_owner::Error::UncertainStore(cause) => {
             log_store_cause(&cause);
-            StepError::Auth(lomi_host_auth::Error::Sealed).into()
+            StepError::StoreFailure.into()
         }
         shared_owner::Error::Domain(_) => StepError::Stale.into(),
     }
@@ -348,7 +352,7 @@ fn retry_owner_turn<T>(
             Err(shared_owner::Error::Domain(_)) => return Err(StepError::Stale.into()),
             Err(shared_owner::Error::UncertainStore(cause)) => {
                 log_store_cause(&cause);
-                return Err(StepError::Auth(lomi_host_auth::Error::Sealed).into());
+                return Err(StepError::StoreFailure.into());
             }
         }
     }
@@ -2603,9 +2607,7 @@ mod owner_turn_retry_tests {
         );
         assert!(matches!(
             uncertain,
-            Err(PeerError::Fatal(StepError::Auth(
-                lomi_host_auth::Error::Sealed
-            )))
+            Err(PeerError::Fatal(StepError::StoreFailure))
         ));
         assert_eq!(attempts.get(), 1);
         assert_eq!(waits.get(), 0);

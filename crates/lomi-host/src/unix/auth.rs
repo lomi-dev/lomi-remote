@@ -58,15 +58,53 @@ fn log_store_cause(cause: &dyn std::fmt::Debug) {
     #[cfg(not(debug_assertions))]
     let _ = cause;
 }
-/// Fatal steps caused by the local store or an uncertain secret-store commit.
-/// Re-opening from durable storage is sound for these; everything else
-/// (revocation, invalid responses, clock rollback, ...) stays explicit-retry.
-fn recoverable_store_failure(error: &lomi_host_auth::Error) -> bool {
-    matches!(
-        error,
-        lomi_host_auth::Error::Sealed
-            | lomi_host_auth::Error::Storage(secrets::Error::CommitUncertain)
-    )
+/// Decide what follows a failed run or re-open. Only a store-class failure
+/// that happened while recovering chains another backoff; everything else
+/// (revocation, invalid responses, clock rollback, inconsistent state, a
+/// first-time failure) needs an explicit retry. A run that stayed up for a
+/// minute resets the backoff, so a flapping store cannot loop tightly.
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    Recover(u32),
+    Explicit,
+}
+fn next_after_failure(recovering: bool, store: bool, ran: Duration, failures: &mut u32) -> Next {
+    if !(recovering && store) {
+        return Next::Explicit;
+    }
+    if ran >= Duration::from_secs(60) {
+        *failures = 0;
+    }
+    let attempt = *failures;
+    *failures = failures.saturating_add(1);
+    Next::Recover(attempt)
+}
+/// Backoff for consecutive contended (Busy) steps, so a held writer cannot spin the worker.
+fn stale_backoff(streak: u32) -> Option<Duration> {
+    let over = streak.checked_sub(8)?;
+    Some(Duration::from_millis(5u64 << over.min(5)).min(Duration::from_millis(100)))
+}
+/// Fatal tail of a failed worker step. Only `StoreFailure` (a transient or
+/// uncertain local store failure, produced at explicit sites) and an uncertain
+/// secret-store commit are marked recoverable; any other error, including every
+/// other `Sealed`, keeps explicit retry.
+fn fail_step(runtime: Runtime<'_>, error: StepError) {
+    let (error, recover) = match error {
+        StepError::StoreFailure => (lomi_host_auth::Error::Sealed, true),
+        StepError::Auth(error) => (
+            error,
+            matches!(
+                error,
+                lomi_host_auth::Error::Storage(secrets::Error::CommitUncertain)
+            ),
+        ),
+        _ => (lomi_host_auth::Error::Sealed, false),
+    };
+    suspend(runtime);
+    auth_failed(runtime.state, error, runtime.gate);
+    if recover && let Ok(mut view) = runtime.state.lock() {
+        view.recover = true;
+    }
 }
 fn recovery_delay(attempt: u32) -> Duration {
     let secs = [2, 5, 15, 60][(attempt as usize).min(3)];
@@ -515,11 +553,11 @@ mod tests {
     use super::super::shared_owner::SharedOwner;
     use super::{
         AuthTransport, DomainError, IdleScheduler, LocalAuthNetwork, LocalAuthPhase,
-        LocalAuthStorage, OwnerError, OwnerOperation, RuntimeWithOperation, StepError, WorkClass,
-        auth_failed, await_explicit_retry, await_recovery, cloud,
-        cloud_step_requests_immediate_pass, initial, read_owner_status_with_busy_retry,
-        read_owner_status_with_busy_retry_and_wait, recoverable_store_failure, recovery_delay,
-        remote_ingress, revoke_step, suspend_expired,
+        LocalAuthStorage, Next, OwnerError, OwnerOperation, RuntimeWithOperation, StepError,
+        WorkClass, await_explicit_retry, await_recovery, cloud, cloud_step_requests_immediate_pass,
+        fail_step, next_after_failure, read_owner_status_with_busy_retry,
+        read_owner_status_with_busy_retry_and_wait, recovery_delay, remote_ingress, revoke_step,
+        stale_backoff, suspend_expired,
     };
     use lomi_host_auth::{Config, HostAuth, Status};
     use lomi_host_store::StoreError;
@@ -2246,46 +2284,191 @@ mod tests {
     }
 
     #[test]
-    fn store_failures_recover_but_revocation_class_errors_do_not() {
+    fn only_store_failures_map_to_the_recoverable_marker() {
         use lomi_host_auth::Error as E;
-        assert!(recoverable_store_failure(&E::Sealed));
-        assert!(recoverable_store_failure(&E::Storage(
-            secrets::Error::CommitUncertain
-        )));
-        for error in [
-            E::InvalidState,
-            E::InvalidBundle,
-            E::ClockRollback,
-            E::InvalidResponse,
-            E::Expired,
-        ] {
-            assert!(!recoverable_store_failure(&error), "{error:?}");
+        // Busy is retried in place; uncertain and storage failures are recoverable.
+        for busy in [StoreError::Busy, StoreError::NativeWriterBusy] {
+            assert!(matches!(
+                StepError::from(OwnerError::Store(busy)),
+                StepError::Stale
+            ));
         }
-        // An uncertain owner commit is fatal (re-open path); plain Busy is not.
-        assert!(matches!(
-            StepError::from(OwnerError::Store(StoreError::Busy)),
-            StepError::Stale
-        ));
-        assert!(matches!(
-            StepError::from(OwnerError::Store(StoreError::NativeWriterBusy)),
-            StepError::Stale
-        ));
         assert!(matches!(
             StepError::from(OwnerError::UncertainStore(StoreError::Busy)),
-            StepError::Auth(E::Sealed)
+            StepError::StoreFailure
         ));
+        assert!(matches!(
+            StepError::from(OwnerError::Store(StoreError::Storage)),
+            StepError::StoreFailure
+        ));
+        // Everything else that used to be Sealed stays Sealed (explicit retry).
+        for error in [
+            OwnerError::Domain(DomainError::Poisoned),
+            OwnerError::Store(StoreError::Invalid),
+            OwnerError::Store(StoreError::SchemaVersion),
+            OwnerError::Store(StoreError::PurgeInProgress),
+        ] {
+            assert!(
+                matches!(StepError::from(error), StepError::Auth(E::Sealed)),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]
-    fn failed_store_state_closes_the_gate_and_marks_recovery() {
-        let state = Mutex::new(initial());
-        let gate = AtomicBool::new(false);
-        auth_failed(&state, lomi_host_auth::Error::Sealed, &gate);
-        assert!(gate.load(Ordering::Acquire));
+    fn backoff_counter_resets_after_a_long_run_and_chains_failed_reopens() {
+        let mut failures = 0;
+        let short = Duration::from_secs(1);
         assert_eq!(
-            state.lock().unwrap().status.phase,
-            LocalAuthPhase::Unavailable
+            next_after_failure(true, true, short, &mut failures),
+            Next::Recover(0)
         );
+        // Re-open fails again while recovering: the next attempt is scheduled.
+        for expected in 1..4 {
+            assert_eq!(
+                next_after_failure(true, true, Duration::ZERO, &mut failures),
+                Next::Recover(expected)
+            );
+        }
+        assert_eq!(failures, 4);
+        // A run that stayed up for a minute starts over.
+        assert_eq!(
+            next_after_failure(true, true, Duration::from_secs(60), &mut failures),
+            Next::Recover(0)
+        );
+        // Not store-class, or not recovering: explicit retry, counter untouched.
+        let before = failures;
+        assert_eq!(
+            next_after_failure(true, false, short, &mut failures),
+            Next::Explicit
+        );
+        assert_eq!(
+            next_after_failure(false, true, short, &mut failures),
+            Next::Explicit
+        );
+        assert_eq!(failures, before);
+    }
+
+    #[test]
+    fn repeated_busy_backs_off_with_a_cap() {
+        assert_eq!(stale_backoff(1), None);
+        assert_eq!(stale_backoff(8), Some(Duration::from_millis(5)));
+        assert_eq!(stale_backoff(9), Some(Duration::from_millis(10)));
+        assert_eq!(stale_backoff(1000), Some(Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn fatal_step_marks_recovery_only_for_store_failures_and_keeps_the_gate_closed() {
+        use lomi_host_auth::Error as E;
+        let cases: [(StepError, bool); 6] = [
+            (StepError::StoreFailure, true),
+            (
+                StepError::Auth(E::Storage(secrets::Error::CommitUncertain)),
+                true,
+            ),
+            // Poisoned and other owner denials arrive as Sealed: no auto-recovery.
+            (
+                StepError::from(OwnerError::Domain(DomainError::Poisoned)),
+                false,
+            ),
+            (StepError::Auth(E::InvalidState), false),
+            (StepError::Auth(E::ClockRollback), false),
+            (StepError::Auth(E::InvalidResponse), false),
+        ];
+        for (error, expected) in cases {
+            let label = format!("{error:?}");
+            with_runtime(|runtime, state, gate| {
+                gate.store(false, Ordering::Release);
+                fail_step(runtime, error);
+                let view = state.lock().unwrap();
+                assert_eq!(view.recover, expected, "{label}");
+                assert_eq!(view.status.phase, LocalAuthPhase::Unavailable);
+                drop(view);
+                assert!(gate.load(Ordering::Acquire), "{label}");
+                if expected {
+                    // The backoff itself must not reopen remote access.
+                    let (_sender, receiver) = mpsc::channel();
+                    assert!(await_recovery(
+                        &receiver,
+                        runtime.stopping,
+                        runtime.retry_requested,
+                        recovery_delay(0)
+                    ));
+                    assert!(gate.load(Ordering::Acquire));
+                }
+            });
+        }
+    }
+
+    fn with_runtime(body: impl FnOnce(super::Runtime<'_>, &Mutex<super::View>, &AtomicBool)) {
+        #[cfg(target_os = "macos")]
+        let temp_root = PathBuf::from("/private/tmp");
+        #[cfg(not(target_os = "macos"))]
+        let temp_root = std::env::temp_dir().canonicalize().unwrap();
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let directory = temp_root.join(format!(
+            "lomi-fail-step-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&directory).unwrap();
+        let mut store =
+            HostStore::open(&directory.join("host.sqlite3"), Limits::default()).unwrap();
+        let identity = store.identity().clone();
+        let runtime_id = store.runtime_id();
+        store.enable_authorization(0).unwrap();
+        let owner = SharedOwner::new(store).unwrap();
+        let profile = directory.join("profile");
+        fs::create_dir(&profile).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let endpoint = Arc::new(
+            super::super::platform::OwnerEndpoint::bind(
+                super::super::platform::OwnerLock::acquire(&profile).unwrap(),
+                super::super::platform::LocalDiscovery {
+                    version: LocalIpcVersion::CURRENT,
+                    profile_id: identity.profile_id,
+                    host_id: identity.host_id,
+                    runtime_id,
+                    build_id: "fail-step-tests".to_owned(),
+                },
+            )
+            .unwrap(),
+        );
+        let setup = Arc::new(super::super::public_configuration::PublicSetup::new(
+            endpoint,
+        ));
+        let stopping = AtomicBool::new(false);
+        let paused = AtomicBool::new(false);
+        let public_io = setup.enter_owned(&paused).unwrap().unwrap();
+        let gate = AtomicBool::new(false);
+        let retry_requested = AtomicBool::new(false);
+        let (_sender, receiver) = mpsc::channel();
+        let cancelled = AtomicBool::new(false);
+        let operation = OwnerOperation::new(Instant::now() + Duration::from_secs(30), &cancelled);
+        let aborted = std::cell::Cell::new(false);
+        let state = Mutex::new(super::initial());
+        let runtime = RuntimeWithOperation {
+            owner: &owner,
+            operation: &operation,
+            public_io: &public_io,
+            state: &state,
+            stopping: &stopping,
+            receiver: &receiver,
+            retry_requested: &retry_requested,
+            gate: &gate,
+            paused: &paused,
+            base: 10,
+            anchor: Instant::now(),
+            aborted: &aborted,
+        };
+        body(runtime, &state, &gate);
+        drop(public_io);
+        drop(setup);
+        drop(owner);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -2380,6 +2563,7 @@ fn start_inner(
         let mut recover: Option<u32> = None;
         let mut failures = 0u32;
         while !stopping.load(Ordering::Acquire) {
+            let recovering = recover.is_some();
             if let Some(attempt) = recover.take() {
                 if !await_recovery(
                     &receiver,
@@ -2438,11 +2622,21 @@ fn start_inner(
                 ),
                 anchor: Instant::now(),
             };
+            // After a recovery backoff, a store-class failure while re-opening
+            // schedules the next backoff instead of waiting for an explicit retry.
+            macro_rules! reopen_failed {
+                ($store:expr) => {
+                    match next_after_failure(recovering, $store, Duration::ZERO, &mut failures) {
+                        Next::Recover(attempt) => recover = Some(attempt),
+                        Next::Explicit => explicit_retry = true,
+                    }
+                };
+            }
             let base = match observed(runtime) {
                 Ok(base) => base,
-                Err(_) => {
+                Err(error) => {
                     set_failed(&state, LocalAuthStorage::Unavailable, &gate);
-                    explicit_retry = true;
+                    reopen_failed!(matches!(error, StepError::StoreFailure));
                     continue;
                 }
             };
@@ -2452,24 +2646,25 @@ fn start_inner(
                 anchor: attempt_anchor,
                 ..runtime
             };
+            // Err(true): the read failed on the store; Err(false): anything else.
             let selected = worker_read!(runtime, owner.auth_selection(&operation))
-                .map_err(|_| ())
+                .map_err(|error| matches!(error, StepError::StoreFailure))
                 .and_then(|snapshot| {
                     snapshot
                         .configuration
                         .map(|c| {
                             configuration(&snapshot.identity, &c)
                                 .map(|trusted| (c, trusted))
-                                .map_err(|_| ())
+                                .map_err(|_| false)
                         })
                         .transpose()
                 });
             let selected = match selected {
                 Ok(value) => value,
-                Err(()) => {
+                Err(store) => {
                     suspend(runtime);
                     set_failed(&state, LocalAuthStorage::Unavailable, &gate);
-                    explicit_retry = true;
+                    reopen_failed!(store);
                     continue;
                 }
             };
@@ -2530,10 +2725,10 @@ fn start_inner(
                                 if runtime.check().is_err() {
                                     continue;
                                 }
-                                if !qualify_cloud_history(runtime, auth.status()) {
+                                if let Err(error) = qualify_cloud_history(runtime, auth.status()) {
                                     suspend(runtime);
                                     set_failed(&state, LocalAuthStorage::Unavailable, &gate);
-                                    explicit_retry = true;
+                                    reopen_failed!(matches!(error, StepError::StoreFailure));
                                     continue;
                                 }
                                 if let Ok(transport) = Transport::new(&trusted) {
@@ -2554,15 +2749,15 @@ fn start_inner(
                                         coordinator.clone(),
                                         suspended_reading,
                                     );
-                                    if state.lock().is_ok_and(|view| view.recover) {
-                                        // A run that stayed up a while is not a tight loop.
-                                        if ran.elapsed() >= Duration::from_secs(60) {
-                                            failures = 0;
-                                        }
-                                        recover = Some(failures);
-                                        failures = failures.saturating_add(1);
-                                    } else {
-                                        explicit_retry = true;
+                                    let store = state.lock().is_ok_and(|view| view.recover);
+                                    match next_after_failure(
+                                        true,
+                                        store,
+                                        ran.elapsed(),
+                                        &mut failures,
+                                    ) {
+                                        Next::Recover(attempt) => recover = Some(attempt),
+                                        Next::Explicit => explicit_retry = true,
                                     }
                                 } else {
                                     set_failed(&state, LocalAuthStorage::Available, &gate);
@@ -2570,8 +2765,9 @@ fn start_inner(
                             }
                             Err(error) => {
                                 suspend(runtime);
+                                let store = matches!(error, lomi_host_auth::Error::Storage(_));
                                 auth_failed(&state, error, &gate);
-                                explicit_retry = true;
+                                reopen_failed!(store);
                             }
                         }
                     }
@@ -2593,16 +2789,15 @@ fn start_inner(
     });
     (handle, worker)
 }
-fn qualify_cloud_history(runtime: Runtime<'_>, status: Status) -> bool {
-    let Ok(history) = worker_read!(runtime, runtime.owner.auth_history(runtime.operation)) else {
-        return false;
-    };
+fn qualify_cloud_history(runtime: Runtime<'_>, status: Status) -> Result<(), StepError> {
+    let history = worker_read!(runtime, runtime.owner.auth_history(runtime.operation))?;
     match status {
         Status::ExchangePrepared | Status::Unconfirmed | Status::Ready | Status::Rotating => {
-            mark_cloud_possible(runtime, history.authorization.generation).is_ok()
+            mark_cloud_possible(runtime, history.authorization.generation)
         }
-        Status::Revoked => true,
-        _ => history.cloud_may_exist == Some(false),
+        Status::Revoked => Ok(()),
+        _ if history.cloud_may_exist == Some(false) => Ok(()),
+        _ => Err(StepError::Rejected),
     }
 }
 fn mark_cloud_possible(runtime: Runtime<'_>, generation: u64) -> Result<(), StepError> {
@@ -3017,6 +3212,10 @@ fn ready_from_existing_worker(
         WorkerReadyError::Store(StoreError::Busy | StoreError::NativeWriterBusy) => {
             StepError::Stale
         }
+        WorkerReadyError::Store(StoreError::Storage) => {
+            log_store_cause(&StoreError::Storage);
+            StepError::StoreFailure
+        }
         WorkerReadyError::Store(error) => {
             log_store_cause(&error);
             StepError::Auth(lomi_host_auth::Error::Sealed)
@@ -3083,6 +3282,10 @@ impl From<OwnerError> for StepError {
                 | DomainError::Deadline
                 | DomainError::Busy,
             ) => Self::Stale,
+            OwnerError::Store(StoreError::Storage) | OwnerError::UncertainStore(_) => {
+                log_store_cause(&error);
+                Self::StoreFailure
+            }
             error => {
                 log_store_cause(&error);
                 Self::Auth(lomi_host_auth::Error::Sealed)
@@ -4035,12 +4238,18 @@ fn run_with_apis_inner(
     } = runtime;
     let mut was_active = match worker_read!(runtime, owner.auth_selection(operation)) {
         Ok(snapshot) => snapshot.verified_generation.is_some(),
-        Err(_) => {
+        Err(error) => {
             set_failed(state, LocalAuthStorage::Unavailable, gate);
+            if matches!(error, StepError::StoreFailure)
+                && let Ok(mut view) = state.lock()
+            {
+                view.recover = true;
+            }
             return;
         }
     };
     let mut verified_generation = None;
+    let mut stale_streak = 0u32;
     let mut cloud = cloud::Worker::default();
     let mut publication_barrier = PublicationBarrier::default();
     let mut peer = peer::Worker::default();
@@ -4870,9 +5079,14 @@ fn run_with_apis_inner(
         match result {
             Err(StepError::Stale) => {
                 immediate_ingress_pass = false;
+                stale_streak = stale_streak.saturating_add(1);
+                if let Some(delay) = stale_backoff(stale_streak) {
+                    let _ = receiver.recv_timeout(delay);
+                }
                 continue;
             }
             Ok(request_immediate) => {
+                stale_streak = 0;
                 immediate_ingress_pass = request_immediate;
                 network(state, LocalAuthNetwork::Available);
             }
@@ -5181,22 +5395,19 @@ fn run_with_apis_inner(
             }
             // Owner denial after a writer failure is mapped to Sealed. That is
             // recoverable in-process: the next pass resets the fence.
-            Err(StepError::Auth(lomi_host_auth::Error::Sealed)) if owner.remote_fence_failed() => {
+            Err(StepError::Auth(lomi_host_auth::Error::Sealed) | StepError::StoreFailure)
+                if owner.remote_fence_failed() =>
+            {
                 continue;
             }
-            Err(StepError::Auth(error)) => {
+            Err(error @ (StepError::Auth(_) | StepError::StoreFailure)) => {
                 #[cfg(debug_assertions)]
-                eprintln!("lomi-host: auth worker step failed: {error}");
+                eprintln!("lomi-host: auth worker step failed: {error:?}");
                 if publication_barrier.is_active() {
                     publication_barrier.reset();
                     ingress.discard();
                 }
-                suspend(runtime);
-                let recover = recoverable_store_failure(&error);
-                auth_failed(state, error, gate);
-                if recover && let Ok(mut view) = state.lock() {
-                    view.recover = true;
-                }
+                fail_step(runtime, error);
                 return;
             }
         }
@@ -5664,6 +5875,8 @@ fn network(state: &Mutex<View>, network: LocalAuthNetwork) {
 #[derive(Debug)]
 enum StepError {
     Auth(lomi_host_auth::Error),
+    /// Transient or uncertain local store failure; the worker may re-open.
+    StoreFailure,
     Http(lomi_host_http::Error),
     ExpiredEnrollment,
     ExpiredRotation,

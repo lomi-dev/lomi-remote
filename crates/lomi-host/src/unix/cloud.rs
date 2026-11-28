@@ -124,7 +124,11 @@ fn cloud_error(error: CloudGetError) -> StepError {
             DomainError::Busy | DomainError::Cancelled | DomainError::Deadline | DomainError::Stale,
         )
         | CloudGetError::Stale
-        | CloudGetError::Store(StoreError::Fenced) => StepError::Stale,
+        | CloudGetError::Store(
+            StoreError::Fenced | StoreError::Busy | StoreError::NativeWriterBusy,
+        ) => StepError::Stale,
+        CloudGetError::Store(StoreError::Storage) => StepError::StoreFailure,
+        // An uncertain cloud read stays fail-closed with an explicit retry.
         _ => lomi_host_auth::Error::Sealed.into(),
     }
 }
@@ -135,7 +139,12 @@ fn publication_error(error: PublicationError) -> StepError {
         PublicationError::Domain(
             DomainError::Busy | DomainError::Cancelled | DomainError::Deadline | DomainError::Stale,
         )
-        | PublicationError::Stale => StepError::Stale,
+        | PublicationError::Stale
+        | PublicationError::Store(StoreError::Busy | StoreError::NativeWriterBusy) => {
+            StepError::Stale
+        }
+        // UncertainStore: the publication may already have reached the cloud and
+        // is never repeated automatically, so it keeps the explicit retry.
         _ => lomi_host_auth::Error::Sealed.into(),
     }
 }

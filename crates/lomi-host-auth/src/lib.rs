@@ -2108,6 +2108,73 @@ mod self_retirement_tests {
         assert_eq!(reopened.rotation_request(NOW + 302).unwrap(), fresh);
     }
 
+    /// Fails `replace` with CommitUncertain; the bytes land only if `persist`.
+    struct UncertainStorage {
+        inner: MemoryStorage,
+        persist: bool,
+    }
+    impl SecretStorage for UncertainStorage {
+        fn status(&self) -> lomi_platform::secrets::ProviderStatus {
+            self.inner.status()
+        }
+        fn load(&self) -> std::result::Result<Option<SecretBundle>, secrets::Error> {
+            self.inner.load()
+        }
+        fn replace(&mut self, bundle: &SecretBundle) -> std::result::Result<(), secrets::Error> {
+            if self.persist {
+                self.inner.replace(bundle)?;
+            }
+            Err(secrets::Error::CommitUncertain)
+        }
+    }
+
+    fn rotation_response(operation: OperationId) -> HostAuthorizationResult {
+        HostAuthorizationResult {
+            account_id: AccountId::try_from(ACCOUNT.to_owned()).unwrap(),
+            host_id: HostId::try_from(HOST.to_owned()).unwrap(),
+            host_authorization_id: HostAuthorizationId::try_from(FAMILY.to_owned()).unwrap(),
+            access: "rotated_access".to_owned().try_into().unwrap(),
+            refresh: "rotated_refresh".to_owned().try_into().unwrap(),
+            rotation_id: operation,
+            expires_in_seconds: DecimalU64(300),
+        }
+    }
+
+    #[test]
+    fn uncertain_rotation_commit_seals_and_reopen_resolves_either_outcome() {
+        for persisted in [false, true] {
+            let config = test_config();
+            let memory = ready_storage(&config);
+            let mut setup = memory.clone();
+            let request = {
+                let mut auth = HostAuth::open(&mut setup, config.clone(), NOW).unwrap();
+                auth.prepare_rotation(NOW).unwrap();
+                auth.rotation_request(NOW + 1).unwrap()
+            };
+            let mut flaky = UncertainStorage {
+                inner: memory.clone(),
+                persist: persisted,
+            };
+            {
+                let mut auth = HostAuth::open(&mut flaky, config.clone(), NOW + 2).unwrap();
+                assert_eq!(
+                    auth.accept_rotation(rotation_response(request.rotation_id), NOW + 2),
+                    Err(Error::Storage(secrets::Error::CommitUncertain))
+                );
+                // The instance is sealed until dropped and re-opened.
+                assert_eq!(auth.rotation_request(NOW + 2), Err(Error::Sealed));
+            }
+            let mut storage = memory.clone();
+            let reopened = HostAuth::open(&mut storage, config, NOW + 3).unwrap();
+            if persisted {
+                assert_eq!(reopened.status(), Status::Ready);
+            } else {
+                assert_eq!(reopened.status(), Status::Rotating);
+                assert_eq!(reopened.rotation_request(NOW + 3).unwrap(), request);
+            }
+        }
+    }
+
     #[test]
     fn exact_retirement_survives_provider_reopen_without_changing_rotation_record() {
         let config = test_config();
