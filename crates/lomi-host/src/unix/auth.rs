@@ -42,8 +42,62 @@ fn owner_local_error(error: OwnerError) -> LocalError {
 fn owner_busy(error: &OwnerError) -> bool {
     matches!(
         error,
-        OwnerError::Domain(DomainError::Busy) | OwnerError::Store(StoreError::Busy)
+        OwnerError::Domain(DomainError::Busy)
+            | OwnerError::Store(StoreError::Busy | StoreError::NativeWriterBusy)
     )
+}
+/// Debug builds only: record the original store/owner error before it is
+/// collapsed into a generic fatal `Sealed`. Variants carry no secrets.
+#[track_caller]
+fn log_store_cause(cause: &dyn std::fmt::Debug) {
+    #[cfg(debug_assertions)]
+    eprintln!(
+        "lomi-host: auth store error {cause:?} at {}",
+        std::panic::Location::caller()
+    );
+    #[cfg(not(debug_assertions))]
+    let _ = cause;
+}
+/// Fatal steps caused by the local store or an uncertain secret-store commit.
+/// Re-opening from durable storage is sound for these; everything else
+/// (revocation, invalid responses, clock rollback, ...) stays explicit-retry.
+fn recoverable_store_failure(error: &lomi_host_auth::Error) -> bool {
+    matches!(
+        error,
+        lomi_host_auth::Error::Sealed
+            | lomi_host_auth::Error::Storage(secrets::Error::CommitUncertain)
+    )
+}
+fn recovery_delay(attempt: u32) -> Duration {
+    let secs = [2, 5, 15, 60][(attempt as usize).min(3)];
+    if cfg!(test) {
+        Duration::from_millis(secs)
+    } else {
+        Duration::from_secs(secs)
+    }
+}
+/// Wait out the backoff. False only when stopping; an explicit retry cuts it short.
+fn await_recovery(
+    receiver: &mpsc::Receiver<Command>,
+    stopping: &AtomicBool,
+    retry_requested: &AtomicBool,
+    delay: Duration,
+) -> bool {
+    let deadline = Instant::now() + delay;
+    loop {
+        if stopping.load(Ordering::Acquire) {
+            return false;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || retry_requested.load(Ordering::Acquire) {
+            return true;
+        }
+        if let Err(mpsc::RecvTimeoutError::Disconnected) =
+            receiver.recv_timeout(left.min(Duration::from_millis(250)))
+        {
+            return false;
+        }
+    }
 }
 // LoginStart reads a config/generation pair before admitting its one writer.
 // If either snapshot is contended, retry the pair under the SAME operation so
@@ -175,6 +229,8 @@ enum Command {
 struct View {
     status: LocalLoginStatus,
     presentation: Option<LocalLoginPresentation>,
+    /// Set with the fatal state when the cause was a local store failure.
+    recover: bool,
 }
 fn initial() -> View {
     View {
@@ -190,6 +246,7 @@ fn initial() -> View {
             refresh_at: None,
         },
         presentation: None,
+        recover: false,
     }
 }
 
@@ -459,12 +516,15 @@ mod tests {
     use super::{
         AuthTransport, DomainError, IdleScheduler, LocalAuthNetwork, LocalAuthPhase,
         LocalAuthStorage, OwnerError, OwnerOperation, RuntimeWithOperation, StepError, WorkClass,
-        await_explicit_retry, cloud, cloud_step_requests_immediate_pass,
-        read_owner_status_with_busy_retry, read_owner_status_with_busy_retry_and_wait,
+        auth_failed, await_explicit_retry, await_recovery, cloud,
+        cloud_step_requests_immediate_pass, initial, read_owner_status_with_busy_retry,
+        read_owner_status_with_busy_retry_and_wait, recoverable_store_failure, recovery_delay,
         remote_ingress, revoke_step, suspend_expired,
     };
     use lomi_host_auth::{Config, HostAuth, Status};
+    use lomi_host_store::StoreError;
     use lomi_host_store::{HostStore, Limits};
+    use lomi_platform::secrets;
     use lomi_platform::secrets::{
         ProviderKind, ProviderStatus, SecretBundle, SecretStorage, StorageState,
     };
@@ -2186,6 +2246,82 @@ mod tests {
     }
 
     #[test]
+    fn store_failures_recover_but_revocation_class_errors_do_not() {
+        use lomi_host_auth::Error as E;
+        assert!(recoverable_store_failure(&E::Sealed));
+        assert!(recoverable_store_failure(&E::Storage(
+            secrets::Error::CommitUncertain
+        )));
+        for error in [
+            E::InvalidState,
+            E::InvalidBundle,
+            E::ClockRollback,
+            E::InvalidResponse,
+            E::Expired,
+        ] {
+            assert!(!recoverable_store_failure(&error), "{error:?}");
+        }
+        // An uncertain owner commit is fatal (re-open path); plain Busy is not.
+        assert!(matches!(
+            StepError::from(OwnerError::Store(StoreError::Busy)),
+            StepError::Stale
+        ));
+        assert!(matches!(
+            StepError::from(OwnerError::Store(StoreError::NativeWriterBusy)),
+            StepError::Stale
+        ));
+        assert!(matches!(
+            StepError::from(OwnerError::UncertainStore(StoreError::Busy)),
+            StepError::Auth(E::Sealed)
+        ));
+    }
+
+    #[test]
+    fn failed_store_state_closes_the_gate_and_marks_recovery() {
+        let state = Mutex::new(initial());
+        let gate = AtomicBool::new(false);
+        auth_failed(&state, lomi_host_auth::Error::Sealed, &gate);
+        assert!(gate.load(Ordering::Acquire));
+        assert_eq!(
+            state.lock().unwrap().status.phase,
+            LocalAuthPhase::Unavailable
+        );
+    }
+
+    #[test]
+    fn recovery_backoff_grows_then_stays_capped_and_is_interruptible() {
+        let delays: Vec<_> = (0..6).map(recovery_delay).collect();
+        assert!(delays.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!(delays[3], delays[5]);
+
+        let (_sender, receiver) = mpsc::channel();
+        let stopping = AtomicBool::new(false);
+        let retry = AtomicBool::new(false);
+        let start = Instant::now();
+        assert!(await_recovery(
+            &receiver,
+            &stopping,
+            &retry,
+            Duration::from_millis(30)
+        ));
+        assert!(start.elapsed() >= Duration::from_millis(30));
+        retry.store(true, Ordering::Release);
+        assert!(await_recovery(
+            &receiver,
+            &stopping,
+            &retry,
+            Duration::from_secs(30)
+        ));
+        stopping.store(true, Ordering::Release);
+        assert!(!await_recovery(
+            &receiver,
+            &stopping,
+            &retry,
+            Duration::from_secs(30)
+        ));
+    }
+
+    #[test]
     fn explicit_retry_wait_still_returns_for_a_requested_retry() {
         let stopping = AtomicBool::new(false);
         let retry_requested = AtomicBool::new(true);
@@ -2239,11 +2375,29 @@ fn start_inner(
         // sleep that happened before a restart is never lost.
         let suspended_at_start = suspended_total();
         let mut explicit_retry = false;
+        // Some(n): the last run died of a local store failure; re-open after
+        // backoff n. `failures` counts consecutive short-lived runs.
+        let mut recover: Option<u32> = None;
+        let mut failures = 0u32;
         while !stopping.load(Ordering::Acquire) {
-            if explicit_retry && !await_explicit_retry(&receiver, &stopping, &retry_requested) {
+            if let Some(attempt) = recover.take() {
+                if !await_recovery(
+                    &receiver,
+                    &stopping,
+                    &retry_requested,
+                    recovery_delay(attempt),
+                ) {
+                    return;
+                }
+            } else if explicit_retry
+                && !await_explicit_retry(&receiver, &stopping, &retry_requested)
+            {
                 return;
             }
             explicit_retry = false;
+            if let Ok(mut view) = state.lock() {
+                view.recover = false;
+            }
             #[cfg(any(unix, windows))]
             let _public_io = match public_setup.enter_owned(&paused) {
                 Ok(Some(guard)) => guard,
@@ -2389,6 +2543,7 @@ fn start_inner(
                                         enabled: true,
                                         channels_enabled: true,
                                     };
+                                    let ran = Instant::now();
                                     run_with_apis_and_coordinator(
                                         &mut auth,
                                         &transport,
@@ -2399,7 +2554,16 @@ fn start_inner(
                                         coordinator.clone(),
                                         suspended_reading,
                                     );
-                                    explicit_retry = true;
+                                    if state.lock().is_ok_and(|view| view.recover) {
+                                        // A run that stayed up a while is not a tight loop.
+                                        if ran.elapsed() >= Duration::from_secs(60) {
+                                            failures = 0;
+                                        }
+                                        recover = Some(failures);
+                                        failures = failures.saturating_add(1);
+                                    } else {
+                                        explicit_retry = true;
+                                    }
                                 } else {
                                     set_failed(&state, LocalAuthStorage::Available, &gate);
                                 }
@@ -2420,7 +2584,7 @@ fn start_inner(
             if stopping.load(Ordering::Acquire) {
                 break;
             }
-            if explicit_retry {
+            if explicit_retry || recover.is_some() {
                 continue;
             }
             // A locked/unavailable selected provider never selects a replacement.
@@ -2850,7 +3014,13 @@ fn ready_from_existing_worker(
         WorkerReadyError::Provider(error) => StepError::Auth(error),
         WorkerReadyError::Http(error) => StepError::Http(error),
         WorkerReadyError::Domain(_) | WorkerReadyError::Stale => StepError::Stale,
-        WorkerReadyError::Store(_) => StepError::Auth(lomi_host_auth::Error::Sealed),
+        WorkerReadyError::Store(StoreError::Busy | StoreError::NativeWriterBusy) => {
+            StepError::Stale
+        }
+        WorkerReadyError::Store(error) => {
+            log_store_cause(&error);
+            StepError::Auth(lomi_host_auth::Error::Sealed)
+        }
     };
 
     let attempt_result = ConfiguredWorkerAttempt::from_existing_worker(
@@ -2904,14 +3074,19 @@ fn ready_from_existing_worker(
 impl From<OwnerError> for StepError {
     fn from(error: OwnerError) -> Self {
         match error {
-            OwnerError::Store(StoreError::Fenced)
+            OwnerError::Store(
+                StoreError::Fenced | StoreError::Busy | StoreError::NativeWriterBusy,
+            )
             | OwnerError::Domain(
                 DomainError::Stale
                 | DomainError::Cancelled
                 | DomainError::Deadline
                 | DomainError::Busy,
             ) => Self::Stale,
-            _ => Self::Auth(lomi_host_auth::Error::Sealed),
+            error => {
+                log_store_cause(&error);
+                Self::Auth(lomi_host_auth::Error::Sealed)
+            }
         }
     }
 }
@@ -5017,7 +5192,11 @@ fn run_with_apis_inner(
                     ingress.discard();
                 }
                 suspend(runtime);
+                let recover = recoverable_store_failure(&error);
                 auth_failed(state, error, gate);
+                if recover && let Ok(mut view) = state.lock() {
+                    view.recover = true;
+                }
                 return;
             }
         }

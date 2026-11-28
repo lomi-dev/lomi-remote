@@ -300,7 +300,11 @@ pub(super) fn durable<T>(value: Result<T, StoreError>) -> ResultPeer<T> {
         | StoreError::ResourceExhausted
         | StoreError::NotFound
         | StoreError::Invalid => PeerError::Invalid,
-        _ => PeerError::Fatal(StepError::Auth(lomi_host_auth::Error::Sealed)),
+        StoreError::Busy | StoreError::NativeWriterBusy => PeerError::Fatal(StepError::Stale),
+        error => {
+            log_store_cause(&error);
+            PeerError::Fatal(StepError::Auth(lomi_host_auth::Error::Sealed))
+        }
     })
 }
 pub(super) fn check_peer_runtime(runtime: Runtime<'_>) -> Result<(), StepError> {
@@ -314,7 +318,8 @@ pub(super) fn check_peer_runtime(runtime: Runtime<'_>) -> Result<(), StepError> 
 pub(super) fn owner_error(error: shared_owner::Error) -> PeerError {
     match error {
         shared_owner::Error::Store(error) => durable::<()>(Err(error)).err().unwrap(),
-        shared_owner::Error::UncertainStore(_) => {
+        shared_owner::Error::UncertainStore(cause) => {
+            log_store_cause(&cause);
             StepError::Auth(lomi_host_auth::Error::Sealed).into()
         }
         shared_owner::Error::Domain(_) => StepError::Stale.into(),
@@ -341,7 +346,8 @@ fn retry_owner_turn<T>(
             | Err(shared_owner::Error::Store(StoreError::Busy)) => wait()?,
             Err(shared_owner::Error::Store(error)) => return durable(Err(error)),
             Err(shared_owner::Error::Domain(_)) => return Err(StepError::Stale.into()),
-            Err(shared_owner::Error::UncertainStore(_)) => {
+            Err(shared_owner::Error::UncertainStore(cause)) => {
+                log_store_cause(&cause);
                 return Err(StepError::Auth(lomi_host_auth::Error::Sealed).into());
             }
         }
