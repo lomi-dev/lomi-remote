@@ -43,6 +43,14 @@ pub(crate) fn embedded_integrity() -> bool {
         && format!("{:x}", Sha256::digest(wasm)) == MODULE_SHA256
 }
 
+/// Compiles the module on a background thread so the first Git read of a Host does not pay for
+/// it (seconds in release, ~40 s in a debug build) while the other first readers wait on it.
+pub(crate) fn warm() -> thread::JoinHandle<()> {
+    thread::spawn(|| {
+        let _ = WasiGitExecutor::embedded();
+    })
+}
+
 const ALLOWED_WASI_IMPORTS: &[&str] = &[
     "args_get",
     "args_sizes_get",
@@ -447,6 +455,8 @@ impl WasiGitExecutor {
             })
     }
 
+    /// Compiles the module on a background thread so the first Git read of a Host does not
+    /// pay for it (seconds in release, ~40 s in a debug build) while holding the `OnceLock`.
     fn load_embedded() -> Result<Self, GitServiceError> {
         let wasm = include_bytes!("../assets/lomi-git-read-worker.wasm");
         if wasm.is_empty() || wasm.len() > MAX_MODULE_BYTES {
@@ -1066,6 +1076,14 @@ pub(crate) fn run_commit(
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::WasiGitExecutor;
+
+    #[test]
+    fn warm_loads_the_shared_executor_once() {
+        super::warm().join().unwrap();
+        let started = std::time::Instant::now();
+        WasiGitExecutor::embedded().expect("warmed executor");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
 
     #[test]
     fn macos_embedded_worker_engine_and_module_load() {

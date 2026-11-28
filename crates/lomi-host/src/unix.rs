@@ -2303,6 +2303,7 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
             )));
     }
     let coordinator = Arc::new(coordinator);
+    lomi_git::warm_embedded_read_worker();
     coordinator.files.protect_host(profile);
     coordinator
         .git_reads

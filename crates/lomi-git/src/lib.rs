@@ -60,6 +60,12 @@ pub fn embedded_read_worker_integrity() -> bool {
     worker::embedded_integrity()
 }
 
+/// Compile the embedded read worker in the background (idempotent), so the first
+/// Git read after Host start does not wait for it.
+pub fn warm_embedded_read_worker() {
+    drop(worker::warm());
+}
+
 /// Cancellation shared by an RPC handler and its Git operation.
 #[derive(Clone, Default)]
 pub struct CancellationToken(Arc<AtomicBool>);
