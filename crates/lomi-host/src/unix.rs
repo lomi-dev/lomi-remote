@@ -80,10 +80,8 @@ mod remote_files_watch;
 mod remote_git;
 mod remote_git_mutations;
 mod remote_namespace_effect;
-mod remote_operations;
 mod remote_terminal;
 mod remote_terminal_lifecycle;
-mod remote_terminal_rename;
 mod rpc;
 mod tunnel_authz;
 mod tunnel_consent;
@@ -217,7 +215,6 @@ struct Coordinator {
     logs: diagnostics::DiagnosticLogRing,
     clients: Mutex<Option<operator::ClientObservation>>,
     diagnostic_auth: Mutex<Option<(LocalAuthPhase, LocalAuthStorage, LocalAuthNetwork)>>,
-    started_git_terminal: Mutex<Option<shared_owner::StartedGitContinuation>>,
     owner: Arc<shared_owner::SharedOwner>,
     deferred_completions: Arc<Mutex<rpc::CompletionQueue>>,
     auth: Mutex<Option<auth::Handle>>,
@@ -250,7 +247,6 @@ impl Coordinator {
             logs: diagnostics::DiagnosticLogRing::default(),
             clients: Mutex::new(None),
             diagnostic_auth: Mutex::new(None),
-            started_git_terminal: Mutex::new(None),
             owner: shared_owner::SharedOwner::new(store)?,
             deferred_completions: Arc::new(Mutex::new(rpc::CompletionQueue::new())),
             auth: Mutex::new(None),
@@ -267,31 +263,6 @@ impl Coordinator {
             #[cfg(target_os = "macos")]
             native_evidence: Mutex::new(None),
         })
-    }
-    // This slot transports an opaque existing writer capability to local IPC;
-    // it does not admit work. The terminal-only owner turn checks the actual
-    // core and current descriptor on every callback, even for a retained clone.
-    fn set_started_git_terminal_continuation(
-        &self,
-        active: Option<shared_owner::StartedGitContinuation>,
-    ) -> Result<(), LocalError> {
-        let mut slot = self
-            .started_git_terminal
-            .try_lock()
-            .map_err(|_| LocalError::Unavailable)?;
-        *slot = active;
-        Ok(())
-    }
-    fn started_git_terminal_continuation(
-        &self,
-    ) -> Result<Option<shared_owner::StartedGitContinuation>, LocalError> {
-        if self.stopping.load(Ordering::Acquire) {
-            return Err(LocalError::Unavailable);
-        }
-        self.started_git_terminal
-            .try_lock()
-            .map(|slot| slot.clone())
-            .map_err(|_| LocalError::Unavailable)
     }
     fn workspace_lock(&self, id: WorkspaceId) -> Result<Arc<Mutex<()>>, LocalError> {
         namespace_runtime::workspace_lock(&self.workspace_locks, id)

@@ -17,6 +17,12 @@ pub const RECEIPT_RETENTION_SECONDS: u64 = 24 * 60 * 60;
 pub const REPLAY_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_FRAMES_PER_CHANNEL: u64 = 1_000_000;
 pub const PLATFORM_QUALIFIED: bool = false;
+/// One logical message (a request, a response or a stream message).
+pub const MAX_MESSAGE_LEN: usize = 1_048_576;
+/// One encrypted frame's plaintext.
+pub const MAX_PLAINTEXT_FRAME_LEN: usize = 16_384;
+/// The payload one frame carries once its 32-byte header is counted.
+pub const MAX_FRAGMENT_PAYLOAD_LEN: usize = MAX_PLAINTEXT_FRAME_LEN - 32;
 macro_rules! bounded {
     ($name:ident, $min:expr, $max:expr) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

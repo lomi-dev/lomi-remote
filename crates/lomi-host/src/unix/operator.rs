@@ -75,11 +75,6 @@ impl Coordinator {
             logs_available: logs.is_some(),
         })
     }
-    pub(super) fn observe_clients(&self, count: u32, valid_until: Instant) {
-        if let Ok(mut observation) = self.clients.lock() {
-            *observation = Some(ClientObservation { count, valid_until });
-        }
-    }
 
     fn connected_clients(&self) -> Option<u32> {
         self.clients

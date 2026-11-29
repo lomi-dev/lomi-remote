@@ -57,48 +57,6 @@ fn fault(code: ErrorCode) -> RemoteError {
     RemoteError::new(code, false, Effect::None, ErrorDetails::empty(), None)
         .expect("static safe error")
 }
-/// A failure that happened strictly BEFORE anything was journaled or executed
-/// and that discloses nothing beyond the workspace view the consumer can already
-/// read. Only these codes may be answered with an ordinary error response; every
-/// other failure keeps the closed withhold-and-dispose behavior.
-pub(super) fn pre_effect_rejection(error: RemoteError) -> Option<RemoteError> {
-    (error.effect() == Effect::None
-        && matches!(
-            error.code(),
-            ErrorCode::StaleEpoch
-                | ErrorCode::RevisionConflict
-                | ErrorCode::ResourceNotFound
-                | ErrorCode::InvalidArgument
-                | ErrorCode::SessionExited
-                | ErrorCode::UnsupportedCapability
-                | ErrorCode::HostBusy
-                | ErrorCode::ResourceExhausted
-        ))
-    .then_some(error)
-}
-/// Ordinary-response form of a Store refusal that happened before any journal
-/// write; closed (withhold) when the code is not a safe pre-effect refusal.
-pub(super) fn stored_rejection(
-    error: StoreError,
-) -> Result<RemoteError, super::shared_owner::RemoteRenameError> {
-    pre_effect_rejection(stored(error)).ok_or(super::shared_owner::RemoteRenameError::Closed)
-}
-pub(super) fn revision_conflict(
-    expected: lomi_remote_protocol::DecimalU64,
-    actual: lomi_remote_protocol::DecimalU64,
-) -> RemoteError {
-    RemoteError::new(
-        ErrorCode::RevisionConflict,
-        false,
-        Effect::None,
-        ErrorDetails::Revision(RevisionErrorDetails {
-            expected_revision: expected,
-            actual_revision: actual,
-        }),
-        None,
-    )
-    .expect("static safe error")
-}
 pub(super) fn stored(error: StoreError) -> RemoteError {
     fault(match error {
         StoreError::NotFound => ErrorCode::ResourceNotFound,
@@ -291,23 +249,14 @@ impl ConnectionState {
     pub(super) fn next_event(&mut self, operation: &Operation<'_>) -> Option<LocalStreamEvent> {
         operation.check().ok()?;
         self.prune_leases();
-        let active = if self.subscriptions.is_empty() {
-            Ok(None)
-        } else {
-            self.coordinator.started_git_terminal_continuation()
-        };
         self.stream_turn = !self.stream_turn;
         if self.stream_turn
             && let Some(event) = self.streams.next(&self.coordinator, operation)
         {
             return Some(event);
         }
-        match active {
-            Ok(Some(active)) => self.next_terminal_event(operation, Some(&active)),
-            Ok(None) => self.next_terminal_event(operation, None),
-            Err(_) => None,
-        }
-        .or_else(|| self.streams.next(&self.coordinator, operation))
+        self.next_terminal_event(operation)
+            .or_else(|| self.streams.next(&self.coordinator, operation))
     }
     pub(super) fn acknowledge_stream(
         &mut self,
@@ -315,11 +264,7 @@ impl ConnectionState {
     ) -> Result<LocalResult, LocalError> {
         self.streams.acknowledge(ack)
     }
-    fn next_terminal_event(
-        &mut self,
-        operation: &Operation<'_>,
-        active: Option<&super::shared_owner::StartedGitContinuation>,
-    ) -> Option<LocalStreamEvent> {
+    fn next_terminal_event(&mut self, operation: &Operation<'_>) -> Option<LocalStreamEvent> {
         // Rotation persists across calls. Active assemblies share one aggregate
         // 8 MiB budget; finish those before allocating the next serialized delta.
         let assembling = self.subscriptions.values().any(|s| s.stream.is_some());
@@ -328,27 +273,10 @@ impl ConnectionState {
             let Some(subscription) = self.subscriptions.get(&key) else {
                 continue;
             };
-            let terminal = subscription.terminal.clone();
             let has_emission = subscription.stream.is_some();
             self.schedule.push_back(key.clone());
             if assembling && !has_emission {
                 continue;
-            }
-            if let Some(active) = active {
-                let coordinator = self.coordinator.clone();
-                let current = match with_started_git_terminal_current(
-                    &coordinator,
-                    operation,
-                    active,
-                    &terminal,
-                    |current| Ok(current()),
-                ) {
-                    Ok(current) => current,
-                    Err(_) => continue,
-                };
-                if !current {
-                    continue;
-                }
             }
             let subscription = self.subscriptions.get_mut(&key)?;
             let subscription_id: SubscriptionId = key.clone().try_into().ok()?;
@@ -513,36 +441,6 @@ impl ConnectionState {
             .map_err(terminal)?;
         self.register_attachment(context, attachment)
     }
-    fn attach_started_git(
-        &mut self,
-        context: TerminalContext,
-        operation: &Operation<'_>,
-        active: &super::shared_owner::StartedGitContinuation,
-    ) -> Result<TerminalSnapshotMetadata, RemoteError> {
-        if self.subscriptions.len() >= SUBSCRIPTIONS {
-            return Err(fault(ErrorCode::ResourceExhausted));
-        }
-        let coordinator = self.coordinator.clone();
-        let connection = self.connection.clone();
-        let attachment = with_started_git_terminal_current(
-            &coordinator,
-            operation,
-            active,
-            &context,
-            |current| {
-                coordinator
-                    .terminals
-                    .attach_checked(
-                        context.session_id,
-                        context.session_epoch,
-                        &connection,
-                        current,
-                    )
-                    .map_err(terminal)
-            },
-        )?;
-        self.register_attachment(context, attachment)
-    }
     fn register_attachment(
         &mut self,
         context: TerminalContext,
@@ -660,69 +558,6 @@ fn check_terminal(
         return Err(fault(ErrorCode::StaleEpoch));
     }
     Ok(())
-}
-
-/// Run one local terminal operation under the exact StartedGit owner snapshot.
-/// The terminal Core callback only samples the retained Domain guard and local
-/// descriptor; the Store handle is dropped before this function reaches Core.
-fn with_started_git_terminal_current<T>(
-    coordinator: &Coordinator,
-    operation: &Operation<'_>,
-    active: &super::shared_owner::StartedGitContinuation,
-    context: &TerminalContext,
-    effect: impl FnOnce(&mut dyn FnMut() -> bool) -> Result<T, RemoteError>,
-) -> Result<T, RemoteError> {
-    let actor = coordinator
-        .workspace_lock(context.workspace.workspace_id)
-        .map_err(|_| fault(ErrorCode::ServiceUnavailable))?;
-    let _actor = actor_lock(&actor, operation)?;
-    let turn = owner_call(operation, || {
-        coordinator
-            .owner
-            .try_started_git_local_terminal_turn(operation, active, context)
-    })
-    .map_err(owner_fault)?;
-    let mut current = || turn.terminal_current();
-    effect(&mut current)
-}
-
-/// Convert the retained owner turn to its lock free watch before a PTY call.
-/// The workspace actor remains serialized, while no Domain/Store guard crosses
-/// a blocking terminal input or resize syscall.
-fn with_started_git_terminal_io_current<T>(
-    coordinator: &Coordinator,
-    operation: &Operation<'_>,
-    active: &super::shared_owner::StartedGitContinuation,
-    context: &TerminalContext,
-    effect: impl FnOnce(&mut dyn FnMut() -> bool) -> Result<T, RemoteError>,
-) -> Result<T, RemoteError> {
-    let actor = coordinator
-        .workspace_lock(context.workspace.workspace_id)
-        .map_err(|_| fault(ErrorCode::ServiceUnavailable))?;
-    let _actor = actor_lock(&actor, operation)?;
-    let turn = owner_call(operation, || {
-        coordinator
-            .owner
-            .try_started_git_local_terminal_turn(operation, active, context)
-    })
-    .map_err(owner_fault)?;
-    let watch = turn.into_io_watch();
-    let mut current = || watch.terminal_current();
-    effect(&mut current)
-}
-
-fn is_terminal_call(call: &RpcCall) -> bool {
-    matches!(
-        call,
-        RpcCall::TerminalAttach(_)
-            | RpcCall::TerminalSnapshot(_)
-            | RpcCall::TerminalAck(_)
-            | RpcCall::TerminalClaim(_)
-            | RpcCall::TerminalRenew(_)
-            | RpcCall::TerminalRelease(_)
-            | RpcCall::TerminalInput(_)
-            | RpcCall::TerminalResize(_)
-    )
 }
 
 /// Owner-loop observation, independent of connection/view activity. Never hold
@@ -851,13 +686,6 @@ fn execute(
     connection.prune_leases();
     if coordinator.stopping.load(Ordering::Acquire) {
         return Err(fault(ErrorCode::ServiceUnavailable));
-    }
-    if is_terminal_call(&call)
-        && let Some(active) = coordinator
-            .started_git_terminal_continuation()
-            .map_err(|_| fault(ErrorCode::ServiceUnavailable))?
-    {
-        return execute_started_git_terminal(coordinator, connection, call, operation, &active);
     }
     match call {
         RpcCall::WorkspaceGet(params) => Ok(RpcResult::WorkspaceGet(
@@ -1195,231 +1023,6 @@ fn execute(
     }
 }
 
-fn execute_started_git_terminal(
-    coordinator: &Coordinator,
-    connection: &mut ConnectionState,
-    call: RpcCall,
-    operation: &Operation<'_>,
-    active: &super::shared_owner::StartedGitContinuation,
-) -> Result<RpcResult, RemoteError> {
-    match call {
-        RpcCall::TerminalAttach(params) => connection
-            .attach_started_git(params.terminal, operation, active)
-            .map(RpcResult::TerminalAttach),
-        RpcCall::TerminalSnapshot(params) => connection
-            .attach_started_git(params.terminal, operation, active)
-            .map(RpcResult::TerminalSnapshot),
-        RpcCall::TerminalAck(params) => {
-            let context = params.terminal.clone();
-            with_started_git_terminal_current(coordinator, operation, active, &context, |current| {
-                let sub = connection
-                    .subscriptions
-                    .get(&String::from(params.subscription_id.clone()))
-                    .filter(|sub| sub.terminal == context)
-                    .ok_or_else(|| fault(ErrorCode::ResyncRequired))?;
-                if sub
-                    .sent_through
-                    .is_none_or(|sent| params.through_seq.0.0 > sent)
-                {
-                    return Err(fault(ErrorCode::ResyncRequired));
-                }
-                sub.attachment
-                    .acknowledge_checked(
-                        &connection.connection,
-                        params.through_seq.0.0,
-                        &mut *current,
-                    )
-                    .map_err(terminal)?;
-                Ok(RpcResult::TerminalAck(TerminalAckResult {
-                    subscription_id: params.subscription_id,
-                    through_seq: params.through_seq,
-                }))
-            })
-        }
-        RpcCall::TerminalClaim(params) => {
-            let context = params.terminal.clone();
-            with_started_git_terminal_current(coordinator, operation, active, &context, |current| {
-                let sub = connection
-                    .subscriptions
-                    .get(&String::from(params.subscription_id.clone()))
-                    .filter(|sub| sub.terminal == context)
-                    .ok_or_else(|| fault(ErrorCode::ResyncRequired))?;
-                if sub
-                    .sent_through
-                    .is_none_or(|sent| params.rendered_through_seq.0.0 > sent)
-                {
-                    return Err(fault(ErrorCode::ResyncRequired));
-                }
-                sub.attachment
-                    .acknowledge_checked(
-                        &connection.connection,
-                        params.rendered_through_seq.0.0,
-                        &mut *current,
-                    )
-                    .map_err(terminal)?;
-                if connection
-                    .leases
-                    .values()
-                    .filter(|(target, _)| target.session_id != context.session_id)
-                    .count()
-                    >= SUBSCRIPTIONS
-                {
-                    return Err(fault(ErrorCode::ResourceExhausted));
-                }
-                let lease = coordinator
-                    .terminals
-                    .claim_checked(
-                        context.session_id,
-                        context.session_epoch,
-                        &connection.connection,
-                        &mut *current,
-                    )
-                    .map_err(terminal)?;
-                connection
-                    .leases
-                    .retain(|_, (target, _)| target.session_id != context.session_id);
-                let result = lease_result(context.clone(), &lease);
-                connection
-                    .leases
-                    .insert(lease.wire_token(), (context.clone(), lease));
-                Ok(RpcResult::TerminalClaim(result))
-            })
-        }
-        RpcCall::TerminalRenew(params) => {
-            let context = params.terminal.clone();
-            with_started_git_terminal_current(coordinator, operation, active, &context, |current| {
-                let lease = connection.lease(&context, &params.lease)?;
-                let renewed = coordinator
-                    .terminals
-                    .renew_checked(
-                        context.session_id,
-                        context.session_epoch,
-                        &connection.connection,
-                        &lease,
-                        current,
-                    )
-                    .map_err(terminal)?;
-                let result = lease_result(context.clone(), &renewed);
-                connection
-                    .leases
-                    .insert(renewed.wire_token(), (context.clone(), renewed));
-                Ok(RpcResult::TerminalRenew(result))
-            })
-        }
-        RpcCall::TerminalRelease(params) => {
-            let context = params.terminal.clone();
-            with_started_git_terminal_current(coordinator, operation, active, &context, |current| {
-                let lease = connection.lease(&context, &params.lease)?;
-                coordinator
-                    .terminals
-                    .release_checked(
-                        context.session_id,
-                        context.session_epoch,
-                        &connection.connection,
-                        &lease,
-                        current,
-                    )
-                    .map_err(terminal)?;
-                connection.leases.remove(&lease.wire_token());
-                Ok(RpcResult::TerminalRelease(TerminalReleaseResult {
-                    terminal: context.clone(),
-                    released: true,
-                }))
-            })
-        }
-        RpcCall::TerminalInput(params) => {
-            let context = params.terminal.clone();
-            with_started_git_terminal_io_current(
-                coordinator,
-                operation,
-                active,
-                &context,
-                |current| {
-                    let lease = connection.lease(&context, &params.lease)?;
-                    before_deadline(operation)?;
-                    let receipt = coordinator
-                        .terminals
-                        .input(
-                            context.session_id,
-                            context.session_epoch,
-                            &connection.connection,
-                            &lease,
-                            params.input_id.0,
-                            params.input_seq.0.0,
-                            &params.bytes.0,
-                            || current(),
-                        )
-                        .map_err(|error| {
-                            if error == lomi_terminal::Error::SequenceConflict
-                                && operation.check().is_err()
-                            {
-                                fault(ErrorCode::DeadlineExceeded)
-                            } else {
-                                terminal(error)
-                            }
-                        })?;
-                    if receipt.accepted_bytes == 0 && operation.check().is_err() {
-                        return Err(fault(ErrorCode::DeadlineExceeded));
-                    }
-                    Ok(RpcResult::TerminalInput(
-                        InputReceipt::new(
-                            context.session_id,
-                            context.session_epoch,
-                            params.input_id,
-                            params.input_seq.0,
-                            InputBytes::new(receipt.submitted_bytes as u64)
-                                .map_err(|_| fault(ErrorCode::InvalidArgument))?,
-                            InputBytes::new(receipt.accepted_bytes as u64)
-                                .map_err(|_| fault(ErrorCode::InvalidArgument))?,
-                        )
-                        .map_err(|_| fault(ErrorCode::ServiceUnavailable))?,
-                    ))
-                },
-            )
-        }
-        RpcCall::TerminalResize(params) => {
-            let context = params.terminal.clone();
-            with_started_git_terminal_io_current(
-                coordinator,
-                operation,
-                active,
-                &context,
-                |current| {
-                    let lease = connection.lease(&context, &params.lease)?;
-                    before_deadline(operation)?;
-                    coordinator
-                        .terminals
-                        .resize(
-                            context.session_id,
-                            context.session_epoch,
-                            &connection.connection,
-                            &lease,
-                            params.resize_seq.0.0,
-                            params.rows.0 as u16,
-                            params.columns.0 as u16,
-                            || current(),
-                        )
-                        .map_err(|error| {
-                            if error == lomi_terminal::Error::SequenceConflict
-                                && operation.check().is_err()
-                            {
-                                fault(ErrorCode::DeadlineExceeded)
-                            } else {
-                                terminal(error)
-                            }
-                        })?;
-                    Ok(RpcResult::TerminalResize(TerminalResizeResult {
-                        terminal: context.clone(),
-                        resize_seq: params.resize_seq,
-                        columns: params.columns,
-                        rows: params.rows,
-                    }))
-                },
-            )
-        }
-        _ => Err(fault(ErrorCode::UnsupportedCapability)),
-    }
-}
 fn mutation(call: &RpcCall) -> &MutationContext {
     match call {
         RpcCall::TerminalCreate(p) => &p.mutation,
@@ -2004,39 +1607,6 @@ fn plan(call: &RpcCall, project: &ProjectRecord) -> Result<Plan, RemoteError> {
         result,
     })
 }
-/// Plan a remote lifecycle call against the LOCAL project record. The only
-/// translation is the verified remote workspace context on `expected_session`
-/// to the stored local one; everything else (ids, epochs, profile) must match
-/// the stored descriptor exactly, so a stale or foreign session stays stale.
-pub(super) fn plan_remote(
-    call: &RpcCall,
-    project: &ProjectRecord,
-    remote: &lomi_remote_protocol::WorkspaceContext,
-) -> Result<Plan, RemoteError> {
-    fn localize(
-        expected: &mut Option<TerminalContext>,
-        project: &ProjectRecord,
-        remote: &lomi_remote_protocol::WorkspaceContext,
-    ) -> Result<(), RemoteError> {
-        if let Some(target) = expected {
-            if target.workspace != *remote {
-                return Err(fault(ErrorCode::StaleEpoch));
-            }
-            target.workspace = project.state.context.clone();
-        }
-        Ok(())
-    }
-    let mut local = call.clone();
-    match &mut local {
-        RpcCall::TerminalCreate(_) | RpcCall::TerminalSplit(_) => {}
-        RpcCall::TerminalClose(params) => localize(&mut params.expected_session, project, remote)?,
-        RpcCall::TerminalRestart(params) => {
-            localize(&mut params.expected_session, project, remote)?
-        }
-        _ => return Err(fault(ErrorCode::UnsupportedCapability)),
-    }
-    plan(&local, project)
-}
 fn validate_shell(profile: &DefaultShellProfile) -> Result<(), RemoteError> {
     let path = &profile.executable;
     let metadata = path
@@ -2442,20 +2012,15 @@ pub(super) struct CompletionSlot<'a> {
 }
 enum CompletionCoordinator<'a> {
     Borrowed(&'a Coordinator),
-    Owned(std::sync::Arc<Coordinator>),
 }
 impl CompletionCoordinator<'_> {
     fn queue(&self) -> &Mutex<CompletionQueue> {
-        match self {
-            Self::Borrowed(coordinator) => &coordinator.deferred_completions,
-            Self::Owned(coordinator) => &coordinator.deferred_completions,
-        }
+        let Self::Borrowed(coordinator) = self;
+        &coordinator.deferred_completions
     }
     fn coordinator(&self) -> &Coordinator {
-        match self {
-            Self::Borrowed(coordinator) => coordinator,
-            Self::Owned(coordinator) => coordinator,
-        }
+        let Self::Borrowed(coordinator) = self;
+        coordinator
     }
 }
 impl<'a> CompletionSlot<'a> {
@@ -2479,31 +2044,6 @@ impl<'a> CompletionSlot<'a> {
         queue.slots[index] = CompletionSlotState::Reserved(workspace);
         Ok(Self {
             coordinator: CompletionCoordinator::Borrowed(coordinator),
-            index,
-        })
-    }
-    /// Cross-turn reservation for an encrypted remote mutation. It owns the
-    /// coordinator Arc so a failed durable completion can retain its actual
-    /// permit without a self-reference into the connection state.
-    pub(super) fn reserve_owned(
-        coordinator: std::sync::Arc<Coordinator>,
-        operation: &Operation<'_>,
-        workspace: WorkspaceId,
-    ) -> Result<CompletionSlot<'static>, RemoteError> {
-        before_deadline(operation)?;
-        let mut queue = coordinator
-            .deferred_completions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let index = queue
-            .slots
-            .iter()
-            .position(|slot| matches!(slot, CompletionSlotState::Free))
-            .ok_or_else(|| fault(ErrorCode::ResourceExhausted))?;
-        queue.slots[index] = CompletionSlotState::Reserved(workspace);
-        drop(queue);
-        Ok(CompletionSlot {
-            coordinator: CompletionCoordinator::Owned(coordinator),
             index,
         })
     }

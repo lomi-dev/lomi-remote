@@ -6,9 +6,8 @@
 use crate::rpc::{DisplayText, EncodedPathId, PaneState, SplitAxis, TerminalDimension, text_type};
 use crate::{
     ApplicationMajor, CapabilitySet, ChatMessageId, ChatModelId, ChatPermissions, ChatProviderId,
-    ChatThreadId, ChatTitle, DecimalU64, PaneId, RequestId, RuntimeId, SessionEpoch, TabId,
-    TimeoutMs, WorkspaceEpoch, WorkspaceId,
-    message_framing::{MAX_MESSAGE_LEN, MAX_PLAINTEXT_FRAME_LEN},
+    ChatThreadId, ChatTitle, DecimalU64, MAX_MESSAGE_LEN, MAX_PLAINTEXT_FRAME_LEN, PaneId,
+    RequestId, RuntimeId, SessionEpoch, TabId, TimeoutMs, WorkspaceEpoch, WorkspaceId,
     rpc::{BoundedList, RpcCall, RpcResult, dto},
 };
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};

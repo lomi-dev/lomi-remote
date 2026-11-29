@@ -1,6 +1,6 @@
 //! Remote 1.0 Host uplink (plan-1.0 P2.1/P2.14/P2.15): one WebSocket to the relay
-//! `/relay` path that replaces the periodic HTTP heartbeat and the two pending
-//! polls, and carries `publication.put` and `token.update`.
+//! `/relay` path that replaces the periodic HTTP heartbeat and carries
+//! `publication.put` and `token.update`.
 //!
 //! The uplink is subordinate to the actor. It holds no credential of its own and
 //! decides nothing: the actor keeps calling the same `DataTransport` methods with
@@ -51,10 +51,6 @@ const MIN_LEASE_MS: u64 = FRESHNESS_MS;
 const HALF_OPEN: Duration = Duration::from_secs(15);
 /// A cached runtime read is only granted this long after the actor's rotation point.
 const CACHED_READ_TTL: Duration = Duration::from_secs(2);
-/// How long after the last peer-scope HTTP call or wake hint heartbeats stay on HTTP.
-const PEER_ACTIVE: Duration = Duration::from_secs(30);
-/// A peer read needs an HTTP heartbeat this recent (the server's freshness is 5 s).
-const HTTP_FRESH: Duration = Duration::from_secs(3);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
 const CALL_TIMEOUT: Duration = Duration::from_secs(12);
@@ -127,23 +123,11 @@ struct State {
     desired: Option<Desired>,
     live: Option<Live>,
     jobs: VecDeque<Arc<Job>>,
-    /// Wake hints: [channels, pairings]. A set flag means the next pending read must hit HTTP.
-    fetch: [bool; 2],
-    /// Peer (pairing/channel) traffic is on HTTP until here. Those routes still require the
-    /// server's 5 s freshness, which only HTTP heartbeats keep continuous (the relay's batched
-    /// write leaves gaps), so heartbeats stay on HTTP while peers are active (until P3).
-    peer_until: Option<Instant>,
-    http_heartbeat_at: Option<Instant>,
     /// The actor's worker-unit rotation read may be served from the link until here.
     cached_read_until: Option<Instant>,
     /// Bumped by `link_reset` (system sleep): a running link older than this is closed.
     reset_gen: u64,
     thread: bool,
-}
-impl State {
-    fn peer_active(&self, now: Instant) -> bool {
-        self.peer_until.is_some_and(|until| now < until)
-    }
 }
 struct Shared {
     contract_hash: String,
@@ -358,7 +342,7 @@ fn heartbeat_on(
     let st = lock(&sh.state);
     let live = st.live.as_ref()?;
     let now = Instant::now();
-    if !live.usable(&binding, now) || st.peer_active(now) {
+    if !live.usable(&binding, now) {
         return None;
     }
     Some(HeartbeatResult {
@@ -411,7 +395,6 @@ fn runtime_get_on(sh: &Shared, host: HostId) -> Option<HostRuntimeGetResult> {
     let (live, desired) = (st.live.as_ref()?, st.desired.as_ref()?);
     let host_text = String::from(host);
     if live.binding != desired.binding
-        || st.peer_active(Instant::now())
         || live.binding.host != host_text
         || !live.usable(&desired.binding, Instant::now())
     {
@@ -441,60 +424,10 @@ pub(crate) fn note_runtime_get(result: &HostRuntimeGetResult) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Pending {
-    Channels = 0,
-    Pairings = 1,
-}
-#[derive(PartialEq, Eq)]
-pub(crate) enum Gate {
-    /// Uplink off or not usable: plain HTTP, as before.
-    Http,
-    /// Uplink usable and no wake hint: answer "nothing pending" without a request.
-    Skip,
-    /// A wake hint (or an unfinished read): do the HTTP read and report back.
-    Fetch,
-}
-pub(crate) fn pending_gate(kind: Pending) -> Gate {
-    shared().map_or(Gate::Http, |sh| pending_gate_on(sh, kind))
-}
-fn pending_gate_on(sh: &Shared, kind: Pending) -> Gate {
-    let mut st = lock(&sh.state);
-    let usable = match (st.live.as_ref(), st.desired.as_ref()) {
-        (Some(live), Some(d)) => live.usable(&d.binding, Instant::now()),
-        _ => false,
-    };
-    if !usable {
-        return Gate::Http;
-    }
-    if !st.fetch[kind as usize] {
-        return Gate::Skip;
-    }
-    // A hint: peer routes need server freshness, so heartbeats go to HTTP from now on and the
-    // read waits (its hint is kept) until one has just succeeded.
-    let now = Instant::now();
-    st.peer_until = Some(now + PEER_ACTIVE);
-    if st
-        .http_heartbeat_at
-        .is_some_and(|at| now.saturating_duration_since(at) <= HTTP_FRESH)
-    {
-        st.fetch[kind as usize] = false;
-        Gate::Fetch
-    } else {
-        Gate::Skip
-    }
-}
-/// Any peer-scope HTTP call (pairing, channel, ticket, admission): keep heartbeats on HTTP.
-pub(crate) fn note_peer_http() {
-    if let Some(sh) = shared() {
-        lock(&sh.state).peer_until = Some(Instant::now() + PEER_ACTIVE);
-    }
-}
 /// A heartbeat that really went to the server.
 pub(crate) fn note_http_heartbeat(started: Instant, lease_ms: u64) {
     if let Some(sh) = shared() {
         let mut st = lock(&sh.state);
-        st.http_heartbeat_at = Some(Instant::now());
         if let Some(live) = st.live.as_mut() {
             live.lease_until = live
                 .lease_until
@@ -510,14 +443,6 @@ pub(crate) fn note_http_publication() {
         live.publication_seq = None;
     }
 }
-/// After a `Gate::Fetch` read: keep reading until the server says empty, so a
-/// proposal already fetched but not yet handled is never forgotten.
-pub(crate) fn pending_done(kind: Pending, empty_ok: bool) {
-    if let (Some(sh), false) = (shared(), empty_ok) {
-        lock(&sh.state).fetch[kind as usize] = true;
-    }
-}
-
 /// `publication.put` over the link, or `None` to use HTTP. Same single-attempt rule as
 /// HTTP: no replay, and an uncertain outcome is `OutcomeUnknown` so the actor reconciles.
 pub(crate) fn publication(
@@ -868,7 +793,6 @@ struct Session {
 enum Effect {
     /// `authority.fresh`, with the relay-confirmed server lease left (ms) if it carried one.
     Fresh(Option<u64>),
-    Wake(Pending),
     Device(tunnels::DeviceEvent),
     TokenAcked,
     /// The server's publication sequence after our publication: known, or lost track of.
@@ -968,8 +892,6 @@ impl Session {
                         .and_then(Value::as_str)
                         .and_then(|s| s.parse().ok()),
                 )],
-                "channel.pending" => vec![Effect::Wake(Pending::Channels)],
-                "pairing.pending" => vec![Effect::Wake(Pending::Pairings)],
                 "host.revoked" => vec![
                     Effect::Device(tunnels::DeviceEvent::HostRevoked),
                     Effect::Close,
@@ -1197,8 +1119,6 @@ fn connect_and_drive(
             token_current: current,
             publication_seq: Some(ready.publication_seq),
         });
-        // Once on every connect: whatever arrived while the link was down.
-        st.fetch = [true, true];
     }
     apply_device(
         sh,
@@ -1276,10 +1196,6 @@ fn drive(
                                 live.lease_until = now + Duration::from_millis(ms);
                             }
                         }
-                    }
-                    Effect::Wake(kind) => {
-                        st.fetch[kind as usize] = true;
-                        st.peer_until = Some(Instant::now() + PEER_ACTIVE);
                     }
                     Effect::Published(seq) => {
                         if let Some(live) = st.live.as_mut() {

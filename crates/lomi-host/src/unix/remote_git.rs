@@ -7,16 +7,12 @@
 use lomi_git::{CancellationToken, GitService, GitServiceError, RequestControl};
 use lomi_remote_protocol::{
     Effect, ErrorCode, ErrorDetails, RemoteError, WorkspaceContext, WorkspaceId,
-    rpc::{RpcCall, RpcRequest, RpcResponse, RpcResult},
+    rpc::{RpcCall, RpcResult},
 };
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, mpsc},
     task::Poll,
     thread::{self, JoinHandle},
     time::Instant,
@@ -172,13 +168,10 @@ impl Reads {
         let cancellation = CancellationToken::new();
         let control = RequestControl::with_deadline(cancellation.clone(), deadline);
         let (sender, receiver) = mpsc::sync_channel(1);
-        let completed = Arc::new(AtomicBool::new(false));
-        let completion = Completion(completed.clone());
         let worker_cancelled = cancellation.clone();
         let handle = thread::Builder::new()
             .name("lomi-git-read".to_owned())
             .spawn(move || {
-                let _completion = completion;
                 if worker_cancelled.is_cancelled() || Instant::now() >= deadline {
                     return;
                 }
@@ -192,7 +185,6 @@ impl Reads {
         Ok(Read {
             cancellation,
             receiver,
-            completed,
         })
     }
 }
@@ -217,20 +209,9 @@ impl Drop for Reads {
 pub(super) struct Read {
     cancellation: CancellationToken,
     receiver: mpsc::Receiver<Result<RpcResult, RemoteError>>,
-    completed: Arc<AtomicBool>,
-}
-
-struct Completion(Arc<AtomicBool>);
-impl Drop for Completion {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
 }
 
 impl Read {
-    pub(super) fn is_ready(&self) -> bool {
-        self.completed.load(Ordering::Acquire)
-    }
     /// Poll after checking the original operation and current authority. No
     /// result, including an error, is an authorization to send a response.
     pub(super) fn poll(&mut self) -> Poll<Result<RpcResult, RemoteError>> {
@@ -280,61 +261,6 @@ fn execute(
 fn fault(code: ErrorCode) -> RemoteError {
     RemoteError::new(code, false, Effect::None, ErrorDetails::empty(), None)
         .expect("static Git error")
-}
-
-/// Keep the complete envelope within the logical-message budget. The worker's
-/// independent stdout bound does not bound JSON escaping in the RPC envelope.
-pub(super) fn encode_response(
-    request: &RpcRequest,
-    result: Result<RpcResult, RemoteError>,
-) -> Result<Vec<u8>, serde_json::Error> {
-    struct Output {
-        bytes: Vec<u8>,
-        exhausted: bool,
-    }
-    impl std::io::Write for Output {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if bytes.len()
-                > lomi_remote_protocol::message_framing::MAX_MESSAGE_LEN
-                    .saturating_sub(self.bytes.len())
-            {
-                self.exhausted = true;
-                return Err(std::io::Error::other("Git response exceeds framing limit"));
-            }
-            self.bytes.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let error_response = |error| RpcResponse::Error {
-        v: request.v,
-        request_id: request.request_id.clone(),
-        operation_id: None,
-        error,
-    };
-    let response = match result {
-        Ok(result) => RpcResponse::Result {
-            v: request.v,
-            request_id: request.request_id.clone(),
-            result,
-        },
-        Err(error) => error_response(error),
-    };
-    let mut output = Output {
-        bytes: Vec::new(),
-        exhausted: false,
-    };
-    match serde_json::to_writer(&mut output, &response) {
-        // The encoder also bounds allocation capacity. Vec growth may reserve
-        // more than the admitted bytes, especially for long unescaped strings.
-        Ok(()) => Ok(output.bytes.into_boxed_slice().into_vec()),
-        Err(_) if output.exhausted => {
-            serde_json::to_vec(&error_response(fault(ErrorCode::ResourceExhausted)))
-        }
-        Err(error) => Err(error),
-    }
 }
 
 fn map_error(error: GitServiceError) -> RemoteError {

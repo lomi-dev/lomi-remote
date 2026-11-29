@@ -4,10 +4,10 @@
 //! the protocol, so JavaScript clients never lose precision.
 //! `chat.thread.get` results share the 1 MiB logical message cap with every other
 //! response; the schema cannot bound the total, so the Host trims pages to fit.
-use crate::message_framing::{MAX_FRAGMENT_PAYLOAD_LEN, MAX_MESSAGE_LEN};
 use crate::rpc::{BoundedList, DisplayText, PageLimit, SubscriptionId, dto, text_type};
 use crate::streams::ResyncReason;
 use crate::{DecimalU64, Method, OperationId};
+use crate::{MAX_FRAGMENT_PAYLOAD_LEN, MAX_MESSAGE_LEN};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 

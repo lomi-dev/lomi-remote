@@ -7,7 +7,7 @@
 use lomi_git::{
     CancellationToken, GitCredentialProvider, GitPushOutcome, GitService, GitServiceError,
     PreparedGitFetch, PreparedGitMutation, PreparedGitPull, PreparedGitPullMutation,
-    PreparedGitPush, PublishedGitMutation, RequestControl,
+    PreparedGitPush, RequestControl,
 };
 use lomi_remote_protocol::{
     Effect, ErrorCode, ErrorDetails, RemoteError, WorkspaceContext, ipc::LocalAuthConfiguration,
@@ -15,11 +15,7 @@ use lomi_remote_protocol::{
 };
 use std::{
     path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, mpsc},
     task::Poll,
     thread::{self, JoinHandle},
     time::Instant,
@@ -107,13 +103,10 @@ impl Mutations {
         let cancellation = CancellationToken::new();
         let control = RequestControl::with_deadline(cancellation.clone(), deadline);
         let (sender, receiver) = mpsc::sync_channel(1);
-        let completed = Arc::new(AtomicBool::new(false));
-        let worker_completed = completed.clone();
         let worker_cancelled = cancellation.clone();
         let handle = thread::Builder::new()
             .name("lomi-git-mutation-prepare".to_owned())
             .spawn(move || {
-                let _completion = Completion(worker_completed);
                 if worker_cancelled.is_cancelled() || Instant::now() >= deadline {
                     return;
                 }
@@ -127,119 +120,7 @@ impl Mutations {
         Ok(PrepareJob {
             cancellation,
             receiver,
-            completed,
             transferred: false,
-        })
-    }
-
-    fn spawn_step<T: Send + 'static>(
-        &self,
-        cancellation: CancellationToken,
-        control: RequestControl,
-        deadline: Instant,
-        run: impl FnOnce(RequestControl) -> Result<T, GitServiceError> + Send + 'static,
-    ) -> Result<StepJob<T>, RemoteError> {
-        if cancellation.is_cancelled() || Instant::now() >= deadline {
-            return Err(fault(ErrorCode::DeadlineExceeded));
-        }
-        let mut workers = self
-            .workers
-            .lock()
-            .map_err(|_| fault(ErrorCode::HostBusy))?;
-        let mut index = 0;
-        while index < workers.len() {
-            if workers[index].handle.is_finished() {
-                let worker = workers.swap_remove(index);
-                let _ = worker.handle.join();
-            } else {
-                index += 1;
-            }
-        }
-        if workers.len() >= MAX_WORKERS {
-            return Err(fault(ErrorCode::HostBusy));
-        }
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let completed = Arc::new(AtomicBool::new(false));
-        let worker_completed = completed.clone();
-        let worker_cancelled = cancellation.clone();
-        let control = control.clone();
-        let handle = thread::Builder::new()
-            .name("lomi-git-mutation-step".to_owned())
-            .spawn(move || {
-                let _completion = Completion(worker_completed);
-                if worker_cancelled.is_cancelled() || Instant::now() >= deadline {
-                    return;
-                }
-                let _ = sender.send(run(control));
-            })
-            .map_err(|_| fault(ErrorCode::HostBusy))?;
-        workers.push(Worker {
-            cancellation: cancellation.clone(),
-            handle,
-        });
-        Ok(StepJob {
-            cancellation,
-            receiver,
-            completed,
-            transferred: false,
-        })
-    }
-
-    pub(super) fn start_publish(
-        &self,
-        publication: PreparedGitPublication,
-        cancellation: CancellationToken,
-        control: RequestControl,
-        deadline: Instant,
-        gate: super::owner_domain::RemoteGitWriterGate,
-    ) -> Result<StepJob<PublishedGitMutation>, RemoteError> {
-        let phase_cancelled = cancellation.clone();
-        self.spawn_step(cancellation, control, deadline, move |control| {
-            publication.publish_guarded(&control, || {
-                !phase_cancelled.is_cancelled() && gate.current()
-            })
-        })
-    }
-
-    pub(super) fn start_network(
-        &self,
-        operation: PreparedGitOperation,
-        cancellation: CancellationToken,
-        control: RequestControl,
-        deadline: Instant,
-        credentials: Arc<dyn GitCredentialProvider>,
-        gate: super::owner_domain::RemoteGitWriterGate,
-    ) -> Result<StepJob<NetworkResult>, RemoteError> {
-        let phase_cancelled = cancellation.clone();
-        self.spawn_step(cancellation, control, deadline, move |control| {
-            operation.dispatch_network(&control, credentials.as_ref(), || {
-                if !phase_cancelled.is_cancelled() && gate.current() {
-                    Ok(())
-                } else {
-                    Err(GitServiceError::Cancelled)
-                }
-            })
-        })
-    }
-
-    pub(super) fn start_capture(
-        &self,
-        published: PublishedGitMutation,
-        cancellation: CancellationToken,
-        control: RequestControl,
-        deadline: Instant,
-        gate: super::owner_domain::RemoteGitWriterGate,
-    ) -> Result<StepJob<lomi_remote_protocol::RepoStateToken>, RemoteError> {
-        let phase_cancelled = cancellation.clone();
-        self.spawn_step(cancellation, control.clone(), deadline, move |control| {
-            if phase_cancelled.is_cancelled() || !gate.current() {
-                return Err(GitServiceError::MutationOutcomeUnknown);
-            }
-            let token = published.capture_state_token(&control)?;
-            if phase_cancelled.is_cancelled() || !gate.current() {
-                return Err(GitServiceError::MutationOutcomeUnknown);
-            }
-            Ok(token)
         })
     }
 }
@@ -262,29 +143,10 @@ impl Drop for Mutations {
 pub(super) struct PrepareJob {
     cancellation: CancellationToken,
     receiver: mpsc::Receiver<Result<PreparedGitOperation, RemoteError>>,
-    completed: Arc<AtomicBool>,
     transferred: bool,
-}
-
-pub(super) struct StepJob<T> {
-    cancellation: CancellationToken,
-    receiver: mpsc::Receiver<Result<T, GitServiceError>>,
-    completed: Arc<AtomicBool>,
-    transferred: bool,
-}
-
-struct Completion(Arc<AtomicBool>);
-impl Drop for Completion {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
 }
 
 impl PrepareJob {
-    pub(super) fn is_ready(&self) -> bool {
-        self.completed.load(Ordering::Acquire)
-    }
-
     pub(super) fn cancellation(&self) -> CancellationToken {
         self.cancellation.clone()
     }
@@ -313,35 +175,6 @@ impl Drop for PrepareJob {
     }
 }
 
-impl<T> StepJob<T> {
-    pub(super) fn is_ready(&self) -> bool {
-        self.completed.load(Ordering::Acquire)
-    }
-
-    pub(super) fn poll(&mut self) -> Poll<Result<T, GitServiceError>> {
-        match self.receiver.try_recv() {
-            Ok(result) => {
-                if result.is_ok() {
-                    self.transferred = true;
-                }
-                Poll::Ready(result)
-            }
-            Err(mpsc::TryRecvError::Empty) => Poll::Pending,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Poll::Ready(Err(GitServiceError::ExecutorUnavailable))
-            }
-        }
-    }
-}
-
-impl<T> Drop for StepJob<T> {
-    fn drop(&mut self) {
-        if !self.transferred {
-            self.cancellation.cancel();
-        }
-    }
-}
-
 /// Opaque prepared operation. Network methods have not dispatched yet.
 pub(super) enum PreparedGitOperation {
     Publish(PreparedGitMutation),
@@ -353,12 +186,6 @@ pub(super) enum PreparedGitOperation {
 pub(super) enum PreparedGitPublication {
     IndexOrCommit(PreparedGitMutation),
     Pull(PreparedGitPullMutation),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum GitMutationEffect {
-    Published,
-    Push(GitPushOutcome),
 }
 
 impl PreparedGitOperation {
@@ -396,13 +223,6 @@ impl PreparedGitOperation {
             Self::Publish(_) => Err(GitServiceError::UnsupportedCapability),
         }
     }
-
-    pub(super) fn publication(self) -> Result<PreparedGitPublication, GitServiceError> {
-        match self {
-            Self::Publish(mutation) => Ok(PreparedGitPublication::IndexOrCommit(mutation)),
-            _ => Err(GitServiceError::UnsupportedCapability),
-        }
-    }
 }
 
 pub(super) enum NetworkResult {
@@ -414,17 +234,6 @@ pub(super) enum NetworkResult {
 }
 
 impl PreparedGitPublication {
-    pub(super) fn publish_guarded(
-        self,
-        control: &RequestControl,
-        current_gate: impl Fn() -> bool,
-    ) -> Result<PublishedGitMutation, GitServiceError> {
-        match self {
-            Self::IndexOrCommit(mutation) => mutation.publish_guarded(control, current_gate),
-            Self::Pull(pull) => pull.publish_guarded(control, current_gate),
-        }
-    }
-
     pub(super) fn publish_for_receipt_guarded(
         self,
         control: &RequestControl,

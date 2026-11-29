@@ -22,7 +22,7 @@ mod relay;
 mod resolver;
 pub mod uplink;
 pub use data::{DataFailure, DataTransport, RemoteApiOrigin};
-pub use relay::{RelayConnection, RelayTransport, relay_bytes_read};
+pub use relay::{RelayConnection, RelayTransport};
 
 const REQUEST_LIMIT: usize = 16 * 1024;
 const RESPONSE_LIMIT: usize = 32 * 1024;

@@ -148,19 +148,11 @@ fn ready_must_match_the_actor_binding() {
 }
 
 #[test]
-fn events_map_to_wake_hints_and_close() {
+fn events_map_to_effects_and_close() {
     let mut s = Session::new(Zeroizing::new(TOKEN.into()));
     assert!(matches!(
         s.on_frame(event("authority.fresh"))[..],
         [Effect::Fresh(None)]
-    ));
-    assert!(matches!(
-        s.on_frame(event("channel.pending"))[..],
-        [Effect::Wake(Pending::Channels)]
-    ));
-    assert!(matches!(
-        s.on_frame(event("pairing.pending"))[..],
-        [Effect::Wake(Pending::Pairings)]
     ));
     assert!(matches!(
         s.on_frame(event("host.revoked"))[..],
@@ -304,45 +296,6 @@ fn heartbeat_is_served_only_for_the_admitted_runtime_and_a_fresh_link() {
     lock(&sh.state).live.as_mut().unwrap().last_fresh =
         Instant::now() - FRESH_MAX_AGE - Duration::from_millis(50);
     assert!(heartbeat_on(sh, host_id(), &runtime_binding(), &access(TOKEN)).is_none());
-}
-
-#[test]
-fn pending_reads_skip_http_until_a_wake_hint_and_a_fresh_http_heartbeat() {
-    let sh = leaked();
-    assert!(
-        pending_gate_on(sh, Pending::Channels) == Gate::Http,
-        "down: legacy polling"
-    );
-    go_live(sh, TOKEN);
-    assert!(pending_gate_on(sh, Pending::Channels) == Gate::Skip);
-    assert!(
-        !lock(&sh.state).peer_active(Instant::now()),
-        "idle: no peer window"
-    );
-    // channel.pending arrived (or the link just connected)
-    lock(&sh.state).fetch = [true, false];
-    assert!(
-        pending_gate_on(sh, Pending::Pairings) == Gate::Skip,
-        "a channel hint does not wake pairings"
-    );
-    // the hint opens the peer window but the read waits for an HTTP heartbeat
-    assert!(pending_gate_on(sh, Pending::Channels) == Gate::Skip);
-    assert!(lock(&sh.state).peer_active(Instant::now()));
-    assert!(lock(&sh.state).fetch[0], "the hint is kept");
-    assert!(
-        heartbeat_on(sh, host_id(), &runtime_binding(), &access(TOKEN)).is_none(),
-        "peers active: the heartbeat goes to the server"
-    );
-    lock(&sh.state).http_heartbeat_at = Some(Instant::now());
-    assert!(pending_gate_on(sh, Pending::Channels) == Gate::Fetch);
-    assert!(
-        pending_gate_on(sh, Pending::Channels) == Gate::Skip,
-        "one hint, one read"
-    );
-    // the window ends: heartbeats and runtime reads come from the link again
-    lock(&sh.state).peer_until = Some(Instant::now() - Duration::from_secs(1));
-    assert!(heartbeat_on(sh, host_id(), &runtime_binding(), &access(TOKEN)).is_some());
-    assert!(runtime_get_on(sh, host_id()).is_some());
 }
 
 #[test]

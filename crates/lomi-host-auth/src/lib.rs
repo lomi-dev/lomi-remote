@@ -30,11 +30,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-mod channel;
-pub mod peer_policy;
-pub use channel::{
-    HostChannelAdmissionV3, HostChannelV3, HostResponderHandshakeV3, PublicHostIdentity,
-};
+mod identity;
+pub use identity::PublicHostIdentity;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {

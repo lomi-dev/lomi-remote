@@ -14,10 +14,9 @@ use lomi_remote_protocol::{
     ChatKind, ChatMessage, ChatMessageContent, ChatMessageId, ChatMessageState, ChatModel,
     ChatModelId, ChatName, ChatPermissions, ChatProvider, ChatProviderId, ChatRole,
     ChatSnapshotPart, ChatStopReason, ChatStreamFrame, ChatStreamText, ChatThread, ChatThreadId,
-    ChatTitle, ChatWorkspaceMode, DecimalU64, Effect, ErrorCode, ErrorDetails, RemoteError,
-    WorkspaceId,
+    ChatTitle, ChatWorkspaceMode, DecimalU64, Effect, ErrorCode, ErrorDetails,
+    MAX_FRAGMENT_PAYLOAD_LEN, RemoteError, WorkspaceId,
     ipc::ChatLevel,
-    message_framing::MAX_FRAGMENT_PAYLOAD_LEN,
     rpc::{BoundedList, DisplayText, RpcCall, RpcResult, SubscriptionId},
     streams::ResyncReason,
 };
@@ -225,7 +224,7 @@ fn prefix(text: &str, max: usize) -> &str {
 /// `thread.get` page stay below the 1 MiB logical cap even after JSON escaping.
 const MESSAGE_JSON_BUDGET: usize = 900 * 1024;
 /// Largest encoded `thread.get` page (the response envelope adds well under 64 KiB).
-const PAGE_JSON_BUDGET: usize = lomi_remote_protocol::message_framing::MAX_MESSAGE_LEN - 64 * 1024;
+const PAGE_JSON_BUDGET: usize = lomi_remote_protocol::MAX_MESSAGE_LEN - 64 * 1024;
 
 fn escaped_len(c: char) -> usize {
     match c {
@@ -2555,7 +2554,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
                 .map(|m| serde_json::to_vec(m).unwrap().len())
                 .sum();
             assert!(
-                total + 600 < lomi_remote_protocol::message_framing::MAX_MESSAGE_LEN,
+                total + 600 < lomi_remote_protocol::MAX_MESSAGE_LEN,
                 "{unit:?} {total}"
             );
         }

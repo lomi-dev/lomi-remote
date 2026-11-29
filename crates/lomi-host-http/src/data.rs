@@ -21,7 +21,6 @@ pub(super) fn encode_bounded<T: Serialize>(value: &T, limit: usize) -> Result<Ze
 }
 
 const LARGE: usize = 1024 * 1024;
-const PAIRING_RESPONSE: usize = 128 * 1024;
 
 /// Canonical data-route failures, separate from credential endpoint semantics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,8 +31,6 @@ pub enum DataFailure {
     ResourceNotFound,
     StaleEpoch,
     HostBusy,
-    IdempotencyConflict,
-    ResourceExhausted,
     OutcomeUnknown,
     ServiceUnavailable,
 }
@@ -46,8 +43,6 @@ impl DataFailure {
             Self::ResourceNotFound => ErrorCode::ResourceNotFound,
             Self::StaleEpoch => ErrorCode::StaleEpoch,
             Self::HostBusy => ErrorCode::HostBusy,
-            Self::IdempotencyConflict => ErrorCode::IdempotencyConflict,
-            Self::ResourceExhausted => ErrorCode::ResourceExhausted,
             Self::OutcomeUnknown => ErrorCode::OutcomeUnknown,
             Self::ServiceUnavailable => ErrorCode::ServiceUnavailable,
         }
@@ -60,10 +55,7 @@ impl DataFailure {
         }
     }
     pub fn retryable(self) -> bool {
-        matches!(
-            self,
-            Self::HostBusy | Self::ResourceExhausted | Self::ServiceUnavailable
-        )
+        matches!(self, Self::HostBusy | Self::ServiceUnavailable)
     }
     pub(super) fn safe_code(self) -> &'static str {
         match self {
@@ -73,17 +65,10 @@ impl DataFailure {
             Self::ResourceNotFound => "HOST_HTTP_DATA_RESOURCE_NOT_FOUND",
             Self::StaleEpoch => "HOST_HTTP_DATA_STALE_EPOCH",
             Self::HostBusy => "HOST_HTTP_DATA_HOST_BUSY",
-            Self::IdempotencyConflict => "HOST_HTTP_DATA_IDEMPOTENCY_CONFLICT",
-            Self::ResourceExhausted => "HOST_HTTP_DATA_RESOURCE_EXHAUSTED",
             Self::OutcomeUnknown => "HOST_HTTP_DATA_OUTCOME_UNKNOWN",
             Self::ServiceUnavailable => "HOST_HTTP_DATA_SERVICE_UNAVAILABLE",
         }
     }
-}
-#[derive(Clone, Copy)]
-pub(super) enum Scope {
-    Runtime,
-    Peer,
 }
 
 /// An explicitly pinned Remote API origin, distinct from the identity origin.
@@ -181,7 +166,6 @@ impl DataTransport {
             &format!("/v2/remote/hosts/{}/runtime", String::from(host)),
             access,
             RESPONSE_LIMIT,
-            Scope::Runtime,
         )?;
         crate::uplink::note_runtime_get(&result);
         Ok(result)
@@ -210,7 +194,6 @@ impl DataTransport {
             access,
             LARGE,
             RESPONSE_LIMIT,
-            Scope::Runtime,
         )
     }
     pub fn heartbeat(
@@ -231,7 +214,6 @@ impl DataTransport {
             access,
             LARGE,
             RESPONSE_LIMIT,
-            Scope::Runtime,
         );
         if let Ok(r) = &result {
             crate::uplink::note_http_heartbeat(started, r.lease_ms.0);
@@ -256,153 +238,17 @@ impl DataTransport {
             access,
             LARGE,
             RESPONSE_LIMIT,
-            Scope::Runtime,
         );
         // Success or not, the server's sequence moved or may have: the link's copy is stale.
         crate::uplink::note_http_publication();
         result
-    }
-    /// Pending reads may commit tombstones. A failed GET does not imply no effect.
-    pub fn pairing_pending(
-        &self,
-        host: HostId,
-        access: &HostAccessCredential,
-    ) -> Result<PairingPendingResult> {
-        use crate::uplink::{Gate, Pending};
-        let gate = crate::uplink::pending_gate(Pending::Pairings);
-        if gate == Gate::Skip {
-            return Ok(PairingPendingResult {
-                pairings: PendingPairings::try_from(Vec::new()).map_err(|_| Error::Request)?,
-            });
-        }
-        let result: Result<PairingPendingResult> = self.data_get(
-            &format!("/v2/remote/hosts/{}/pairings/pending", String::from(host)),
-            access,
-            LARGE,
-            Scope::Peer,
-        );
-        if gate == Gate::Fetch {
-            let empty = matches!(&result, Ok(r) if r.pairings.as_slice().is_empty());
-            crate::uplink::pending_done(Pending::Pairings, empty);
-        }
-        result
-    }
-    /// Reconcile an exact retained decision; callers recheck current authority.
-    /// A read can commit expiry tombstones; failure does not imply no effect.
-    pub fn pairing_get(
-        &self,
-        pairing: PairingId,
-        access: &HostAccessCredential,
-    ) -> Result<PairingResult> {
-        self.data_get(
-            &format!("/v2/remote/pairings/{}", String::from(pairing)),
-            access,
-            PAIRING_RESPONSE,
-            Scope::Peer,
-        )
-    }
-    pub fn pairing_decision(
-        &self,
-        pairing: PairingId,
-        request: &PairingDecisionParams,
-        access: &HostAccessCredential,
-    ) -> Result<PairingResult> {
-        self.data_mutate(
-            "POST",
-            &format!("/v2/remote/pairings/{}/decision", String::from(pairing)),
-            request,
-            access,
-            REQUEST_LIMIT,
-            PAIRING_RESPONSE,
-            Scope::Peer,
-        )
-    }
-    /// Pending reads may commit tombstones. A failed GET does not imply no effect.
-    pub fn channel_pending(
-        &self,
-        host: HostId,
-        access: &HostAccessCredential,
-    ) -> Result<ChannelPendingResult> {
-        use crate::uplink::{Gate, Pending};
-        let gate = crate::uplink::pending_gate(Pending::Channels);
-        if gate == Gate::Skip {
-            return Ok(ChannelPendingResult {
-                channels: PendingChannels::try_from(Vec::new()).map_err(|_| Error::Request)?,
-            });
-        }
-        let result: Result<ChannelPendingResult> = self.data_get(
-            &format!("/v2/remote/hosts/{}/channels/pending", String::from(host)),
-            access,
-            LARGE,
-            Scope::Peer,
-        );
-        if gate == Gate::Fetch {
-            let empty = matches!(&result, Ok(r) if r.channels.as_slice().is_empty());
-            crate::uplink::pending_done(Pending::Channels, empty);
-        }
-        result
-    }
-    /// Reconcile retained admission without issuing a replacement ticket.
-    /// Callers verify exact context and fresh authority before accepting it.
-    pub fn channel_get(
-        &self,
-        channel: ChannelId,
-        access: &HostAccessCredential,
-    ) -> Result<ChannelResult> {
-        self.data_get(
-            &format!("/v2/remote/channels/{}", String::from(channel)),
-            access,
-            LARGE,
-            Scope::Peer,
-        )
-    }
-    pub fn channel_admission(
-        &self,
-        channel: ChannelId,
-        request: &ChannelAdmissionParams,
-        access: &HostAccessCredential,
-    ) -> Result<ChannelResult> {
-        self.data_mutate(
-            "POST",
-            &format!("/v2/remote/channels/{}/admission", String::from(channel)),
-            request,
-            access,
-            REQUEST_LIMIT,
-            LARGE,
-            Scope::Peer,
-        )
-    }
-    /// The caller retains the original observation time and ticket deadline.
-    pub fn channel_ticket(
-        &self,
-        channel: ChannelId,
-        request: &ChannelTicketParams,
-        access: &HostAccessCredential,
-    ) -> Result<ChannelTicketResult> {
-        let result: ChannelTicketResult = self.data_mutate(
-            "POST",
-            &format!("/v2/remote/channels/{}/tickets", String::from(channel)),
-            request,
-            access,
-            REQUEST_LIMIT,
-            RESPONSE_LIMIT,
-            Scope::Peer,
-        )?;
-        if !(1..=5000).contains(&result.expires_in_ms.0) {
-            return Err(Error::InvalidResponse);
-        }
-        Ok(result)
     }
     fn data_get<R: DeserializeOwned>(
         &self,
         path: &str,
         access: &HostAccessCredential,
         limit: usize,
-        scope: Scope,
     ) -> Result<R> {
-        if matches!(scope, Scope::Peer) {
-            crate::uplink::note_peer_http();
-        }
         let bearer = Zeroizing::new(format!("Bearer {}", access.expose_wire()));
         let builder = self
             .agent
@@ -417,7 +263,7 @@ impl DataTransport {
             .call()
             .map_err(network_error)?;
         diagnostics::response_received();
-        data_response(response, limit, scope)
+        data_response(response, limit)
     }
     #[allow(clippy::too_many_arguments)]
     fn data_mutate<T: Serialize, R: DeserializeOwned>(
@@ -428,11 +274,7 @@ impl DataTransport {
         access: &HostAccessCredential,
         request_limit: usize,
         response_limit: usize,
-        scope: Scope,
     ) -> Result<R> {
-        if matches!(scope, Scope::Peer) {
-            crate::uplink::note_peer_http();
-        }
         let body = encode_bounded(request, request_limit)?;
         let bearer = Zeroizing::new(format!("Bearer {}", access.expose_wire()));
         let url = format!("{}{path}", self.origin.0);
@@ -454,7 +296,7 @@ impl DataTransport {
             .send(body.as_slice())
             .map_err(data_mutation_network_error)?;
         diagnostics::response_received();
-        data_response(response, response_limit, scope)
+        data_response(response, response_limit)
     }
 }
 fn data_mutation_network_error(error: ureq::Error) -> Error {
@@ -476,7 +318,6 @@ fn data_mutation_network_error(error: ureq::Error) -> Error {
 fn data_response<R: DeserializeOwned>(
     mut response: ureq::http::Response<ureq::Body>,
     limit: usize,
-    scope: Scope,
 ) -> Result<R> {
     let status = response.status().as_u16();
     if (300..400).contains(&status) {
@@ -488,7 +329,7 @@ fn data_response<R: DeserializeOwned>(
     }
     let bytes = read_response_bounded(&mut response, limit)?;
     if status != 200 {
-        return Err(data_failure(status, &bytes, scope));
+        return Err(data_failure(status, &bytes));
     }
     decode_data(&bytes)
 }
@@ -502,7 +343,7 @@ pub(super) fn decode_data<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     }
     serde_json::from_slice(bytes).map_err(|_| Error::InvalidResponse)
 }
-pub(super) fn data_failure(status: u16, bytes: &[u8], scope: Scope) -> Error {
+pub(super) fn data_failure(status: u16, bytes: &[u8]) -> Error {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Wire<'a> {
@@ -530,13 +371,7 @@ pub(super) fn data_failure(status: u16, bytes: &[u8], scope: Scope) -> Error {
         ErrorCode::StaleEpoch => DataFailure::StaleEpoch,
         ErrorCode::OutcomeUnknown => DataFailure::OutcomeUnknown,
         ErrorCode::ServiceUnavailable => DataFailure::ServiceUnavailable,
-        ErrorCode::HostBusy if matches!(scope, Scope::Runtime) => DataFailure::HostBusy,
-        ErrorCode::IdempotencyConflict if matches!(scope, Scope::Peer) => {
-            DataFailure::IdempotencyConflict
-        }
-        ErrorCode::ResourceExhausted if matches!(scope, Scope::Peer) => {
-            DataFailure::ResourceExhausted
-        }
+        ErrorCode::HostBusy => DataFailure::HostBusy,
         _ => return Error::HttpStatus,
     };
     let _ = wire.details;

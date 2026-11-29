@@ -134,19 +134,6 @@ fn token(fingerprint: &Fingerprint) -> String {
 }
 
 impl RemoteWatch {
-    /// Replaces the connection's single watch slot. A failed replacement also
-    /// closes the previous subscription, so a rejected `files.watch` request
-    /// cannot leave an older stream silently active.
-    pub(super) fn replace(
-        slot: &mut Option<Self>,
-        open: impl FnOnce() -> Result<(Self, FilesWatchResult), RemoteError>,
-    ) -> Result<FilesWatchResult, RemoteError> {
-        *slot = None;
-        let (watch, result) = open()?;
-        *slot = Some(watch);
-        Ok(result)
-    }
-
     /// Starts a watch on `params.entry_id`. `generation` makes the subscription
     /// id unique within the connection.
     pub(super) fn open(

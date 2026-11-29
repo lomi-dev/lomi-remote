@@ -13,13 +13,8 @@ use lomi_remote_protocol::{
 };
 use std::sync::mpsc::{self, SyncSender};
 use std::time::{SystemTime, UNIX_EPOCH};
-#[path = "channel.rs"]
-pub(super) mod channel;
 #[path = "cloud.rs"]
 pub(super) mod cloud;
-
-#[path = "remote_ingress.rs"]
-mod remote_ingress;
 
 #[cfg(any(unix, windows))]
 pub(super) use cloud::OwnedNormalPublicationObservation;
@@ -28,10 +23,6 @@ pub(super) use cloud::OwnedNormalPublicationObservation;
 pub(super) use cloud::{
     NormalPublicationDriver, NormalPublicationObservation, NormalPublicationOriginError,
 };
-#[path = "peer.rs"]
-pub(super) mod peer;
-#[path = "remote_connection.rs"]
-pub(super) mod remote_connection;
 
 fn owner_local_error(error: OwnerError) -> LocalError {
     match error {
@@ -556,12 +547,11 @@ mod presentation_expiry_tests {
 mod tests {
     use super::super::shared_owner::SharedOwner;
     use super::{
-        AuthTransport, DomainError, IdleScheduler, LocalAuthNetwork, LocalAuthPhase,
-        LocalAuthStorage, Next, OwnerError, OwnerOperation, RuntimeWithOperation, StepError,
-        WorkClass, await_explicit_retry, await_recovery, cloud, cloud_step_requests_immediate_pass,
-        fail_step, next_after_failure, read_owner_status_with_busy_retry,
-        read_owner_status_with_busy_retry_and_wait, recovery_delay, remote_ingress, revoke_step,
-        stale_backoff, suspend_expired,
+        AuthTransport, DomainError, LocalAuthNetwork, LocalAuthPhase, LocalAuthStorage, Next,
+        OwnerError, OwnerOperation, RuntimeWithOperation, StepError, await_explicit_retry,
+        await_recovery, cloud, fail_step, next_after_failure, read_owner_status_with_busy_retry,
+        read_owner_status_with_busy_retry_and_wait, recovery_delay, revoke_step, stale_backoff,
+        suspend_expired,
     };
     use lomi_host_auth::{Config, HostAuth, Status};
     use lomi_host_store::StoreError;
@@ -1682,98 +1672,6 @@ mod tests {
     }
 
     #[test]
-    fn corrected_base_rejects_expired_access_grant_and_channel_deadline() {
-        use super::{base_after_suspend, project};
-        let anchor = Instant::now();
-        let base = 10_000;
-        let expires = base + 600; // access/grant/context expiry in wall seconds
-        assert!(project(base, anchor) < expires, "valid before the sleep");
-        let mut seen = Duration::ZERO;
-        let corrected = base_after_suspend(base, &mut seen, Duration::from_secs(900));
-        assert!(project(corrected, anchor) >= expires, "expired after sleep");
-        // Channel deadline = anchor + (expires - base) must not be offered
-        // with a base that predates the sleep: the corrected base is later,
-        // so the same expiry yields an earlier deadline or is refused.
-        let old = crate::unix::auth::channel::channel_deadline(anchor, base, expires);
-        let new = crate::unix::auth::channel::channel_deadline(anchor, corrected, expires);
-        assert!(old.is_some());
-        assert!(new.is_none(), "expiry already in the past is refused");
-        assert!(
-            crate::unix::auth::channel::channel_deadline(anchor, base + 500, expires).unwrap()
-                < old.unwrap()
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn readable_but_unread_socket_does_not_spin() {
-        use crate::unix::auth::{WakeGuard, socket_wait};
-        use std::io::Write;
-        use std::os::fd::AsRawFd;
-        let (mut tx, rx) = std::os::unix::net::UnixStream::pair().unwrap();
-        tx.write_all(b"x").unwrap(); // never read: stays readable
-        let fds = [rx.as_raw_fd()];
-        let wait = Duration::from_millis(20);
-        let (mut fast, mut passes) = (WakeGuard::default(), 0u32);
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_millis(200) {
-            passes += 1;
-            if !socket_wait(&fds, wait, &mut fast, 0) {
-                std::thread::sleep(wait);
-            }
-        }
-        // Spinning would be thousands of passes; the guard allows 3 per wait.
-        assert!(passes <= 40, "passes = {passes}");
-        // A hung-up peer is the same: it must not spin either.
-        drop(tx);
-        let (mut fast, mut passes) = (WakeGuard::default(), 0u32);
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_millis(200) {
-            passes += 1;
-            if !socket_wait(&fds, wait, &mut fast, 0) {
-                std::thread::sleep(wait);
-            }
-        }
-        assert!(passes <= 40, "passes = {passes}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn consumed_stream_never_stalls_the_wait() {
-        use crate::unix::auth::{WakeGuard, socket_wait};
-        use std::io::{Read, Write};
-        use std::os::fd::AsRawFd;
-        let (mut tx, mut rx) = std::os::unix::net::UnixStream::pair().unwrap();
-        rx.set_nonblocking(true).unwrap();
-        let fds = [rx.as_raw_fd()];
-        let producer = std::thread::spawn(move || {
-            let end = Instant::now() + Duration::from_millis(300);
-            while Instant::now() < end {
-                tx.write_all(&[7u8; 64]).unwrap();
-                std::thread::sleep(Duration::from_micros(100));
-            }
-        });
-        let (mut guard, mut total, mut slept) = (WakeGuard::default(), 0u64, 0u32);
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_millis(300) {
-            if !socket_wait(&fds, Duration::from_millis(20), &mut guard, total) {
-                slept += 1;
-            }
-            // The actor reads what is there, like ingress.poll does.
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = rx.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                total += n as u64;
-            }
-        }
-        producer.join().unwrap();
-        assert!(total > 0);
-        assert_eq!(slept, 0, "a consumed stream must never trip the guard");
-    }
-
-    #[test]
     fn suspended_total_does_not_grow_while_awake() {
         use super::suspended_total;
         // A delay between the two clock reads lowers one reading; the max of
@@ -1833,13 +1731,12 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(25));
     }
 
-    /// Actor waits use poll(2), also with no relay socket and for the idle
-    /// wait: at the daemon's utility QoS a 20 ms `recv_timeout` is coalesced
-    /// to ~150 ms and a 250 ms one to ~395 ms.
+    /// Actor waits use poll(2): at the daemon's utility QoS a 20 ms
+    /// `recv_timeout` is coalesced to ~150 ms and a 250 ms one to ~395 ms.
     #[cfg(unix)]
     #[test]
     fn actor_waits_stay_precise_at_utility_qos() {
-        use crate::unix::auth::{WakeGuard, wait_for_command_or_frame};
+        use crate::unix::auth::wait_for_command;
         std::thread::spawn(|| {
             // Thread-level darwinbg coalesces timers like the daemon's
             // process clamp (a per-thread QoS class alone does not).
@@ -1848,20 +1745,14 @@ mod tests {
             unsafe {
                 libc::setpriority(libc::PRIO_DARWIN_THREAD, 0, libc::PRIO_DARWIN_BG);
             }
-            let cancelled = std::sync::atomic::AtomicBool::new(false);
-            let ingress =
-                remote_ingress::Registry::with_coordinator(&cancelled, std::sync::Weak::new());
             let (sender, receiver) = mpsc::sync_channel(1);
-            let mut guard = WakeGuard::default();
             for (wait, rounds) in [
-                (remote_ingress::ESTABLISHED_ACTOR_WAIT, 5),
-                (remote_ingress::actor_wait_duration(false), 2),
+                (super::INFLIGHT_ACTOR_WAIT, 5),
+                (super::actor_wait_duration(false), 2),
             ] {
                 let started = Instant::now();
                 for _ in 0..rounds {
-                    assert!(
-                        wait_for_command_or_frame(&receiver, &ingress, wait, &mut guard).is_err()
-                    );
+                    assert!(wait_for_command(&receiver, wait).is_err());
                 }
                 let average = started.elapsed() / rounds;
                 assert!(average >= wait, "returned before the bound: {average:?}");
@@ -1872,12 +1763,7 @@ mod tests {
             }
             sender.send(super::Command::Configure).unwrap();
             assert!(matches!(
-                wait_for_command_or_frame(
-                    &receiver,
-                    &ingress,
-                    remote_ingress::actor_wait_duration(false),
-                    &mut guard
-                ),
+                wait_for_command(&receiver, super::actor_wait_duration(false)),
                 Ok(super::Command::Configure)
             ));
         })
@@ -1886,290 +1772,17 @@ mod tests {
     }
 
     #[test]
-    fn actor_wait_tracks_cloud_and_reserved_stage_progress() {
+    fn actor_wait_is_immediate_only_after_a_network_step() {
         use cloud::StepOutcome;
-
+        let immediate = |outcome: Result<StepOutcome, StepError>| {
+            super::actor_wait_duration(matches!(outcome, Ok(StepOutcome::Network)))
+        };
+        assert_eq!(immediate(Ok(StepOutcome::Network)), Duration::ZERO);
         assert_eq!(
-            remote_ingress::actor_wait_duration(cloud_step_requests_immediate_pass(&Ok(
-                StepOutcome::Network
-            ))),
-            Duration::ZERO
-        );
-        assert_eq!(
-            remote_ingress::actor_wait_duration(cloud_step_requests_immediate_pass(&Ok(
-                StepOutcome::Deferred
-            ))),
+            immediate(Ok(StepOutcome::Deferred)),
             Duration::from_millis(250)
         );
-        assert_eq!(
-            remote_ingress::actor_wait_duration(cloud_step_requests_immediate_pass(&Err(
-                StepError::Stale
-            ))),
-            Duration::from_millis(250)
-        );
-
-        let mut idle = IdleScheduler::default();
-        let class = idle
-            .select_class(false, false, false, false, true, true)
-            .unwrap();
-        assert!(!idle.after_step(class, false, true, false));
-        let immediate = idle.should_wake_after_step(class, false, true, true);
-        assert_eq!(
-            remote_ingress::actor_wait_duration(immediate),
-            Duration::ZERO
-        );
-
-        // Errors and idle/backoff turns keep the reservation's ordinary wait.
-        assert_eq!(
-            remote_ingress::actor_wait_duration(
-                idle.should_wake_after_step(class, false, true, false)
-            ),
-            Duration::from_millis(250)
-        );
-
-        assert!(idle.after_step(class, false, false, true));
-        assert!(!idle.should_wake_after_step(class, false, false, true));
-        assert_eq!(
-            remote_ingress::actor_wait_duration(
-                idle.should_wake_after_step(class, false, false, true)
-            ),
-            Duration::from_millis(250)
-        );
-    }
-
-    #[test]
-    fn idle_scheduler_defers_without_changing_class_alternation() {
-        let mut idle = IdleScheduler::default();
-
-        assert_eq!(
-            idle.select_class(false, false, false, false, false, true),
-            None
-        );
-        let class = idle
-            .select_class(false, false, false, false, true, true)
-            .unwrap();
-        assert_eq!(class, WorkClass::Peer);
-        assert!(idle.after_step(class, false, false, false));
-        assert_eq!(
-            idle.select_class(false, false, false, false, false, true),
-            None
-        );
-        let class = idle
-            .select_class(false, false, false, false, true, true)
-            .unwrap();
-        assert_eq!(class, WorkClass::Channel);
-        assert!(idle.after_step(class, false, false, false));
-    }
-
-    #[test]
-    fn established_ingress_work_does_not_suppress_pair_channel_alternation() {
-        let mut idle = IdleScheduler::default();
-
-        for expected in [
-            WorkClass::Peer,
-            WorkClass::Channel,
-            WorkClass::Peer,
-            WorkClass::Channel,
-        ] {
-            let class = idle
-                .select_class(false, false, false, false, true, true)
-                .unwrap();
-            assert_eq!(class, expected);
-            assert!(idle.after_step(class, false, false, false));
-        }
-    }
-
-    #[test]
-    fn idle_scheduler_keeps_peer_only_when_channels_are_disabled() {
-        let mut idle = IdleScheduler::default();
-
-        for _ in 0..2 {
-            let class = idle
-                .select_class(false, false, false, false, true, false)
-                .unwrap();
-            assert_eq!(class, WorkClass::Peer);
-            assert!(idle.after_step(class, false, false, false));
-        }
-        assert_eq!(
-            idle.select_class(false, false, false, false, true, true),
-            Some(WorkClass::Channel)
-        );
-        assert!(idle.after_step(WorkClass::Channel, false, false, false));
-        assert_eq!(
-            idle.select_class(false, false, false, false, true, true),
-            Some(WorkClass::Peer)
-        );
-        assert!(idle.after_step(WorkClass::Peer, false, false, false));
-    }
-
-    #[test]
-    fn reserved_work_runs_poll_prepare_and_send_before_yielding() {
-        let mut idle = IdleScheduler::default();
-        let mut authority_revision = 0;
-        let channel_cached_revision = authority_revision;
-
-        let selected = idle
-            .select_class(false, false, false, false, true, true)
-            .unwrap();
-        assert_eq!(selected, WorkClass::Peer);
-        assert!(!idle.after_step(selected, false, true, false)); // poll loaded cache
-        assert_eq!(
-            idle.select_class(false, true, false, false, true, true),
-            Some(selected)
-        );
-        authority_revision += 1; // peer journal prepare advances its own continuation
-        assert!(!idle.after_step(selected, true, true, true)); // prepare created intent
-        assert_eq!(
-            idle.select_class(true, true, false, false, true, true),
-            Some(selected)
-        );
-        authority_revision += 1; // peer send/ack advances authority again
-        assert!(idle.after_step(selected, false, true, true)); // send settled
-
-        // The sibling may have cached an observation before the peer journal
-        // writes. Its stale item consumes one turn, then the next reservation
-        // polls under the new owner revision before preparing/sending.
-        assert_ne!(channel_cached_revision, authority_revision);
-        let selected = idle
-            .select_class(false, false, false, true, true, true)
-            .unwrap();
-        assert_eq!(selected, WorkClass::Channel);
-        let stale_channel_work = channel_cached_revision != authority_revision;
-        assert!(stale_channel_work);
-        assert!(idle.after_step(selected, false, false, stale_channel_work)); // stale cache dropped
-        assert_eq!(
-            idle.select_class(false, false, false, false, true, true),
-            Some(WorkClass::Peer)
-        );
-        assert!(!idle.after_step(WorkClass::Peer, false, true, false));
-        authority_revision += 1;
-        assert!(!idle.after_step(WorkClass::Peer, true, true, true));
-        authority_revision += 1;
-        assert!(idle.after_step(WorkClass::Peer, false, true, true));
-        assert_eq!(
-            idle.select_class(false, false, false, false, true, true),
-            Some(WorkClass::Channel)
-        );
-        let fresh_channel_observation = authority_revision;
-        assert!(!idle.after_step(WorkClass::Channel, false, true, false)); // fresh poll
-        assert_eq!(fresh_channel_observation, authority_revision);
-        authority_revision += 1;
-        assert!(!idle.after_step(WorkClass::Channel, true, true, true)); // prepare
-        authority_revision += 1;
-        assert!(idle.after_step(WorkClass::Channel, false, true, true)); // send
-        assert!(authority_revision > fresh_channel_observation);
-    }
-
-    #[test]
-    fn pending_setup_defers_retained_classes_without_consuming_reservations() {
-        let mut idle = IdleScheduler::default();
-
-        // A cached Peer reservation is held while setup owns this turn.
-        assert_eq!(
-            idle.select_class_for_ready_turn(false, false, true, false, false, false, false),
-            Some(WorkClass::Peer)
-        );
-        assert!(!idle.after_step(WorkClass::Peer, false, true, false));
-        let peer_cached_reservation = idle.reservation;
-        assert_eq!(
-            idle.select_class_for_ready_turn(true, true, true, true, true, true, true),
-            None
-        );
-        assert_eq!(idle.reservation, peer_cached_reservation);
-        assert_eq!(
-            idle.select_class_for_ready_turn(false, false, true, false, false, false, false),
-            Some(WorkClass::Peer)
-        );
-        assert!(!idle.after_step(WorkClass::Peer, true, true, false));
-        let peer_active_reservation = idle.reservation;
-        assert_eq!(
-            idle.select_class_for_ready_turn(true, true, true, true, true, true, true),
-            None
-        );
-        assert_eq!(idle.reservation, peer_active_reservation);
-        assert_eq!(
-            idle.select_class_for_ready_turn(false, true, true, true, true, false, false),
-            Some(WorkClass::Peer)
-        );
-        assert!(idle.after_step(WorkClass::Peer, false, false, true));
-
-        // Releasing Peer yields to cached Channel work. Its cached and active
-        // phases are paused the same way, then the next reservation is Peer.
-        assert_eq!(
-            idle.select_class_for_ready_turn(false, false, false, false, true, false, false),
-            Some(WorkClass::Channel)
-        );
-        assert!(!idle.after_step(WorkClass::Channel, false, true, false));
-        let channel_cached_reservation = idle.reservation;
-        assert_eq!(
-            idle.select_class_for_ready_turn(true, true, true, true, true, true, true),
-            None
-        );
-        assert_eq!(idle.reservation, channel_cached_reservation);
-        assert_eq!(
-            idle.select_class_for_ready_turn(false, false, false, false, true, false, false),
-            Some(WorkClass::Channel)
-        );
-        assert!(!idle.after_step(WorkClass::Channel, true, true, false));
-        let channel_active_reservation = idle.reservation;
-        assert_eq!(
-            idle.select_class_for_ready_turn(true, true, true, true, true, true, true),
-            None
-        );
-        assert_eq!(idle.reservation, channel_active_reservation);
-        assert_eq!(
-            idle.select_class_for_ready_turn(false, false, false, true, true, false, false),
-            Some(WorkClass::Channel)
-        );
-        assert!(idle.after_step(WorkClass::Channel, false, false, true));
-        assert_eq!(
-            idle.select_class_for_ready_turn(false, false, true, false, false, true, true),
-            Some(WorkClass::Peer)
-        );
-    }
-
-    #[test]
-    fn staged_output_defers_retained_class_until_message_drains_then_yields_to_idle() {
-        let mut idle = IdleScheduler::default();
-        let class = idle
-            .select_class_for_ready_turn(false, false, false, false, true, false, true)
-            .unwrap();
-        assert_eq!(class, WorkClass::Channel);
-        assert!(!idle.after_step(class, false, true, false));
-        let cached_reservation = idle.reservation;
-
-        // A finite queued message can have multiple fragments. Keep the same
-        // idle reservation while each staged fragment is sent.
-        assert_eq!(
-            idle.select_class_for_ready_turn(true, true, true, true, true, true, true),
-            None
-        );
-        assert_eq!(idle.reservation, cached_reservation);
-        assert_eq!(
-            idle.select_class_for_ready_turn(true, true, true, true, true, true, true),
-            None
-        );
-        assert_eq!(idle.reservation, cached_reservation);
-
-        // The last fragment drains the staged message. A terminal producer may
-        // still have another event ready, but that next message is not staged
-        // until ingress advances after this normal idle opportunity.
-        let terminal_producer_has_next_event = true;
-        let staged_output_pending = false;
-        assert!(terminal_producer_has_next_event);
-        assert_eq!(
-            idle.select_class_for_ready_turn(
-                staged_output_pending,
-                false,
-                false,
-                false,
-                true,
-                false,
-                true,
-            ),
-            Some(class)
-        );
-        assert_eq!(idle.reservation, cached_reservation);
+        assert_eq!(immediate(Err(StepError::Stale)), Duration::from_millis(250));
     }
 
     #[test]
@@ -2808,12 +2421,6 @@ fn start_inner(
                                     continue;
                                 }
                                 if let Ok(transport) = Transport::new(&trusted) {
-                                    let apis = InjectedApis {
-                                        pairing: None,
-                                        channel: None,
-                                        enabled: true,
-                                        channels_enabled: true,
-                                    };
                                     let ran = Instant::now();
                                     run_with_apis_and_coordinator(
                                         &mut auth,
@@ -2821,7 +2428,6 @@ fn start_inner(
                                         &trusted,
                                         Some(&selected),
                                         runtime,
-                                        apis,
                                         coordinator.clone(),
                                         suspended_reading,
                                     );
@@ -3137,6 +2743,7 @@ pub(super) struct RuntimeWithOperation<'a, 'operation> {
 type Runtime<'a> = RuntimeWithOperation<'a, 'a>;
 
 impl<'a, 'operation> RuntimeWithOperation<'a, 'operation> {
+    #[cfg(test)]
     pub(super) fn with_operation<'next>(
         self,
         operation: &'next OwnerOperation<'a>,
@@ -3167,17 +2774,6 @@ impl<'a, 'operation> RuntimeWithOperation<'a, 'operation> {
             anchor,
             aborted,
         }
-    }
-
-    pub(super) fn started_git_terminal_latches(
-        self,
-    ) -> owner_domain::StartedGitTerminalLatches<'a> {
-        owner_domain::StartedGitTerminalLatches::from_runtime(
-            self.gate,
-            self.paused,
-            self.stopping,
-            &self.public_io.setup().pending,
-        )
     }
 
     fn projected_time(self) -> u64 {
@@ -3214,18 +2810,6 @@ impl<'a, 'operation> RuntimeWithOperation<'a, 'operation> {
         }
         Ok(())
     }
-    /// Read-only check for whether queued ingress output can make progress on
-    /// the next actor pass. The ingress stage still performs all authorization
-    /// and per-fragment checks before disclosing data.
-    fn ingress_can_advance(self) -> bool {
-        !self.aborted.get()
-            && !self.operation.cancellation_latch().load(Ordering::Acquire)
-            && Instant::now() < self.operation.deadline()
-            && !self.stopping.load(Ordering::Acquire)
-            && !self.gate.load(Ordering::Acquire)
-            && !self.paused.load(Ordering::Acquire)
-            && !self.public_io.setup().pending.load(Ordering::Acquire)
-    }
     fn busy(self) -> Result<(), StepError> {
         self.check()?;
         // Busy retains the same turn and original operation. Commands are left
@@ -3255,16 +2839,6 @@ fn advance_clock_projection(
     *base = fresh.base;
     *anchor = fresh.anchor;
 }
-/// Token rotation keeps ingress only when nothing fences it and every
-/// channel settled at a message boundary; anything else closes as before.
-fn rotation_keeps_ingress(
-    fenced: bool,
-    publication_barrier_active: bool,
-    suspend: impl FnOnce() -> bool,
-) -> bool {
-    !fenced && !publication_barrier_active && suspend()
-}
-
 #[cfg(any(unix, windows))]
 fn ready_from_existing_worker(
     auth: &mut HostAuth<'_, dyn SecretStorage + '_>,
@@ -3370,699 +2944,6 @@ impl From<OwnerError> for StepError {
     }
 }
 
-struct InjectedApis<'a> {
-    pairing: Option<&'a dyn peer::PeerApi>,
-    channel: Option<&'a dyn channel::ChannelApi>,
-    enabled: bool,
-    channels_enabled: bool,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WorkClass {
-    Peer,
-    Channel,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WorkPhase {
-    Poll,
-    CachedFirst,
-    Active,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct WorkReservation {
-    class: WorkClass,
-    phase: WorkPhase,
-}
-#[derive(Default)]
-struct IdleScheduler {
-    channel_next: bool,
-    reservation: Option<WorkReservation>,
-}
-impl IdleScheduler {
-    fn reset_reservation(&mut self) {
-        self.reservation = None;
-    }
-    fn select_class_for_ready_turn(
-        &mut self,
-        priority_ingress_pending: bool,
-        peer_active: bool,
-        peer_cached: bool,
-        channel_active: bool,
-        channel_cached: bool,
-        discovery_allowed: bool,
-        channels_enabled: bool,
-    ) -> Option<WorkClass> {
-        if priority_ingress_pending {
-            return None;
-        }
-        self.select_class(
-            peer_active,
-            peer_cached,
-            channel_active,
-            channel_cached,
-            discovery_allowed,
-            channels_enabled,
-        )
-    }
-    fn select_class(
-        &mut self,
-        peer_active: bool,
-        peer_cached: bool,
-        channel_active: bool,
-        channel_cached: bool,
-        discovery_allowed: bool,
-        channels_enabled: bool,
-    ) -> Option<WorkClass> {
-        if let Some(reservation) = self.reservation {
-            let (active, cached, discovery) = match reservation.class {
-                WorkClass::Peer => (peer_active, peer_cached, discovery_allowed),
-                WorkClass::Channel => (
-                    channel_active,
-                    channel_cached,
-                    discovery_allowed && channels_enabled,
-                ),
-            };
-            if active || cached || (reservation.phase == WorkPhase::Poll && discovery) {
-                return Some(reservation.class);
-            }
-            self.reservation = None;
-        }
-        let peer_runnable = peer_active || peer_cached || discovery_allowed;
-        let channel_runnable =
-            channel_active || channel_cached || (discovery_allowed && channels_enabled);
-        let class = match (peer_runnable, channel_runnable) {
-            (false, false) => return None,
-            (true, false) => WorkClass::Peer,
-            (false, true) => WorkClass::Channel,
-            (true, true) if self.channel_next => WorkClass::Channel,
-            (true, true) => WorkClass::Peer,
-        };
-        self.reservation = Some(WorkReservation {
-            class,
-            phase: WorkPhase::Poll,
-        });
-        Some(class)
-    }
-    fn after_step(
-        &mut self,
-        class: WorkClass,
-        active: bool,
-        cached: bool,
-        consumed_work: bool,
-    ) -> bool {
-        let Some(mut reservation) = self.reservation else {
-            return false;
-        };
-        if reservation.class != class {
-            return false;
-        }
-        let release = match reservation.phase {
-            WorkPhase::Poll => {
-                if active {
-                    reservation.phase = WorkPhase::Active;
-                    false
-                } else if consumed_work {
-                    true
-                } else if cached {
-                    reservation.phase = WorkPhase::CachedFirst;
-                    false
-                } else {
-                    true
-                }
-            }
-            WorkPhase::CachedFirst => {
-                if active {
-                    reservation.phase = WorkPhase::Active;
-                    false
-                } else if consumed_work || !cached {
-                    true
-                } else {
-                    false
-                }
-            }
-            WorkPhase::Active => !active,
-        };
-        if release {
-            self.reservation = None;
-            self.channel_next = class == WorkClass::Peer;
-            true
-        } else {
-            self.reservation = Some(reservation);
-            false
-        }
-    }
-    fn should_wake_after_step(
-        &self,
-        class: WorkClass,
-        active: bool,
-        cached: bool,
-        succeeded: bool,
-    ) -> bool {
-        succeeded
-            && (active || cached)
-            && self
-                .reservation
-                .is_some_and(|reservation| reservation.class == class)
-    }
-}
-
-fn cloud_step_requests_immediate_pass(outcome: &Result<cloud::StepOutcome, StepError>) -> bool {
-    matches!(outcome, Ok(cloud::StepOutcome::Network))
-}
-
-#[derive(Default)]
-enum PublicationBarrier {
-    #[default]
-    Open,
-    Publishing(lomi_host_store::CloudRuntimeScope),
-    Revalidating(lomi_host_store::CloudRuntimeScope),
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PublicationBarrierObservation {
-    Close,
-    Suspend,
-    Continue,
-    Defer,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CloudOutcomeKind {
-    Network,
-    Deferred,
-    PeerEligible,
-}
-impl PublicationBarrier {
-    fn is_active(&self) -> bool {
-        !matches!(self, Self::Open)
-    }
-    fn expected_scope(&self) -> Option<&lomi_host_store::CloudRuntimeScope> {
-        match self {
-            Self::Open => None,
-            Self::Publishing(scope) | Self::Revalidating(scope) => Some(scope),
-        }
-    }
-    fn is_publishing(&self) -> bool {
-        matches!(self, Self::Publishing(_))
-    }
-    fn is_revalidating(&self) -> bool {
-        matches!(self, Self::Revalidating(_))
-    }
-    fn pause(&mut self, scope: lomi_host_store::CloudRuntimeScope) -> bool {
-        if self
-            .expected_scope()
-            .is_some_and(|expected| expected != &scope)
-        {
-            return false;
-        }
-        *self = Self::Publishing(scope);
-        true
-    }
-    fn begin_revalidation(&mut self) -> bool {
-        let Self::Publishing(scope) = self else {
-            return false;
-        };
-        *self = Self::Revalidating(scope.clone());
-        true
-    }
-    fn reset(&mut self) {
-        *self = Self::Open;
-    }
-    fn retains_operation(&self) -> bool {
-        self.is_active()
-    }
-    fn observe(
-        &mut self,
-        observation: super::shared_owner::CloudPublicationFenceObservation,
-        cloud: &mut cloud::Worker,
-    ) -> PublicationBarrierObservation {
-        use super::shared_owner::CloudPublicationFenceObservation as Observation;
-        match observation {
-            Observation::CloseIngress => {
-                self.reset();
-                PublicationBarrierObservation::Close
-            }
-            Observation::PauseIngress(scope) => {
-                if self.pause(scope) {
-                    PublicationBarrierObservation::Suspend
-                } else {
-                    self.reset();
-                    PublicationBarrierObservation::Close
-                }
-            }
-            Observation::Clear => {
-                if self.is_publishing()
-                    && !self
-                        .expected_scope()
-                        .is_some_and(|scope| cloud.require_fresh_runtime_read(scope))
-                {
-                    self.reset();
-                    return PublicationBarrierObservation::Close;
-                }
-                if self.is_publishing() && !self.begin_revalidation() {
-                    self.reset();
-                    return PublicationBarrierObservation::Close;
-                }
-                if self.is_active() {
-                    PublicationBarrierObservation::Suspend
-                } else {
-                    PublicationBarrierObservation::Continue
-                }
-            }
-            Observation::Defer => PublicationBarrierObservation::Defer,
-        }
-    }
-    fn release_ingress_for(&mut self, outcome: CloudOutcomeKind) -> bool {
-        if self.is_active() && outcome == CloudOutcomeKind::PeerEligible && self.is_revalidating() {
-            self.reset();
-        }
-        self.allows_ingress_io()
-    }
-    fn allows_ingress_io(&self) -> bool {
-        !self.is_active()
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PeerEligibleIngressService {
-    Idle { requested_immediate_pass: bool },
-    PublishNow,
-    Defer,
-    Close,
-}
-
-fn service_peer_eligible_ingress_before_idle(
-    advance_ingress: impl FnOnce() -> bool,
-    observe_fence: impl FnOnce() -> Result<
-        super::shared_owner::CloudPublicationFenceObservation,
-        StepError,
-    >,
-    publication_barrier: &mut PublicationBarrier,
-    cloud: &mut cloud::Worker,
-) -> Result<PeerEligibleIngressService, StepError> {
-    let requested_immediate_pass = advance_ingress();
-    match publication_barrier.observe(observe_fence()?, cloud) {
-        PublicationBarrierObservation::Continue => Ok(PeerEligibleIngressService::Idle {
-            requested_immediate_pass,
-        }),
-        PublicationBarrierObservation::Suspend => Ok(PeerEligibleIngressService::PublishNow),
-        PublicationBarrierObservation::Defer => Ok(PeerEligibleIngressService::Defer),
-        PublicationBarrierObservation::Close => Ok(PeerEligibleIngressService::Close),
-    }
-}
-
-fn worker_unit_retained(
-    cloud: bool,
-    peer: bool,
-    channel: bool,
-    ingress: bool,
-    publication_barrier: &PublicationBarrier,
-) -> bool {
-    cloud || peer || channel || ingress || publication_barrier.retains_operation()
-}
-
-#[cfg(test)]
-mod publication_barrier_tests {
-    use super::*;
-    use lomi_remote_protocol::{HostId, RuntimeId};
-    use std::sync::atomic::AtomicBool;
-
-    fn make_scope(generation: u64) -> lomi_host_store::CloudRuntimeScope {
-        lomi_host_store::CloudRuntimeScope {
-            authorization_generation: generation,
-            remote_api_origin: "https://remote.example".to_owned(),
-            host_id: HostId::from_bytes([1; 16]).unwrap(),
-            owner_runtime_id: RuntimeId::from_bytes([2; 16]).unwrap(),
-            owner_generation: 3,
-        }
-    }
-
-    #[test]
-    fn peer_eligible_ingress_observes_new_publication_before_idle_and_preserves_yield() {
-        use super::super::shared_owner::CloudPublicationFenceObservation as Observation;
-
-        let cancelled = AtomicBool::new(false);
-        let mut ingress =
-            remote_ingress::Registry::with_coordinator(&cancelled, std::sync::Weak::new());
-        ingress.note_staged_message_transition(true, false);
-        let mut idle = IdleScheduler::default();
-        let reserved = idle
-            .select_class(false, true, false, false, false, true)
-            .expect("the cached peer class owns the existing reservation");
-        assert!(!idle.after_step(reserved, false, true, false));
-        let reservation = idle.reservation;
-        let mut barrier = PublicationBarrier::default();
-        let mut cloud = cloud::Worker::default();
-        let order = std::cell::RefCell::new(Vec::new());
-
-        let service = service_peer_eligible_ingress_before_idle(
-            || {
-                order.borrow_mut().push("ingress");
-                true
-            },
-            || {
-                assert_eq!(&*order.borrow(), &["ingress"]);
-                order.borrow_mut().push("publication-fence");
-                Ok(Observation::PauseIngress(make_scope(7)))
-            },
-            &mut barrier,
-            &mut cloud,
-        )
-        .unwrap();
-
-        assert_eq!(
-            service,
-            PeerEligibleIngressService::PublishNow,
-            "idle callbacks must wait for the new mandatory publication"
-        );
-        assert_eq!(&*order.borrow(), &["ingress", "publication-fence"]);
-        assert!(barrier.is_publishing());
-        assert_eq!(idle.reservation, reservation);
-        assert!(
-            !ingress.idle_priority_pending(false, true, false),
-            "the owed idle yield remains pending while publication is fenced"
-        );
-    }
-
-    #[test]
-    fn clear_peer_eligible_ingress_keeps_the_reserved_idle_class_in_this_turn() {
-        use super::super::shared_owner::CloudPublicationFenceObservation as Observation;
-
-        let cancelled = AtomicBool::new(false);
-        let mut ingress =
-            remote_ingress::Registry::with_coordinator(&cancelled, std::sync::Weak::new());
-        ingress.note_staged_message_transition(true, false);
-        let mut idle = IdleScheduler::default();
-        let reserved = idle
-            .select_class(false, true, false, false, false, true)
-            .expect("the cached peer class owns the existing reservation");
-        assert_eq!(reserved, WorkClass::Peer);
-        assert!(!idle.after_step(reserved, false, true, false));
-        let reservation = idle.reservation;
-
-        let mut barrier = PublicationBarrier::default();
-        let mut cloud = cloud::Worker::default();
-        let order = std::cell::RefCell::new(Vec::new());
-        let service = service_peer_eligible_ingress_before_idle(
-            || {
-                order.borrow_mut().push("ingress");
-                true
-            },
-            || {
-                assert_eq!(&*order.borrow(), &["ingress"]);
-                order.borrow_mut().push("publication-fence");
-                Ok(Observation::Clear)
-            },
-            &mut barrier,
-            &mut cloud,
-        )
-        .unwrap();
-        assert_eq!(
-            service,
-            PeerEligibleIngressService::Idle {
-                requested_immediate_pass: true,
-            }
-        );
-        assert_eq!(&*order.borrow(), &["ingress", "publication-fence"]);
-
-        // A sibling remains staged. The Registry's owed global yield permits
-        // the already-reserved Peer callback in this same PeerEligible turn.
-        let priority = ingress.idle_priority_pending(false, true, false);
-        assert!(!priority);
-        assert_eq!(
-            idle.select_class_for_ready_turn(priority, false, true, false, false, false, true),
-            Some(reserved)
-        );
-        assert_eq!(idle.reservation, reservation);
-    }
-
-    #[test]
-    fn deferred_or_closed_peer_eligible_ingress_keeps_yield_and_reservation() {
-        use super::super::shared_owner::CloudPublicationFenceObservation as Observation;
-
-        for (observation, expected) in [
-            (Observation::Defer, PeerEligibleIngressService::Defer),
-            (Observation::CloseIngress, PeerEligibleIngressService::Close),
-        ] {
-            let cancelled = AtomicBool::new(false);
-            let mut ingress =
-                remote_ingress::Registry::with_coordinator(&cancelled, std::sync::Weak::new());
-            ingress.note_staged_message_transition(true, false);
-            let mut idle = IdleScheduler::default();
-            let reserved = idle
-                .select_class(false, true, false, false, false, true)
-                .expect("the cached peer class owns the existing reservation");
-            assert!(!idle.after_step(reserved, false, true, false));
-            let reservation = idle.reservation;
-            let mut barrier = PublicationBarrier::default();
-            let mut cloud = cloud::Worker::default();
-
-            let service = service_peer_eligible_ingress_before_idle(
-                || true,
-                || Ok(observation),
-                &mut barrier,
-                &mut cloud,
-            )
-            .unwrap();
-
-            assert_eq!(service, expected);
-            assert!(matches!(
-                service,
-                PeerEligibleIngressService::Defer | PeerEligibleIngressService::Close
-            ));
-            assert_eq!(idle.reservation, reservation);
-            assert!(
-                !ingress.idle_priority_pending(false, true, false),
-                "the owed idle yield remains available after defer or close"
-            );
-            assert!(!barrier.is_active());
-        }
-    }
-
-    #[test]
-    fn production_gate_suspends_every_outcome_until_fresh_revalidation() {
-        let scope = make_scope(7);
-        let mut barrier = PublicationBarrier::default();
-        let mut cloud = cloud::Worker::default();
-
-        assert_eq!(
-            barrier.observe(
-                super::super::shared_owner::CloudPublicationFenceObservation::PauseIngress(
-                    scope.clone()
-                ),
-                &mut cloud,
-            ),
-            PublicationBarrierObservation::Suspend
-        );
-        assert!(barrier.retains_operation());
-        assert!(!barrier.allows_ingress_io());
-        for outcome in [
-            CloudOutcomeKind::Network,
-            CloudOutcomeKind::Deferred,
-            CloudOutcomeKind::PeerEligible,
-        ] {
-            assert!(!barrier.release_ingress_for(outcome));
-        }
-        assert_eq!(
-            barrier.observe(
-                super::super::shared_owner::CloudPublicationFenceObservation::Defer,
-                &mut cloud,
-            ),
-            PublicationBarrierObservation::Defer
-        );
-        assert!(barrier.is_publishing());
-        assert!(!barrier.allows_ingress_io());
-
-        assert_eq!(
-            barrier.observe(
-                super::super::shared_owner::CloudPublicationFenceObservation::Clear,
-                &mut cloud,
-            ),
-            PublicationBarrierObservation::Suspend
-        );
-        assert!(barrier.is_revalidating());
-        assert!(cloud.fresh_runtime_read_is_retained_get());
-        // Simulated Network outcomes test the production gate only; no HTTP is run here.
-        assert!(!barrier.release_ingress_for(CloudOutcomeKind::Network));
-        assert!(!barrier.release_ingress_for(CloudOutcomeKind::Network));
-        assert!(!barrier.release_ingress_for(CloudOutcomeKind::Deferred));
-        assert!(barrier.release_ingress_for(CloudOutcomeKind::PeerEligible));
-        assert!(!barrier.is_active());
-        assert!(barrier.allows_ingress_io());
-    }
-
-    #[test]
-    fn new_debt_reuses_the_pinned_scope_and_restarts_revalidation() {
-        let scope = make_scope(7);
-        let mut barrier = PublicationBarrier::default();
-        let mut cloud = cloud::Worker::default();
-
-        assert_eq!(
-            barrier.observe(
-                super::super::shared_owner::CloudPublicationFenceObservation::PauseIngress(
-                    scope.clone()
-                ),
-                &mut cloud,
-            ),
-            PublicationBarrierObservation::Suspend
-        );
-        assert_eq!(
-            barrier.observe(
-                super::super::shared_owner::CloudPublicationFenceObservation::Clear,
-                &mut cloud,
-            ),
-            PublicationBarrierObservation::Suspend
-        );
-        assert_eq!(
-            barrier.observe(
-                super::super::shared_owner::CloudPublicationFenceObservation::PauseIngress(
-                    scope.clone()
-                ),
-                &mut cloud,
-            ),
-            PublicationBarrierObservation::Suspend
-        );
-        assert!(!barrier.release_ingress_for(CloudOutcomeKind::PeerEligible));
-        assert!(barrier.is_publishing());
-        assert_eq!(
-            barrier.observe(
-                super::super::shared_owner::CloudPublicationFenceObservation::PauseIngress(
-                    make_scope(8)
-                ),
-                &mut cloud,
-            ),
-            PublicationBarrierObservation::Close
-        );
-        assert!(!barrier.is_active());
-
-        assert_eq!(
-            barrier.observe(
-                super::super::shared_owner::CloudPublicationFenceObservation::PauseIngress(
-                    scope.clone()
-                ),
-                &mut cloud,
-            ),
-            PublicationBarrierObservation::Suspend
-        );
-        assert!(barrier.is_publishing());
-        assert!(!barrier.release_ingress_for(CloudOutcomeKind::PeerEligible));
-        assert_eq!(
-            barrier.observe(
-                super::super::shared_owner::CloudPublicationFenceObservation::Clear,
-                &mut cloud,
-            ),
-            PublicationBarrierObservation::Suspend
-        );
-        assert!(barrier.is_revalidating());
-        assert!(cloud.fresh_runtime_read_is_retained_get());
-        assert_eq!(barrier.expected_scope(), Some(&scope));
-    }
-
-    #[test]
-    fn publication_barrier_retains_original_operation_and_deadline() {
-        let cancelled = AtomicBool::new(false);
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let original = OwnerOperation::new(deadline, &cancelled);
-        let identity = original.retained_identity();
-        let aborted = std::cell::Cell::new(false);
-        let stopping = AtomicBool::new(false);
-        let mut units = WorkerOperationUnits::new(&original, &aborted);
-        units.started = true;
-        let mut barrier = PublicationBarrier::default();
-        let mut cloud = cloud::Worker::default();
-
-        assert_eq!(
-            barrier.observe(
-                super::super::shared_owner::CloudPublicationFenceObservation::PauseIngress(
-                    make_scope(7)
-                ),
-                &mut cloud,
-            ),
-            PublicationBarrierObservation::Suspend
-        );
-        let retained = worker_unit_retained(false, false, false, false, &barrier);
-        if units.started && !retained {
-            units.admit_after_settlement(&stopping);
-        }
-
-        assert!(retained);
-        assert!(units.operation().is_same_admission(&identity));
-        assert_eq!(units.operation().deadline(), deadline);
-    }
-
-    #[test]
-    fn token_rotation_keeps_only_unfenced_settled_ingress() {
-        assert!(rotation_keeps_ingress(false, false, || true));
-        assert!(!rotation_keeps_ingress(false, false, || false));
-        assert!(!rotation_keeps_ingress(false, true, || true));
-        // A fence never even attempts suspension.
-        assert!(!rotation_keeps_ingress(true, false, || panic!("suspended")));
-    }
-
-    #[test]
-    fn idle_units_rotate_by_age_or_near_deadline_only() {
-        let cancelled = AtomicBool::new(false);
-        let aborted = std::cell::Cell::new(false);
-        let now = Instant::now();
-        let long = OwnerOperation::new(now + Duration::from_secs(60), &cancelled);
-        let units = WorkerOperationUnits::new(&long, &aborted);
-        assert!(
-            !units.due_for_rotation(now),
-            "a fresh unit is kept across boundaries"
-        );
-        assert!(units.due_for_rotation(Instant::now() + WORKER_UNIT_ROTATION_AGE));
-        let stopping = AtomicBool::new(false);
-        let mut aged = WorkerOperationUnits::new(&long, &aborted);
-        aged.admitted_at = now - WORKER_UNIT_ROTATION_AGE;
-        assert!(aged.due_for_rotation(now));
-        aged.admit_after_settlement(&stopping);
-        assert!(
-            !aged.due_for_rotation(Instant::now()),
-            "rotation restarts the age"
-        );
-        let short = OwnerOperation::new(now + Duration::from_secs(20), &cancelled);
-        let units = WorkerOperationUnits::new(&short, &aborted);
-        assert!(
-            units.due_for_rotation(now),
-            "a unit near its deadline rotates"
-        );
-    }
-
-    #[test]
-    fn finite_ingress_work_keeps_its_original_deadline_and_cancellation() {
-        let cancelled = AtomicBool::new(false);
-        let expired_deadline = Instant::now() - Duration::from_secs(1);
-        let original = OwnerOperation::new(expired_deadline, &cancelled);
-        let identity = original.retained_identity();
-        let aborted = std::cell::Cell::new(false);
-        let stopping = AtomicBool::new(false);
-        let mut units = WorkerOperationUnits::new(&original, &aborted);
-        units.started = true;
-        let barrier = PublicationBarrier::default();
-
-        assert!(worker_unit_retained(false, false, false, true, &barrier));
-        assert_eq!(units.operation().check(), Err(DomainError::Deadline));
-        assert!(units.operation().is_same_admission(&identity));
-        assert_eq!(units.operation().deadline(), expired_deadline);
-
-        // After the actor's existing expiry cleanup discards ingress, only then
-        // may settlement admit a successor operation.
-        assert!(!worker_unit_retained(false, false, false, false, &barrier));
-        units.admit_after_settlement(&stopping);
-        assert!(!units.operation().is_same_admission(&identity));
-        assert!(units.operation().deadline() > Instant::now());
-
-        let cancelled = AtomicBool::new(false);
-        let cancelled_deadline = Instant::now() + Duration::from_secs(30);
-        let cancelled_operation = OwnerOperation::new(cancelled_deadline, &cancelled);
-        let cancelled_identity = cancelled_operation.retained_identity();
-        cancelled.store(true, Ordering::Release);
-        assert_eq!(cancelled_operation.check(), Err(DomainError::Cancelled));
-        assert!(cancelled_operation.is_same_admission(&cancelled_identity));
-        assert_eq!(cancelled_operation.deadline(), cancelled_deadline);
-    }
-}
-
-// Retain the former publication wait behavior only for its cancellation tests.
-// Production publication scheduling is owned by the Cloud worker.
-
 // Admission management only. This identity cannot mint Ready or transfer any
 // existing effect continuation. Renewal occurs only after every class settled.
 // An idle unit rotates at a message boundary only once it is this old, or
@@ -4070,7 +2951,6 @@ mod publication_barrier_tests {
 // runtime read, heartbeat and pairing proof before each RPC (~0.6 s). Between
 // rotations the unit behaves as a retained one: heartbeats keep their cadence,
 // proofs still expire at their own freshness, and no deadline is extended.
-const ESTABLISHED_IDLE_ROTATIONS: u32 = 5;
 const WORKER_UNIT_ROTATION_AGE: Duration = Duration::from_secs(15);
 const WORKER_UNIT_ROTATION_REMAINING: Duration = Duration::from_secs(30);
 
@@ -4118,74 +2998,37 @@ impl<'a> WorkerOperationUnits<'a> {
     }
 }
 
-/// Sleep for at most `wait`, but return as soon as a command arrives or a
-/// relay socket becomes readable. A command that lands during the socket wait
-/// is picked up after at most `wait` (20-50 ms while a channel is set up or
-/// established, 250 ms when idle). Every timed wait uses poll(2), also with no
-/// relay socket and when the guard asks for a plain sleep: the Host daemon
-/// runs at utility QoS, where macOS coalesces a 20 ms `recv_timeout` to
-/// ~150 ms and a 250 ms one to ~395 ms, while a poll timeout stays precise.
-fn wait_for_command_or_frame(
+/// Sleep for at most `wait`, or until a command arrives. Every timed wait uses
+/// poll(2): the Host daemon runs at utility QoS, where macOS coalesces a 20 ms
+/// `recv_timeout` to ~150 ms and a 250 ms one to ~395 ms, while a poll timeout
+/// stays precise.
+fn wait_for_command(
     receiver: &mpsc::Receiver<Command>,
-    ingress: &remote_ingress::Registry<'_>,
     wait: Duration,
-    guard: &mut WakeGuard,
 ) -> Result<Command, mpsc::RecvTimeoutError> {
     #[cfg(unix)]
     if !wait.is_zero() {
         if let Ok(command) = receiver.try_recv() {
             return Ok(command);
         }
-        let fds = ingress.relay_wait_fds();
-        if !socket_wait(&fds, wait, guard, lomi_host_http::relay_bytes_read()) {
-            wait_readable(&[], wait);
-        }
+        wait_readable(&[], wait);
         return receiver
             .try_recv()
             .map_err(|_| mpsc::RecvTimeoutError::Timeout);
     }
-    let _ = (ingress, &guard);
     receiver.recv_timeout(wait)
 }
 
-#[derive(Default)]
-struct WakeGuard {
-    fast: u32,
-    bytes: u64,
-}
-
-/// Poll the sockets once. Returns false when the caller must sleep itself:
-/// poll(2) is level-triggered, so a socket that is readable (or hung up) but
-/// deliberately not read this pass (git flow control, owner busy) would return
-/// at once forever. A fast wake only counts when the previous pass consumed no
-/// bytes from any relay socket (`bytes_read` is the running total), so a busy
-/// stream that is being read never trips the guard. Two uncounted-progress
-/// fast wakes in a row sleep one wait; a hung-up socket the actor does read
-/// is dropped by the ingress and leaves the wait set.
-#[cfg(unix)]
-fn socket_wait(
-    fds: &[std::os::fd::RawFd],
-    wait: Duration,
-    guard: &mut WakeGuard,
-    bytes_read: u64,
-) -> bool {
-    if bytes_read != guard.bytes {
-        guard.bytes = bytes_read;
-        guard.fast = 0;
-    }
-    if guard.fast >= 2 {
-        guard.fast = 0;
-        return false;
-    }
-    let started = Instant::now();
-    let event = wait_readable(fds, wait);
-    if event && started.elapsed() < Duration::from_millis(1) {
-        guard.fast += 1;
+/// The ordinary idle wait, unless a successful stage left work for the next pass.
+const fn actor_wait_duration(immediate_pass: bool) -> Duration {
+    if immediate_pass {
+        Duration::ZERO
     } else {
-        guard.fast = 0;
+        Duration::from_millis(250)
     }
-    true
 }
+/// Upper bound while a heartbeat runs on its helper thread.
+const INFLIGHT_ACTOR_WAIT: Duration = Duration::from_millis(20);
 
 /// Total time this process was suspended (system sleep). `Instant` skips it
 /// on macOS (CLOCK_UPTIME_RAW) and Linux (CLOCK_MONOTONIC), so the worker's
@@ -4268,7 +3111,6 @@ fn run_with_apis_and_coordinator(
     config: &Config,
     selected_configuration: Option<&LocalAuthConfiguration>,
     runtime: Runtime<'_>,
-    apis: InjectedApis<'_>,
     coordinator: std::sync::Weak<super::Coordinator>,
     suspended_reading: Duration,
 ) {
@@ -4278,7 +3120,6 @@ fn run_with_apis_and_coordinator(
         config,
         selected_configuration,
         runtime,
-        apis,
         coordinator,
         suspended_reading,
     );
@@ -4291,12 +3132,9 @@ fn run_with_apis_inner(
     config: &Config,
     selected_configuration: Option<&LocalAuthConfiguration>,
     runtime: Runtime<'_>,
-    apis: InjectedApis<'_>,
     coordinator: std::sync::Weak<super::Coordinator>,
     suspended_reading: Duration,
 ) {
-    let mut ingress =
-        remote_ingress::Registry::with_coordinator(runtime.stopping, coordinator.clone());
     let Runtime {
         owner,
         operation,
@@ -4327,15 +3165,10 @@ fn run_with_apis_inner(
     let mut verified_generation = None;
     let mut stale_streak = 0u32;
     let mut cloud = cloud::Worker::default();
-    let mut publication_barrier = PublicationBarrier::default();
-    let mut peer = peer::Worker::default();
-    let mut channel = channel::Worker::default();
-    let mut idle = IdleScheduler::default();
     let initial_runtime = runtime;
     let mut units = WorkerOperationUnits::new(runtime.operation, runtime.aborted);
-    let mut immediate_ingress_pass = false;
+    let mut immediate_pass = false;
     let mut suspended_seen = suspended_reading;
-    let mut wake_guard = WakeGuard::default();
     let mut tunnels_ready = false;
     // If the system slept, end the unit exactly like a deadline settlement
     // (nothing retained crosses the jump, the gate closes and must be
@@ -4351,16 +3184,10 @@ fn run_with_apis_inner(
             let suspended_now = suspended_total();
             if suspended_now.saturating_sub(suspended_seen) >= Duration::from_secs(1)
                 && !stopping.load(Ordering::Acquire)
-                && !ingress.has_active_git_writer()
             {
                 cloud.finish_operation();
                 // `Instant` skipped the sleep: the link's freshness is not to be trusted.
                 lomi_host_http::uplink::link_reset();
-                peer.discard_retained_operation();
-                channel.discard_retained_operation();
-                idle.reset_reservation();
-                publication_barrier.reset();
-                ingress.discard();
                 gate.store(true, Ordering::Release);
                 base = base_after_suspend(base, &mut suspended_seen, suspended_now);
                 units.admit_after_settlement(stopping);
@@ -4368,7 +3195,7 @@ fn run_with_apis_inner(
             }
         };
     }
-    while !stopping.load(Ordering::Acquire) || ingress.has_active_git_writer() {
+    while !stopping.load(Ordering::Acquire) {
         #[cfg(test)]
         if let Some(hooks) = hooks()
             && !gate.load(Ordering::Acquire)
@@ -4381,57 +3208,29 @@ fn run_with_apis_inner(
         }
         settle_after_suspend!();
         let scheduling_time = Instant::now();
-        let retained = worker_unit_retained(
-            cloud.has_retained_operation(),
-            peer.has_retained_operation(),
-            channel.has_retained_operation(),
-            ingress.has_retained_operation_at(scheduling_time),
-            &publication_barrier,
-        );
+        let retained = cloud.has_retained_operation();
         let settled_at_message_boundary = units.started
             && !retained
             && units.due_for_rotation(scheduling_time)
-            && units.operation().check().is_ok()
-            && ingress.suspend_at_message_boundary(scheduling_time);
+            && units.operation().check().is_ok();
         if settled_at_message_boundary {
             cloud.finish_operation();
             // The runtime read that follows this rotation may come from the uplink.
             lomi_host_http::uplink::allow_cached_runtime_read();
-            idle.reset_reservation();
             units.admit_after_settlement(stopping);
         }
-        // Rejected settlement must not issue a standalone clock mutation
-        // against the other connections' still-retained peer scopes.
+        // A rejected settlement keeps the retained clock projection.
         let retained = retained || (units.started && !settled_at_message_boundary);
         units.started = true;
         let mut runtime =
             initial_runtime.with_operation_at(units.operation(), units.aborted(), base, anchor);
-        if settled_at_message_boundary {
-            // This no-eligibility poll preserves only the established socket
-            // resource and applies the original peer cutoff before the fresh
-            // Cloud read/heartbeat and maintenance pairing read below.
-            ingress.poll(auth, runtime, None);
-        }
         let operation = runtime.operation;
-        let mut wait =
-            remote_ingress::actor_wait_duration(std::mem::take(&mut immediate_ingress_pass));
-        if ingress.has_established_connection()
-            || ingress.has_pending_setup()
-            || cloud.has_inflight_heartbeat()
-            || channel.has_inflight_poll()
-            || peer.has_inflight_poll()
-        {
-            // Also pick up an in-flight heartbeat result and handshake/ready
-            // frames of a channel being set up promptly. A quiet session backs
-            // off so idle open terminals do not keep a core busy; any work
-            // returns to the short wait on the next pass.
-            wait = wait.min(if ingress.idle_rotations() > ESTABLISHED_IDLE_ROTATIONS {
-                remote_ingress::ESTABLISHED_IDLE_ACTOR_WAIT
-            } else {
-                remote_ingress::ESTABLISHED_ACTOR_WAIT
-            });
+        let mut wait = actor_wait_duration(std::mem::take(&mut immediate_pass));
+        if cloud.has_inflight_heartbeat() {
+            // Pick up an in-flight heartbeat result promptly.
+            wait = wait.min(INFLIGHT_ACTOR_WAIT);
         }
-        match wait_for_command_or_frame(receiver, &ingress, wait, &mut wake_guard) {
+        match wait_for_command(receiver, wait) {
             Ok(Command::Wake(id)) => {
                 let _ = id;
             }
@@ -4439,21 +3238,9 @@ fn run_with_apis_inner(
         }
         settle_after_suspend!();
         if stopping.load(Ordering::Acquire) {
-            publication_barrier.reset();
-            if ingress.has_active_git_writer() {
-                ingress.cancel_started_git();
-                let _ = ingress.advance_started_git(auth, runtime);
-                continue;
-            }
             break;
         }
         if paused.load(Ordering::Acquire) {
-            publication_barrier.reset();
-            if ingress.has_active_git_writer() {
-                ingress.cancel_started_git();
-                let _ = ingress.advance_started_git(auth, runtime);
-                continue;
-            }
             set_failed(state, LocalAuthStorage::Unavailable, gate);
             return;
         }
@@ -4471,13 +3258,6 @@ fn run_with_apis_inner(
                     })
             });
         }
-        if ingress.has_active_git_writer()
-            && (operation.check().is_err() || runtime.check().is_err())
-        {
-            ingress.cancel_started_git();
-            immediate_ingress_pass = ingress.advance_started_git(auth, runtime);
-            continue;
-        }
         if matches!(operation.check(), Err(DomainError::Deadline))
             && !stopping.load(Ordering::Acquire)
             && !paused.load(Ordering::Acquire)
@@ -4487,77 +3267,36 @@ fn run_with_apis_inner(
             // Closing the volatile gate forces a real Ready resume if a writer
             // attenuation occurred. No old continuation reaches the new unit.
             cloud.finish_operation();
-            peer.discard_retained_operation();
-            channel.discard_retained_operation();
-            idle.reset_reservation();
-            publication_barrier.reset();
-            ingress.discard();
             gate.store(true, Ordering::Release);
             units.admit_after_settlement(stopping);
             continue;
         }
         if runtime.check().is_err() {
-            if ingress.has_active_git_writer() {
-                ingress.cancel_started_git();
-                immediate_ingress_pass = ingress.advance_started_git(auth, runtime);
-                continue;
-            }
-            publication_barrier.reset();
             return;
         }
         // A failed writer tripped the global uncertainty fence. Recover as a
         // fresh process would: drop every remote connection and cached proof,
         // then let the closed gate force a real Ready resume from the Store.
-        if !ingress.has_active_git_writer()
-            && matches!(owner.try_reset_failed_remote(operation), Ok(true))
-        {
+        if matches!(owner.try_reset_failed_remote(operation), Ok(true)) {
             cloud.finish_operation();
-            peer.discard_retained_operation();
-            channel.discard_retained_operation();
-            idle.reset_reservation();
-            publication_barrier.reset();
-            ingress.discard();
             gate.store(true, Ordering::Release);
             units.admit_after_settlement(stopping);
             continue;
         }
         // Retained effect scopes have their OWN fixed clock checkpoints. A
         // standalone Mutation writer here would stale their original admission.
-        let snapshot = if ingress.has_active_git_writer() {
-            match ingress.started_git_auth_status(owner) {
-                Ok(Some(snapshot)) => Ok(snapshot),
-                Err(error) if owner_busy(&error) => {
-                    if runtime.busy().is_err() {
-                        ingress.cancel_started_git();
-                        immediate_ingress_pass = ingress.advance_started_git(auth, runtime);
-                    }
-                    continue;
-                }
-                Ok(None) | Err(_) => {
-                    ingress.cancel_started_git();
-                    immediate_ingress_pass = ingress.advance_started_git(auth, runtime);
-                    continue;
-                }
+        let snapshot = (if retained { Ok(now) } else { observed(runtime) }).and_then(|floor| {
+            now = floor;
+            if !retained {
+                runtime = runtime.with_clock_floor(floor);
+                base = runtime.base;
+                anchor = runtime.anchor;
             }
-        } else {
-            (if retained { Ok(now) } else { observed(runtime) }).and_then(|floor| {
-                now = floor;
-                if !retained {
-                    runtime = runtime.with_clock_floor(floor);
-                    base = runtime.base;
-                    anchor = runtime.anchor;
-                }
-                worker_read!(runtime, owner.auth_status(operation))
-            })
-        };
+            worker_read!(runtime, owner.auth_status(operation))
+        });
         let Ok(snapshot) = snapshot else {
             if matches!(operation.check(), Err(DomainError::Deadline)) {
                 cloud.finish_operation();
-                peer.discard_retained_operation();
-                channel.discard_retained_operation();
-                idle.reset_reservation();
-                publication_barrier.reset();
-                ingress.discard();
                 gate.store(true, Ordering::Release);
                 units.admit_after_settlement(stopping);
                 continue;
@@ -4565,63 +3304,16 @@ fn run_with_apis_inner(
             if let Ok(mut turn) = owner.begin_seal_authorization(operation) {
                 let _ = commit_worker_turn!(turn, runtime);
             }
-            publication_barrier.reset();
             set_failed(state, LocalAuthStorage::Unavailable, gate);
             return;
         };
         let fence = snapshot.authorization;
         let intent = snapshot.intent;
         let deferred_intent = snapshot.deferred_intent;
-        if publication_barrier.is_active() && fence.pending_cloud_revoke {
-            publication_barrier.reset();
-            ingress.discard();
-        }
-        if publication_barrier.is_active() && auth.status() != Status::Ready {
-            publication_barrier.reset();
-            ingress.discard();
-        }
-        if ingress.has_active_git_writer() {
-            let Some(continuation) = ingress.started_git_continuation() else {
-                ingress.cancel_started_git();
-                immediate_ingress_pass = ingress.advance_started_git(auth, runtime);
-                continue;
-            };
-            let deadlines = auth.credential_deadlines().ok();
-            // Settlement is deferred while this writer finishes, so `now` may
-            // predate a sleep; judge validity at the corrected time.
-            let mut seen = suspended_seen;
-            let now = base_after_suspend(now, &mut seen, suspended_total());
-            let active_valid = auth.status() == Status::Ready
-                && !fence.locked
-                && !fence.pending_cloud_revoke
-                && fence.generation == continuation.runtime().scope.authorization_generation
-                && intent.is_none()
-                && !gate.load(Ordering::Acquire)
-                && !runtime.public_io.setup().pending.load(Ordering::Acquire)
-                && deadlines.is_some_and(|deadlines| {
-                    now < deadlines.access_expires_at && now < deadlines.refresh_at
-                });
-            if !active_valid {
-                ingress.cancel_started_git();
-            }
-            if fence.locked
-                || fence.pending_cloud_revoke
-                || fence.generation != continuation.runtime().scope.authorization_generation
-            {
-                ingress.discard_other_ingress_for_started_git();
-            }
-            immediate_ingress_pass = ingress.advance_started_git(auth, runtime);
-            continue;
-        }
         if verified_generation != Some(fence.generation) {
             if verified_generation.is_some() {
                 was_active = false;
                 cloud.finish_operation();
-                peer.discard_retained_operation();
-                channel.discard_retained_operation();
-                idle.reset_reservation();
-                publication_barrier.reset();
-                ingress.discard();
             }
             verified_generation = Some(fence.generation);
         }
@@ -4631,11 +3323,6 @@ fn run_with_apis_inner(
             && !fence.locked
         {
             cloud.finish_operation();
-            peer.discard_retained_operation();
-            channel.discard_retained_operation();
-            idle.reset_reservation();
-            publication_barrier.reset();
-            ingress.discard();
             gate.store(true, Ordering::Release);
             let outcome = owner
                 .begin_suspend_authorization(operation, fence.generation)
@@ -4695,14 +3382,9 @@ fn run_with_apis_inner(
         if !fence.pending_cloud_revoke && fence.locked && intent.is_none() && !was_active {
             continue;
         }
-        let mut requested_immediate_ingress_pass = false;
         let result: Result<bool, StepError> = (|| {
             runtime.check()?;
             if fence.pending_cloud_revoke {
-                publication_barrier.reset();
-                ingress.discard();
-                channel.discard_retained_operation();
-                idle.reset_reservation();
                 if cloud.logout_epoch_step(auth, config, runtime, fence.generation)? {
                     return Ok(false);
                 }
@@ -4804,90 +3486,16 @@ fn run_with_apis_inner(
                     was_active = true;
                 }
                 Status::Ready => {
-                    let mut ingress_serviced = false;
                     let fenced = intent.is_some() || fence.locked || gate.load(Ordering::Acquire);
                     let deadlines = auth.credential_deadlines()?;
-                    // Within 30 s of refresh_at, rotate early only at an idle pass
-                    // without a due peer refresh, so suspended channels keep most
-                    // of their peer-proof lifetime; refresh_at still forces it.
+                    // Within 30 s of refresh_at, rotate early only at an idle pass;
+                    // refresh_at still forces it.
                     let rotation_due = deadlines.refresh_at <= now
                         || (deadlines.refresh_at <= now.saturating_add(30)
-                            && !cloud.has_retained_operation()
-                            && !peer.has_retained_operation()
-                            && !channel.has_retained_operation()
-                            && !publication_barrier.is_active()
-                            && !ingress.has_retained_operation_at(std::time::Instant::now())
-                            && ingress
-                                .next_due_established_peer_cutoff(std::time::Instant::now())
-                                .is_none());
-                    if fenced || rotation_due {
-                        if rotation_keeps_ingress(fenced, publication_barrier.is_active(), || {
-                            ingress.suspend_at_message_boundary(std::time::Instant::now())
-                        }) {
-                            // Idle established channels stay suspended without
-                            // IO; they resume only after a fresh peer proof
-                            // under the rotated credentials.
-                            ingress.poll(auth, runtime, None);
-                        } else {
-                            publication_barrier.reset();
-                            ingress.discard();
-                        }
-                    } else {
-                        let expected_scope = publication_barrier.expected_scope().or_else(|| {
-                            cloud
-                                .cached_eligibility()
-                                .map(|eligibility| &eligibility.binding.scope)
-                        });
-                        let observation = runtime.owner.cloud_publication_fence_observation(
-                            runtime.operation,
-                            fence.generation,
-                            expected_scope,
-                        )?;
-                        let observation = if ingress.has_active_git_writer() {
-                            match observation {
-                                super::shared_owner::CloudPublicationFenceObservation::PauseIngress(
-                                    _,
-                                ) => super::shared_owner::CloudPublicationFenceObservation::CloseIngress,
-                                other => other,
-                            }
-                        } else {
-                            observation
-                        };
-                        match publication_barrier.observe(observation, &mut cloud) {
-                            PublicationBarrierObservation::Close => {
-                                ingress.discard();
-                            }
-                            PublicationBarrierObservation::Suspend => {
-                                ingress.poll(auth, runtime, None);
-                            }
-                            PublicationBarrierObservation::Continue => {
-                                ingress.poll(auth, runtime, cloud.cached_eligibility());
-                            }
-                            PublicationBarrierObservation::Defer => {
-                                // Store contention is a bounded pause. In
-                                // particular, do not run Cloud's strict Domain
-                                // observer while an ingress writer owns it.
-                                if publication_barrier.is_active() {
-                                    ingress.poll(auth, runtime, None);
-                                }
-                                return Ok(false);
-                            }
-                        }
-                        if ingress.has_active_git_writer() {
-                            // The retained Git writer owns the Domain ticket.
-                            // Advance its finalization but defer Cloud/peer/
-                            // channel readers until that ticket is released.
-                            requested_immediate_ingress_pass |=
-                                ingress.advance(auth, runtime, cloud.cached_eligibility());
-                            return Ok(requested_immediate_ingress_pass);
-                        }
-                    }
+                            && !cloud.has_retained_operation());
                     if intent.is_some()
                         || (was_active && (fence.locked || gate.load(Ordering::Acquire)))
                     {
-                        ingress.discard();
-                        channel.discard_retained_operation();
-                        idle.reset_reservation();
                         now = trusted_now(runtime)?;
                         let handoff = runtime.with_clock_floor(now);
                         if !retained {
@@ -4898,273 +3506,33 @@ fn run_with_apis_inner(
                         was_active = true;
                     } else if fenced || rotation_due {
                         cloud.finish_operation();
-                        peer.discard_retained_operation();
-                        channel.discard_retained_operation();
-                        idle.reset_reservation();
-                        if fenced {
-                            ingress.discard();
-                        }
-                        if let Err(error) = auth.prepare_rotation(now) {
-                            ingress.discard();
-                            return Err(error.into());
-                        }
-                        // Suspended channels perform no IO until rotation completes.
-                        ingress_serviced = true;
+                        auth.prepare_rotation(now)?;
                     } else {
-                        // Recheck heartbeat eligibility every Ready turn, even
-                        // while a peer or channel operation is retained.
-                        let next_due_established_peer_cutoff = if publication_barrier.is_active() {
-                            None
-                        } else {
-                            ingress.next_due_established_peer_cutoff(std::time::Instant::now())
-                        };
-                        cloud.set_synchronous_heartbeats(ingress.has_local_setup_work());
-                        let cloud_result = cloud.step(
-                            auth,
-                            config,
-                            runtime,
-                            fence.generation,
-                            next_due_established_peer_cutoff,
-                        );
-                        requested_immediate_ingress_pass |=
-                            cloud_step_requests_immediate_pass(&cloud_result);
-                        let outcome = match cloud_result {
-                            Ok(outcome) => outcome,
-                            Err(error) => {
-                                if publication_barrier.is_active() && cloud.is_blocked() {
-                                    publication_barrier.reset();
-                                    ingress.discard();
-                                }
-                                return Err(error);
-                            }
-                        };
-                        if cloud.take_rejected_fresh_runtime_read() {
-                            publication_barrier.reset();
-                            ingress.discard();
-                            return Ok(false);
-                        }
-                        // A blocked worker serves no peer: drop sockets nobody reads,
-                        // else a hung-up relay socket makes poll(2) return at once.
+                        let outcome = cloud.step(auth, config, runtime, fence.generation)?;
+                        // A blocked worker has nothing more to do now.
                         if cloud.is_blocked() {
-                            publication_barrier.reset();
-                            ingress.discard();
                             return Ok(false);
                         }
-                        let outcome_kind = match &outcome {
-                            cloud::StepOutcome::Network => CloudOutcomeKind::Network,
-                            cloud::StepOutcome::Deferred => CloudOutcomeKind::Deferred,
-                            cloud::StepOutcome::PeerEligible(_) => CloudOutcomeKind::PeerEligible,
-                        };
-                        if !publication_barrier.release_ingress_for(outcome_kind) {
-                            match outcome {
-                                cloud::StepOutcome::Network => {
-                                    debug_assert!(requested_immediate_ingress_pass);
-                                    return Ok(true);
-                                }
-                                cloud::StepOutcome::Deferred => {
-                                    if cloud.is_blocked() {
-                                        publication_barrier.reset();
-                                        ingress.discard();
-                                    }
-                                    return Ok(false);
-                                }
-                                cloud::StepOutcome::PeerEligible(_) => return Ok(false),
-                            }
-                        }
-                        // A network step may replace the heartbeat before its
-                        // cached eligibility is revalidated on the next pass.
-                        let outcome = match outcome {
-                            cloud::StepOutcome::Network => {
-                                debug_assert!(requested_immediate_ingress_pass);
-                                return Ok(true);
-                            }
-                            outcome => outcome,
-                        };
-                        if let cloud::StepOutcome::PeerEligible(eligibility) = outcome {
-                            match service_peer_eligible_ingress_before_idle(
-                                || {
-                                    let requested_immediate_pass =
-                                        ingress.advance(auth, runtime, Some(&eligibility));
-                                    ingress_serviced = true;
-                                    requested_immediate_pass
-                                },
-                                || {
-                                    runtime
-                                        .owner
-                                        .cloud_publication_fence_observation(
-                                            runtime.operation,
-                                            fence.generation,
-                                            Some(&eligibility.binding.scope),
-                                        )
-                                        .map_err(StepError::from)
-                                },
-                                &mut publication_barrier,
-                                &mut cloud,
-                            )? {
-                                PeerEligibleIngressService::Idle {
-                                    requested_immediate_pass,
-                                } => {
-                                    requested_immediate_ingress_pass |= requested_immediate_pass;
-                                }
-                                PeerEligibleIngressService::PublishNow => return Ok(true),
-                                PeerEligibleIngressService::Defer => return Ok(false),
-                                PeerEligibleIngressService::Close => {
-                                    ingress.discard();
-                                    return Ok(false);
-                                }
-                            }
-                            if ingress.has_active_git_writer() {
-                                // A request may start a retained Git writer
-                                // during the pre-idle ingress pass. It owns the
-                                // next actor turn before Peer/Channel work.
-                                return Ok(requested_immediate_ingress_pass);
-                            }
-                            let peer_active = peer.has_active_work();
-                            let peer_cached = peer.has_cached_work() || peer.has_inflight_poll();
-                            let channel_active = channel.has_active_work();
-                            // An in-flight poll keeps the Channel reservation, as
-                            // the blocking GET did, without requesting a spin.
-                            let channel_cached =
-                                channel.has_cached_work() || channel.has_inflight_poll();
-                            let setup_pending = ingress.has_local_setup_work();
-                            let staged_output_pending =
-                                ingress.has_staged_output(runtime, Some(&eligibility));
-                            let due_peer_refresh = ingress.has_due_peer_refresh(Instant::now());
-                            let priority_ingress_pending = ingress.idle_priority_pending(
-                                setup_pending,
-                                staged_output_pending,
-                                due_peer_refresh,
-                            );
-                            let discovery_allowed = apis.enabled && !setup_pending;
-                            let established = ingress.has_established_connection();
-                            peer.set_quiet_polls(established);
-                            // Cloud retains priority above. Advance due peer
-                            // refreshes, setup, or staged output before idle
-                            // Peer/Channel work. A message settlement grants
-                            // one global idle turn across all channels, even
-                            // while sibling messages remain staged. Keep the
-                            // reservation; producer-only readiness never blocks
-                            // the gap after a finite message drains.
-                            // Peer/Channel turns write owner state; one landing
-                            // while a heartbeat is in flight makes that heartbeat
-                            // stale and forces a Cloud GET that invalidates every
-                            // peer continuation (including a channel being
-                            // admitted). Wait the few hundred ms for it instead.
-                            if let Some(class) = idle.select_class_for_ready_turn(
-                                priority_ingress_pending || cloud.has_inflight_heartbeat(),
-                                peer_active,
-                                peer_cached,
-                                channel_active,
-                                channel_cached,
-                                discovery_allowed,
-                                apis.channels_enabled,
-                            ) {
-                                match class {
-                                    WorkClass::Channel => {
-                                        let result = channel.step(
-                                            auth,
-                                            config,
-                                            runtime,
-                                            &eligibility,
-                                            apis.channel,
-                                        );
-                                        if result.is_ok() {
-                                            ingress.after_channel_step(
-                                                &mut channel,
-                                                auth,
-                                                runtime,
-                                                &eligibility,
-                                            );
-                                        }
-                                        let released = idle.after_step(
-                                            class,
-                                            channel.has_active_work(),
-                                            channel.has_cached_work()
-                                                || channel.has_inflight_poll(),
-                                            channel.scheduled_item_consumed(),
-                                        );
-                                        if released {
-                                            channel.discard_cached_work();
-                                        }
-                                        requested_immediate_ingress_pass |= idle
-                                            .should_wake_after_step(
-                                                class,
-                                                channel.has_active_work(),
-                                                channel.has_cached_work(),
-                                                result.is_ok(),
-                                            );
-                                        result?;
-                                    }
-                                    WorkClass::Peer => {
-                                        let result = peer.step(
-                                            auth,
-                                            config,
-                                            runtime,
-                                            &eligibility,
-                                            apis.pairing,
-                                        );
-                                        let released = idle.after_step(
-                                            class,
-                                            peer.has_active_work(),
-                                            peer.has_cached_work() || peer.has_inflight_poll(),
-                                            peer.scheduled_item_consumed(),
-                                        );
-                                        if released {
-                                            peer.discard_cached_work();
-                                        }
-                                        requested_immediate_ingress_pass |= idle
-                                            .should_wake_after_step(
-                                                class,
-                                                peer.has_active_work(),
-                                                peer.has_cached_work(),
-                                                result.is_ok(),
-                                            );
-                                        result?;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // Heartbeat/refresh/configuration work above keeps priority.
-                    // The driver owns only socket/crypto/codecs and request state.
-                    if publication_barrier.allows_ingress_io() && !ingress_serviced {
-                        requested_immediate_ingress_pass |=
-                            ingress.advance(auth, runtime, cloud.cached_eligibility());
+                        return Ok(matches!(outcome, cloud::StepOutcome::Network));
                     }
                 }
                 Status::Rotating => {
-                    // Suspended channels survive only while their original
-                    // peer cutoff and the open gate hold; poll(None) closes
-                    // the rest.
-                    ingress.poll(auth, runtime, None);
-                    channel.discard_retained_operation();
-                    idle.reset_reservation();
-                    now = match trusted_now(runtime) {
-                        Ok(now) => now,
-                        Err(error) => {
-                            ingress.discard();
-                            return Err(error);
-                        }
-                    };
+                    now = trusted_now(runtime)?;
                     let handoff = runtime.with_clock_floor(now);
                     if !retained {
                         base = handoff.base;
                         anchor = handoff.anchor;
                     }
-                    if let Err(error) = ready_from_existing_worker(auth, handoff, transport) {
-                        // A failed, expired or stale rotation closes channels as before.
-                        ingress.discard();
-                        return Err(error);
-                    }
+                    ready_from_existing_worker(auth, handoff, transport)?;
                     was_active = true;
                 }
                 _ => {}
             }
-            Ok(requested_immediate_ingress_pass)
+            Ok(false)
         })();
         match result {
             Err(StepError::Stale) => {
-                immediate_ingress_pass = false;
+                immediate_pass = false;
                 stale_streak = stale_streak.saturating_add(1);
                 if let Some(delay) = stale_backoff(stale_streak) {
                     let _ = receiver.recv_timeout(delay);
@@ -5173,15 +3541,11 @@ fn run_with_apis_inner(
             }
             Ok(request_immediate) => {
                 stale_streak = 0;
-                immediate_ingress_pass = request_immediate;
+                immediate_pass = request_immediate;
                 network(state, LocalAuthNetwork::Available);
             }
             Err(error) if global_credential_auth_required(&error) => {
-                if publication_barrier.is_active() {
-                    publication_barrier.reset();
-                    ingress.discard();
-                }
-                immediate_ingress_pass = false;
+                immediate_pass = false;
                 // A failure during logout is never a revoke acknowledgement and
                 // must preserve the exact logout generation/recovery material.
                 if fence.pending_cloud_revoke {
@@ -5260,11 +3624,7 @@ fn run_with_apis_inner(
                 ))
                 | StepError::Rejected,
             ) => {
-                if publication_barrier.is_active() {
-                    publication_barrier.reset();
-                    ingress.discard();
-                }
-                immediate_ingress_pass = false;
+                immediate_pass = false;
                 // Workspace/contract rejection keeps the existing generic
                 // fence semantics; it is not credential-specific proof.
                 if fence.pending_cloud_revoke {
@@ -5291,10 +3651,6 @@ fn run_with_apis_inner(
                 network(state, LocalAuthNetwork::Available);
             }
             Err(StepError::ExpiredEnrollment) => {
-                if publication_barrier.is_active() {
-                    publication_barrier.reset();
-                    ingress.discard();
-                }
                 let now = match trusted_now(runtime) {
                     Ok(now) => now,
                     Err(StepError::Stale) => continue,
@@ -5369,10 +3725,6 @@ fn run_with_apis_inner(
             Err(StepError::ExpiredRotation)
                 if fence.pending_cloud_revoke && auth.status() == Status::Rotating =>
             {
-                if publication_barrier.is_active() {
-                    publication_barrier.reset();
-                    ingress.discard();
-                }
                 network(state, LocalAuthNetwork::Unavailable);
                 let Some(selected_configuration) = selected_configuration else {
                     set_failed(state, LocalAuthStorage::Unavailable, gate);
@@ -5399,10 +3751,6 @@ fn run_with_apis_inner(
                     && auth.status() == Status::Rotating
                     && selected_configuration.is_some() =>
             {
-                if publication_barrier.is_active() {
-                    publication_barrier.reset();
-                    ingress.discard();
-                }
                 let selected_configuration = selected_configuration.expect("guard checked config");
                 gate.store(true, Ordering::Release);
                 let outcome = owner
@@ -5429,10 +3777,6 @@ fn run_with_apis_inner(
                 }
             }
             Err(StepError::ExpiredRotation) => {
-                if publication_barrier.is_active() {
-                    publication_barrier.reset();
-                    ingress.discard();
-                }
                 // Sleep or an outage outlived the intent before any response.
                 // Retry with a fresh intent; a consumed old one fences remotely.
                 let restarted = trusted_now(runtime)
@@ -5489,10 +3833,6 @@ fn run_with_apis_inner(
             Err(error @ (StepError::Auth(_) | StepError::StoreFailure)) => {
                 #[cfg(debug_assertions)]
                 eprintln!("lomi-host: auth worker step failed: {error:?}");
-                if publication_barrier.is_active() {
-                    publication_barrier.reset();
-                    ingress.discard();
-                }
                 fail_step(runtime, error);
                 return;
             }
@@ -5981,125 +4321,3 @@ impl From<lomi_host_http::Error> for StepError {
 }
 
 // Immutable evidence captured only by the actual selected auth worker.
-pub(super) struct RemoteWorkerEvidence<'w, 'p, 's, 'r> {
-    // The actual borrow excludes credential/provider mutation for the whole turn.
-    _auth: &'w HostAuth<'p, dyn SecretStorage + 's>,
-    runtime: Runtime<'r>,
-    eligibility: &'r cloud::PeerEligibility,
-    provider: peer::ProviderCapture,
-    trusted: Config,
-    origin: lomi_host_auth::peer_policy::RemoteOrigin,
-    io_identity: super::public_configuration::WorkerPublicIoIdentity,
-    operation_identity: owner_domain::OperationIdentity,
-}
-impl<'a, 'operation> RuntimeWithOperation<'a, 'operation> {
-    // Private Runtime is constructed only by the selected actual auth worker.
-    // No factory accepting caller booleans, public identity or replacement IO.
-    pub(in crate::unix::auth) fn remote_worker_evidence<'w, 'p, 's>(
-        self,
-        auth: &'w HostAuth<'p, dyn SecretStorage + 's>,
-        eligibility: &'operation cloud::PeerEligibility,
-    ) -> peer::ResultPeer<RemoteWorkerEvidence<'w, 'p, 's, 'operation>>
-    where
-        'a: 'operation,
-    {
-        let runtime: Runtime<'operation> = RuntimeWithOperation {
-            owner: self.owner,
-            operation: self.operation,
-            public_io: self.public_io,
-            state: self.state,
-            stopping: self.stopping,
-            receiver: self.receiver,
-            retry_requested: self.retry_requested,
-            gate: self.gate,
-            paused: self.paused,
-            base: self.base,
-            anchor: self.anchor,
-            aborted: self.aborted,
-        };
-        peer::check_peer_runtime(runtime)?;
-        let provider = peer::ProviderCapture::read(auth, runtime, eligibility)?;
-        let trusted = auth.trusted_configuration().clone();
-        let origin = peer::policy(lomi_host_auth::peer_policy::RemoteOrigin::new(
-            &trusted,
-            eligibility.binding.scope.remote_api_origin.clone(),
-        ))?;
-        let evidence = RemoteWorkerEvidence {
-            _auth: auth,
-            runtime,
-            eligibility,
-            provider,
-            trusted,
-            origin,
-            io_identity: runtime.public_io.retained_identity(),
-            operation_identity: runtime.operation.retained_identity(),
-        };
-        if !evidence.current() {
-            return Err(peer::PeerError::Invalid);
-        }
-        Ok(evidence)
-    }
-}
-impl<'w, 'p, 's, 'r> RemoteWorkerEvidence<'w, 'p, 's, 'r> {
-    pub(super) fn auth(&self) -> &HostAuth<'p, dyn SecretStorage + 's> {
-        self._auth
-    }
-    pub(super) fn owner(&self) -> &'r SharedOwner {
-        self.runtime.owner
-    }
-    pub(super) fn operation(&self) -> &'r OwnerOperation<'r> {
-        self.runtime.operation
-    }
-    pub(super) fn eligibility(&self) -> &'r cloud::PeerEligibility {
-        self.eligibility
-    }
-    pub(super) fn provider(&self) -> &peer::ProviderCapture {
-        &self.provider
-    }
-    pub(super) fn trusted(&self) -> &Config {
-        &self.trusted
-    }
-    pub(super) fn origin(&self) -> &lomi_host_auth::peer_policy::RemoteOrigin {
-        &self.origin
-    }
-    pub(super) fn now(&self) -> Option<self::remote_connection::TrustedNow> {
-        let monotonic = Instant::now();
-        let elapsed = monotonic.checked_duration_since(self.runtime.anchor)?;
-        let wall = Duration::from_secs(self.runtime.base).checked_add(elapsed)?;
-        if wall.is_zero() || wall.as_secs() > i64::MAX as u64 {
-            return None;
-        }
-        Some(self::remote_connection::TrustedNow { wall, monotonic })
-    }
-    /// No Domain, Store, provider IO or lock acquisition. The actual immutable
-    /// HostAuth and public IO lease remain borrowed even during a Core wait.
-    pub(super) fn current(&self) -> bool {
-        if self.runtime.check().is_err()
-            || self.runtime.gate.load(Ordering::Acquire)
-            || !self.runtime.public_io.is_same_lease(&self.io_identity)
-            || !self
-                .runtime
-                .operation
-                .is_same_admission(&self.operation_identity)
-        {
-            return false;
-        }
-        self.now().is_some_and(|now| {
-            self.provider
-                .valid_for_owner(now.wall.as_secs(), self.eligibility)
-        })
-    }
-    pub(super) fn gate_denied(&self) -> &'r AtomicBool {
-        self.runtime.gate
-    }
-    /// Actual public setup fence; never a point-in-time copied permission.
-    pub(super) fn public_setup_pending(&self) -> &'r AtomicBool {
-        &self.runtime.public_io.setup().pending
-    }
-    pub(super) fn paused(&self) -> &'r AtomicBool {
-        self.runtime.paused
-    }
-    pub(super) fn stopping(&self) -> &'r AtomicBool {
-        self.runtime.stopping
-    }
-}

@@ -5,7 +5,7 @@ use super::super::shared_owner::{
 };
 use super::*;
 use lomi_host_http::{DataTransport, RemoteApiOrigin};
-use lomi_host_store::{CloudRuntimeScope, CloudRuntimeState, HostAcknowledgedPublication};
+use lomi_host_store::{CloudRuntimeScope, CloudRuntimeState};
 
 use lomi_remote_protocol::{HostAccessCredential, http::*};
 use sha2::{Digest, Sha256};
@@ -13,7 +13,6 @@ use sha2::{Digest, Sha256};
 pub(super) enum StepOutcome {
     Network,
     Deferred,
-    PeerEligible(Box<PeerEligibility>),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in super::super) struct HeartbeatObservation {
@@ -24,57 +23,9 @@ pub(in super::super) struct HeartbeatObservation {
     pub(in super::super) lease_ms: u64,
     pub(in super::super) freshness_ms: u64,
 }
-/// Observation only. Each consumer must obtain its own typed effect admission.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in super::super) struct PeerEligibility {
-    pub(in super::super) identity: lomi_host_auth::PublicHostIdentity,
-    pub(in super::super) binding: CloudRuntimeState,
-    pub(in super::super) publication: HostAcknowledgedPublication,
-    pub(in super::super) heartbeat: HeartbeatObservation,
-}
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 fn next_heartbeat_at(completed_at: Instant) -> Option<Instant> {
     completed_at.checked_add(HEARTBEAT_INTERVAL)
-}
-fn cadence_peer_deferral_request(
-    now: Instant,
-    heartbeat: Option<&HeartbeatObservation>,
-    lease_until: Option<Instant>,
-    fresh_until: Option<Instant>,
-    heartbeat_at: Option<Instant>,
-    peer_cutoff: Option<Instant>,
-    attempted_at: Option<Instant>,
-    pending_publication: bool,
-    needs_publication: bool,
-    fresh_runtime_read: bool,
-) -> Option<Instant> {
-    let heartbeat = heartbeat?;
-    let lease_until = lease_until?;
-    let fresh_until = fresh_until?;
-    let heartbeat_at = heartbeat_at?;
-    let peer_cutoff = peer_cutoff?;
-    let request_started = heartbeat.request_started;
-    let observed_lease_until =
-        request_started.checked_add(Duration::from_millis(heartbeat.lease_ms))?;
-    let observed_fresh_until =
-        request_started.checked_add(Duration::from_millis(heartbeat.freshness_ms))?;
-    if request_started > now
-        || attempted_at == Some(request_started)
-        || pending_publication
-        || needs_publication
-        || fresh_runtime_read
-        || lease_until != observed_lease_until
-        || fresh_until != observed_fresh_until
-        || fresh_until > lease_until
-        || heartbeat_at > now
-        || now >= lease_until
-        || now >= fresh_until
-        || peer_cutoff <= now
-        || peer_cutoff >= fresh_until
-    {
-        return None;
-    }
-    Some(request_started)
 }
 /// A block is re-evaluated from a fresh Cloud GET; every retry runs the same
 /// checks, so retrying never admits what the checks reject.
@@ -100,9 +51,6 @@ pub(super) struct Worker {
     lease_until: Option<Instant>,
     fresh_until: Option<Instant>,
     heartbeat_at: Option<Instant>,
-    fresh_runtime_read_pending: bool,
-    fresh_runtime_read_rejected: bool,
-    fresh_runtime_scope: Option<CloudRuntimeScope>,
     publication_turn: bool,
     heartbeat_observation: Option<HeartbeatObservation>,
     heartbeat_deferral_attempt: Option<Instant>,
@@ -113,8 +61,6 @@ pub(super) struct Worker {
     /// Plain heartbeat POST running on a helper thread. Dropping it cancels the
     /// POST and installs nothing.
     inflight: Option<super::super::shared_owner::InFlightConfiguredHeartbeat>,
-    synchronous_heartbeats: bool,
-    eligibility: Option<Box<PeerEligibility>>,
 }
 fn cloud_error(error: CloudGetError) -> StepError {
     match error {
@@ -163,28 +109,6 @@ pub(super) fn guard(runtime: Runtime<'_>, generation: u64) -> Result<(), StepErr
     Ok(())
 }
 impl Worker {
-    pub(super) fn cached_eligibility(&self) -> Option<&PeerEligibility> {
-        self.eligibility.as_deref()
-    }
-    pub(super) fn require_fresh_runtime_read(&mut self, scope: &CloudRuntimeScope) -> bool {
-        if matches!(&self.action, Action::Blocked | Action::Claim(_))
-            || self.claim.is_some()
-            || self.awaiting_claim_get
-        {
-            return false;
-        }
-        self.clear_observations();
-        lomi_host_http::uplink::forbid_cached_runtime_read();
-        self.action = Action::Get;
-        self.unit_pending = true;
-        self.fresh_runtime_read_pending = true;
-        self.fresh_runtime_read_rejected = false;
-        self.fresh_runtime_scope = Some(scope.clone());
-        true
-    }
-    pub(super) fn take_rejected_fresh_runtime_read(&mut self) -> bool {
-        std::mem::take(&mut self.fresh_runtime_read_rejected)
-    }
     /// Leaves `Blocked` for a fresh GET once the backoff elapsed.
     fn leave_blocked_if_due(&mut self, now: Instant) -> bool {
         let due = matches!(self.action, Action::Blocked)
@@ -198,10 +122,6 @@ impl Worker {
     pub(super) fn is_blocked(&self) -> bool {
         matches!(&self.action, Action::Blocked)
     }
-    #[cfg(test)]
-    pub(super) fn fresh_runtime_read_is_retained_get(&self) -> bool {
-        self.fresh_runtime_read_pending && self.unit_pending && matches!(&self.action, Action::Get)
-    }
     pub(super) fn has_retained_operation(&self) -> bool {
         self.claim.is_some()
             || self.awaiting_claim_get
@@ -211,12 +131,6 @@ impl Worker {
     }
     pub(super) fn has_inflight_heartbeat(&self) -> bool {
         self.inflight.is_some()
-    }
-    /// While channel setup writes owner state, a heartbeat in flight would come
-    /// back stale and force a Cloud GET that invalidates the setup; keep the
-    /// POST on the actor until setup settles.
-    pub(super) fn set_synchronous_heartbeats(&mut self, synchronous: bool) {
-        self.synchronous_heartbeats = synchronous;
     }
     /// Called only after every class has settled/discarded its original unit.
     /// No heartbeat/GET observation survives into a successor admission.
@@ -229,13 +143,9 @@ impl Worker {
         self.normal_publication_origin = None;
         self.heartbeat_observation = None;
         self.heartbeat_deferral_attempt = None;
-        self.eligibility = None;
         self.lease_until = None;
         self.fresh_until = None;
         self.heartbeat_at = None;
-        self.fresh_runtime_read_pending = false;
-        self.fresh_runtime_read_rejected = false;
-        self.fresh_runtime_scope = None;
         self.publication_turn = false;
         if !matches!(self.action, Action::Blocked) {
             self.action = Action::Get;
@@ -247,7 +157,6 @@ impl Worker {
         self.normal_publication_origin = None;
         self.heartbeat_observation = None;
         self.heartbeat_deferral_attempt = None;
-        self.eligibility = None;
         self.lease_until = None;
         self.fresh_until = None;
         self.heartbeat_at = None;
@@ -321,23 +230,6 @@ impl Worker {
         config: &Config,
         runtime: Runtime<'_>,
         generation: u64,
-        next_due_established_peer_cutoff: Option<Instant>,
-    ) -> Result<StepOutcome, StepError> {
-        self.run_step(
-            auth,
-            config,
-            runtime,
-            generation,
-            next_due_established_peer_cutoff,
-        )
-    }
-    fn run_step(
-        &mut self,
-        auth: &mut HostAuth<'_, dyn SecretStorage + '_>,
-        config: &Config,
-        runtime: Runtime<'_>,
-        generation: u64,
-        next_due_established_peer_cutoff: Option<Instant>,
     ) -> Result<StepOutcome, StepError> {
         guard(runtime, generation)?;
 
@@ -348,19 +240,6 @@ impl Worker {
             self.finish_operation();
             return Ok(StepOutcome::Deferred);
         };
-
-        if self
-            .fresh_runtime_scope
-            .as_ref()
-            .is_some_and(|expected| expected != &snapshot.scope)
-        {
-            self.fresh_runtime_read_pending = false;
-            self.fresh_runtime_read_rejected = true;
-            self.fresh_runtime_scope = None;
-            self.unit_pending = false;
-            self.clear_observations();
-            return Ok(StepOutcome::Deferred);
-        }
 
         if self.scope.as_ref() != Some(&snapshot.scope) {
             self.finish_operation();
@@ -421,14 +300,6 @@ impl Worker {
                 match turn.take_decision().ok_or(StepError::Stale)? {
                     CloudGetDecision::Blocked => Ok(self.block()),
                     CloudGetDecision::Claim(expected_generation) => {
-                        if self.fresh_runtime_read_pending {
-                            self.fresh_runtime_read_pending = false;
-                            self.fresh_runtime_read_rejected = true;
-                            self.fresh_runtime_scope = None;
-                            self.unit_pending = false;
-                            self.action = Action::Get;
-                            return Ok(StepOutcome::Deferred);
-                        }
                         self.claim = turn.take_claim_admission();
                         if self.claim.is_some() {
                             self.action = Action::Claim(expected_generation);
@@ -449,7 +320,6 @@ impl Worker {
                         {
                             return Err(StepError::Stale);
                         }
-                        self.fresh_runtime_read_pending = false;
                         self.action = Action::Online;
                         self.lease_until = lease_until;
                         self.unit_pending = true;
@@ -518,14 +388,7 @@ impl Worker {
                     || self.heartbeat_at.is_none_or(|until| now >= until);
                 if let Some(flight) = self.inflight.as_mut() {
                     let Some(response) = flight.poll() else {
-                        // The old observation is served only until its own
-                        // fresh_until; peer_eligibility never extends it. Once
-                        // it lapses, drop the cached copy ingress reads too.
-                        let outcome = self.peer_eligibility(auth, runtime, generation)?;
-                        if matches!(outcome, StepOutcome::Deferred) {
-                            self.eligibility = None;
-                        }
-                        return Ok(outcome);
+                        return Ok(StepOutcome::Deferred);
                     };
                     let flight = self.inflight.take().ok_or(StepError::Stale)?;
                     return self.resume_inflight_heartbeat(auth, runtime, flight, response);
@@ -580,29 +443,7 @@ impl Worker {
                         Ok(()) => {}
                     }
                     Ok(StepOutcome::Network)
-                } else if let Some(peer_cutoff) = self.begin_cadence_peer_deferral(
-                    now,
-                    next_due_established_peer_cutoff,
-                    snapshot.needs_publication,
-                ) {
-                    // Spend this heartbeat's sole deferral attempt before the
-                    // full validator. A deferred/error result cannot retry it
-                    // under a different channel or cutoff.
-                    let outcome = self.peer_eligibility(auth, runtime, generation)?;
-                    self.unit_pending = false;
-                    if matches!(&outcome, StepOutcome::PeerEligible(_)) {
-                        let checked = Instant::now();
-                        if checked >= peer_cutoff
-                            || self.lease_until.is_none_or(|until| checked >= until)
-                            || self.fresh_until.is_none_or(|until| checked >= until)
-                        {
-                            self.eligibility = None;
-                            return Ok(StepOutcome::Deferred);
-                        }
-                    }
-                    Ok(outcome)
                 } else if heartbeat_due || snapshot.needs_publication {
-                    let synchronous_heartbeats = self.synchronous_heartbeats;
                     let driver = self.normal_publication_driver().ok_or(StepError::Stale)?;
 
                     let mut attempt = ConfiguredNormalPublication::from_existing_worker(
@@ -618,7 +459,7 @@ impl Worker {
                     );
                     // Only a heartbeat that precedes no publication leaves the
                     // actor while its POST runs.
-                    let asynchronous = !snapshot.needs_publication && !synchronous_heartbeats;
+                    let asynchronous = !snapshot.needs_publication;
                     let outcome = (|| -> Result<(), StepError> {
                         let mut heartbeat = attempt
                             .begin_configured_heartbeat(runtime.owner, asynchronous)
@@ -666,9 +507,8 @@ impl Worker {
                     self.unit_pending = true;
                     Ok(StepOutcome::Network)
                 } else {
-                    let outcome = self.peer_eligibility(auth, runtime, generation)?;
                     self.unit_pending = false;
-                    Ok(outcome)
+                    Ok(StepOutcome::Deferred)
                 }
             }
         }
@@ -731,101 +571,6 @@ impl Worker {
         self.heartbeat_deferral_attempt = None;
         self.action = Action::Get;
     }
-    fn begin_cadence_peer_deferral(
-        &mut self,
-        now: Instant,
-        peer_cutoff: Option<Instant>,
-        needs_publication: bool,
-    ) -> Option<Instant> {
-        let request_started = cadence_peer_deferral_request(
-            now,
-            self.heartbeat_observation.as_ref(),
-            self.lease_until,
-            self.fresh_until,
-            self.heartbeat_at,
-            peer_cutoff,
-            self.heartbeat_deferral_attempt,
-            self.pending_publication.is_some(),
-            needs_publication,
-            self.fresh_runtime_read_pending || self.fresh_runtime_read_rejected,
-        )?;
-        let peer_cutoff = peer_cutoff?;
-        self.heartbeat_deferral_attempt = Some(request_started);
-        Some(peer_cutoff)
-    }
-    fn peer_eligibility(
-        &mut self,
-        auth: &HostAuth<'_, dyn SecretStorage + '_>,
-        runtime: Runtime<'_>,
-        generation: u64,
-    ) -> Result<StepOutcome, StepError> {
-        guard(runtime, generation)?;
-        let Some(heartbeat) = self.heartbeat_observation.clone() else {
-            return Ok(StepOutcome::Deferred);
-        };
-        let floor = runtime
-            .owner
-            .authorization_state(runtime.operation)?
-            .clock_floor;
-        let now = runtime
-            .base
-            .saturating_add(runtime.anchor.elapsed().as_secs())
-            .max(floor);
-        let identity = auth.public_host_identity(now)?;
-        let epoch = auth.verified_host_access_epoch()?;
-        let deadlines = auth.credential_deadlines()?;
-        if !fresh_access(auth, now) || now >= deadlines.refresh_at {
-            return Err(StepError::Stale);
-        }
-        // Fixed owner read after the last provider operation. This DTO grants no
-        // effect permission; the consumer captures its own original admission.
-        let Some(snapshot) = runtime
-            .owner
-            .cloud_worker_snapshot(runtime.operation, generation)?
-        else {
-            return Ok(StepOutcome::Deferred);
-        };
-        let Some(binding) = snapshot.binding else {
-            return Ok(StepOutcome::Deferred);
-        };
-        let Some(publication) = snapshot.acknowledged else {
-            return Ok(StepOutcome::Deferred);
-        };
-        let checked = Instant::now();
-        if snapshot.needs_publication
-            || publication.state != binding
-            || heartbeat.scope != binding.scope
-            || heartbeat.runtime != binding.server_runtime
-            || identity.host_id != binding.scope.host_id
-            || identity.access_epoch != epoch.0
-            || epoch != binding.server_runtime.host_access_epoch
-            || heartbeat.wall_at_request_start > now
-            || self.lease_until
-                != heartbeat
-                    .request_started
-                    .checked_add(Duration::from_millis(heartbeat.lease_ms))
-            || self.fresh_until
-                != heartbeat
-                    .request_started
-                    .checked_add(Duration::from_millis(heartbeat.freshness_ms))
-            || self.lease_until.is_none_or(|until| checked >= until)
-            || self.fresh_until.is_none_or(|until| checked >= until)
-        {
-            self.heartbeat_observation = None;
-            self.heartbeat_deferral_attempt = None;
-            return Ok(StepOutcome::Deferred);
-        }
-        runtime.check()?;
-        let eligibility = Box::new(PeerEligibility {
-            identity,
-            binding,
-            publication,
-            heartbeat,
-        });
-        self.eligibility = Some(eligibility.clone());
-        self.fresh_runtime_scope = None;
-        Ok(StepOutcome::PeerEligible(eligibility))
-    }
     /// Not an HTTP error: a block is a local verdict, not a network outage.
     fn block(&mut self) -> StepOutcome {
         self.action = Action::Blocked;
@@ -833,257 +578,8 @@ impl Worker {
         self.claim = None;
         self.awaiting_claim_get = false;
         self.unit_pending = false;
-        self.fresh_runtime_read_pending = false;
-        self.fresh_runtime_scope = None;
         self.clear_observations();
         StepOutcome::Deferred
-    }
-}
-
-/// Maintain only the already-bound runtime lease for one Started Git writer.
-/// This path never reads Cloud eligibility or calls claim/publication APIs.
-pub(super) fn maintain_started_git_control_plane(
-    auth: &HostAuth<'_, dyn SecretStorage + '_>,
-    runtime: RuntimeWithOperation<'_, '_>,
-    continuation: &super::shared_owner::StartedGitContinuation,
-) -> Result<bool, StepError> {
-    use std::sync::atomic::Ordering::Acquire;
-
-    let operation = runtime.operation;
-    if auth.status() != Status::Ready
-        || runtime.check().is_err()
-        || !continuation.is_current(operation)
-    {
-        return Err(StepError::Stale);
-    }
-    if !started_git_publication_clear(runtime, continuation)? {
-        return Ok(false);
-    }
-    let now_mono = Instant::now();
-    let heartbeat_deadline = continuation.heartbeat_deadline();
-    if now_mono >= heartbeat_deadline {
-        return Err(StepError::Stale);
-    }
-    let peer_deadline = continuation.peer_deadline();
-    if now_mono >= peer_deadline {
-        return Err(StepError::Stale);
-    }
-    let heartbeat_due =
-        heartbeat_deadline.saturating_duration_since(now_mono) <= Duration::from_millis(2_500);
-    let peer_due =
-        peer_deadline.saturating_duration_since(now_mono) <= Duration::from_millis(2_500);
-    if !heartbeat_due && !peer_due {
-        return Ok(false);
-    }
-
-    let mut refreshed = false;
-    let mut peer_attempted = false;
-    if peer_due && (!heartbeat_due || peer_deadline < heartbeat_deadline) {
-        if !started_git_publication_clear(runtime, continuation)? {
-            return Ok(false);
-        }
-        peer_attempted = true;
-        refreshed = super::peer::refresh_started_git_pairing(auth, runtime, continuation)?;
-        if !started_git_publication_clear(runtime, continuation)? {
-            return Ok(refreshed);
-        }
-    }
-
-    let validate_local = |auth: &HostAuth<'_, dyn SecretStorage + '_>,
-                          runtime: RuntimeWithOperation<'_, '_>|
-     -> Result<
-        (
-            u64,
-            lomi_host_auth::CredentialDeadlines,
-            HostAccessCredential,
-        ),
-        StepError,
-    > {
-        runtime.check()?;
-        if auth.status() != Status::Ready || !continuation.is_current(runtime.operation) {
-            return Err(StepError::Stale);
-        }
-        let now = runtime.projected_time();
-        let status = runtime
-            .owner
-            .auth_status_started_git(runtime.operation, continuation)
-            .map_err(|_| StepError::Stale)?;
-        let selection = runtime
-            .owner
-            .auth_selection_started_git(runtime.operation, continuation)
-            .map_err(|_| StepError::Stale)?;
-        if status.authorization.generation != continuation.runtime().scope.authorization_generation
-            || status.authorization.locked
-            || status.authorization.pending_cloud_revoke
-            || selection.verified_generation != Some(status.authorization.generation)
-            || selection.configuration.as_ref() != Some(continuation.credential_configuration())
-            || selection.identity != *continuation.store_identity()
-        {
-            return Err(StepError::Stale);
-        }
-        let identity = auth
-            .public_host_identity(now)
-            .map_err(|_| StepError::Stale)?;
-        let epoch = auth
-            .verified_host_access_epoch()
-            .map_err(|_| StepError::Stale)?;
-        let deadlines = auth.credential_deadlines().map_err(|_| StepError::Stale)?;
-        if identity != *continuation.identity()
-            || epoch.0 != continuation.runtime().server_runtime.host_access_epoch.0
-            || now >= deadlines.access_expires_at
-            || now >= deadlines.refresh_at
-        {
-            return Err(StepError::Stale);
-        }
-        let access = auth.access_credential(now).map_err(|_| StepError::Stale)?;
-        if !continuation.is_current(runtime.operation) {
-            return Err(StepError::Stale);
-        }
-        Ok((now, deadlines, access))
-    };
-
-    if heartbeat_due {
-        let (_wall_now, _deadlines, access) = validate_local(auth, runtime)?;
-        let expected = continuation.runtime();
-        let origin = RemoteApiOrigin::new(
-            auth.trusted_configuration(),
-            expected.scope.remote_api_origin.clone(),
-        )?;
-        let transport = runtime.public_io.data_transport(origin)?;
-        let hard_deadline = continuation.hard_deadline().min(operation.deadline());
-        let gate = runtime.gate;
-        let paused = runtime.paused;
-        let stopping = runtime.stopping;
-        let public_pending = &runtime.public_io.setup().pending;
-        let check = || {
-            operation.check().map_err(|error| match error {
-                DomainError::Deadline => lomi_host_http::BudgetStop::Deadline,
-                _ => lomi_host_http::BudgetStop::Cancelled,
-            })?;
-            if gate.load(Acquire)
-                || paused.load(Acquire)
-                || stopping.load(Acquire)
-                || public_pending.load(Acquire)
-                || !continuation.is_current(operation)
-            {
-                return Err(lomi_host_http::BudgetStop::Cancelled);
-            }
-            Ok(())
-        };
-        check().map_err(|_| StepError::Stale)?;
-        let budget = transport.with_budget(hard_deadline, &check);
-        let get = budget
-            .runtime_get(expected.scope.host_id, &access)
-            .map_err(StepError::Http)?;
-        check().map_err(|_| StepError::Stale)?;
-        if !started_git_publication_clear(runtime, continuation)? {
-            return Ok(false);
-        }
-        let (wall_now, deadlines, access) = validate_local(auth, runtime)?;
-        if get.host_id != expected.scope.host_id
-            || get.host_access_epoch != expected.server_runtime.host_access_epoch
-            || get.runtime_generation != expected.server_runtime.runtime_generation
-            || get.runtime.as_ref() != Some(&expected.server_runtime)
-            || get.publication_seq != expected.acknowledged_publication_seq
-            || get.lease_ms.0 == 0
-            || get.lease_ms.0 > 30_000
-            || get.freshness_ms.0 == 0
-            || get.freshness_ms.0 > 5_000
-            || get.freshness_ms.0 > get.lease_ms.0
-            || wall_now >= deadlines.access_expires_at
-            || wall_now >= deadlines.refresh_at
-        {
-            return Err(StepError::Stale);
-        }
-
-        // Start time is captured immediately before the only mutating control-plane
-        // request. A slow response cannot manufacture a freshness window after the
-        // original operation's hard deadline or signed/auth credential ceilings.
-        let heartbeat_wall_at_start = wall_now;
-        if !started_git_publication_clear(runtime, continuation)? {
-            return Ok(false);
-        }
-        let request_started = Instant::now();
-        if request_started >= continuation.heartbeat_deadline()
-            || request_started >= hard_deadline
-            || !continuation.is_current(operation)
-        {
-            return Err(StepError::Stale);
-        }
-        let response = budget
-            .heartbeat(
-                expected.scope.host_id,
-                &HeartbeatParams {
-                    runtime: expected.server_runtime.clone(),
-                },
-                &access,
-            )
-            .map_err(StepError::Http)?;
-        check().map_err(|_| StepError::Stale)?;
-        if !started_git_publication_clear(runtime, continuation)? {
-            return Ok(false);
-        }
-        let (wall_now, deadlines, _) = validate_local(auth, runtime)?;
-        if response.runtime != expected.server_runtime
-            || response.lease_ms.0 == 0
-            || response.lease_ms.0 > 30_000
-            || response.freshness_ms.0 == 0
-            || response.freshness_ms.0 > 5_000
-            || response.freshness_ms.0 > response.lease_ms.0
-            || wall_now >= deadlines.access_expires_at
-            || wall_now >= deadlines.refresh_at
-        {
-            return Err(StepError::Stale);
-        }
-        continuation
-            .renew_heartbeat(
-                operation,
-                HeartbeatObservation {
-                    scope: expected.scope.clone(),
-                    runtime: response.runtime,
-                    request_started,
-                    wall_at_request_start: heartbeat_wall_at_start,
-                    lease_ms: response.lease_ms.0,
-                    freshness_ms: response.freshness_ms.0,
-                },
-            )
-            .map_err(|_| StepError::Stale)?;
-        refreshed = true;
-    }
-    if peer_due && !peer_attempted {
-        if !started_git_publication_clear(runtime, continuation)? {
-            return Ok(refreshed);
-        }
-        let observed = super::peer::refresh_started_git_pairing(auth, runtime, continuation)?;
-        if !started_git_publication_clear(runtime, continuation)? {
-            return Ok(refreshed);
-        }
-        refreshed |= observed;
-    }
-    Ok(refreshed)
-}
-
-/// Negative-only check around control-plane callbacks. Store contention defers
-/// the next callback without sealing authorization; a proven pending or changed
-/// publication invalidates the Started lane.
-fn started_git_publication_clear(
-    runtime: RuntimeWithOperation<'_, '_>,
-    continuation: &super::shared_owner::StartedGitContinuation,
-) -> Result<bool, StepError> {
-    use super::shared_owner::CloudPublicationFenceObservation as Observation;
-    match runtime
-        .owner
-        .cloud_publication_fence_observation_started_git(
-            runtime.operation,
-            continuation,
-            continuation.runtime().scope.authorization_generation,
-            Some(&continuation.runtime().scope),
-        )
-        .map_err(|_| StepError::Stale)?
-    {
-        Observation::Clear => Ok(true),
-        Observation::Defer => Ok(false),
-        Observation::CloseIngress | Observation::PauseIngress(_) => Err(StepError::Stale),
     }
 }
 
@@ -1768,255 +1264,10 @@ mod tests {
         assert!(observed.recv_timeout(Duration::from_secs(5)).unwrap());
     }
 
-    fn test_heartbeat(
-        request_started: Instant,
-        lease_ms: u64,
-        freshness_ms: u64,
-    ) -> HeartbeatObservation {
-        HeartbeatObservation {
-            scope: CloudRuntimeScope {
-                authorization_generation: 3,
-                remote_api_origin: "https://remote.example".to_owned(),
-                host_id: lomi_remote_protocol::HostId::from_bytes([1; 16]).unwrap(),
-                owner_runtime_id: lomi_remote_protocol::RuntimeId::from_bytes([6; 16]).unwrap(),
-                owner_generation: 7,
-            },
-            runtime: RuntimeBinding {
-                runtime_id: lomi_remote_protocol::RuntimeId::from_bytes([2; 16]).unwrap(),
-                runtime_generation: DecimalU64(4),
-                host_access_epoch: DecimalU64(5),
-            },
-            request_started,
-            wall_at_request_start: 10,
-            lease_ms,
-            freshness_ms,
-        }
-    }
-
-    fn cadence_worker(request_started: Instant, heartbeat_at: Instant) -> Worker {
-        let mut worker = Worker::default();
-        worker.action = Action::Online;
-        worker.heartbeat_observation = Some(test_heartbeat(request_started, 6_000, 5_000));
-        worker.lease_until = request_started.checked_add(Duration::from_millis(6_000));
-        worker.fresh_until = request_started.checked_add(Duration::from_millis(5_000));
-        worker.heartbeat_at = Some(heartbeat_at);
-        worker
-    }
-
     #[test]
-    fn cadence_deferral_preserves_the_original_trace_and_is_one_shot_per_heartbeat() {
-        let request_started = Instant::now();
-        let now = request_started + Duration::from_millis(1_900);
-        let peer_cutoff = now + Duration::from_millis(702);
-        let mut worker = cadence_worker(request_started, now);
-
-        assert_eq!(worker.heartbeat_at, Some(now));
-        assert_eq!(
-            worker.fresh_until,
-            Some(request_started + Duration::from_secs(5))
-        );
-        assert_eq!(
-            peer_cutoff.saturating_duration_since(now + Duration::from_millis(396)),
-            Duration::from_millis(306)
-        );
-        assert!(Duration::from_millis(329) > Duration::from_millis(306));
-
-        assert_eq!(
-            worker.begin_cadence_peer_deferral(now, Some(peer_cutoff), false),
-            Some(peer_cutoff)
-        );
-        assert_eq!(worker.heartbeat_deferral_attempt, Some(request_started));
-
-        // A deferred or failed validator cannot retry this heartbeat under a
-        // different selected channel or cutoff.
-        let changed_cutoff = now + Duration::from_millis(500);
-        assert_eq!(
-            worker.begin_cadence_peer_deferral(now, Some(changed_cutoff), false),
-            None
-        );
-        assert!(worker.heartbeat_at.is_some_and(|at| now >= at));
-
-        let next_request_started = request_started + Duration::from_millis(100);
-        worker.heartbeat_observation = Some(test_heartbeat(next_request_started, 6_000, 5_000));
-        worker.lease_until = next_request_started.checked_add(Duration::from_secs(6));
-        worker.fresh_until = next_request_started.checked_add(Duration::from_secs(5));
-        let next_cutoff = now + Duration::from_millis(600);
-        assert_eq!(
-            worker.begin_cadence_peer_deferral(now, Some(next_cutoff), false),
-            Some(next_cutoff),
-            "a new request_started observation gets its own one-shot attempt"
-        );
-        assert_eq!(
-            worker.heartbeat_deferral_attempt,
-            Some(next_request_started)
-        );
-    }
-
-    #[test]
-    fn cadence_deferral_requires_live_strictly_earlier_peer_cutoff_and_no_mandatory_work() {
-        let request_started = Instant::now();
-        let now = request_started + Duration::from_millis(1_900);
-        let heartbeat = test_heartbeat(request_started, 6_000, 5_000);
-        let lease_until = Some(request_started + Duration::from_secs(6));
-        let fresh_until = Some(request_started + Duration::from_secs(5));
-        let heartbeat_at = Some(now);
-        let peer_cutoff = now + Duration::from_millis(702);
-        let allowed = |peer_cutoff, pending_publication, needs_publication, fresh_runtime_read| {
-            cadence_peer_deferral_request(
-                now,
-                Some(&heartbeat),
-                lease_until,
-                fresh_until,
-                heartbeat_at,
-                peer_cutoff,
-                None,
-                pending_publication,
-                needs_publication,
-                fresh_runtime_read,
-            )
-        };
-
-        assert_eq!(
-            allowed(Some(peer_cutoff), false, false, false),
-            Some(request_started)
-        );
-        assert_eq!(allowed(None, false, false, false), None);
-        assert_eq!(allowed(fresh_until, false, false, false), None);
-        assert_eq!(allowed(Some(now), false, false, false), None);
-        assert_eq!(allowed(Some(peer_cutoff), true, false, false), None);
-        assert_eq!(allowed(Some(peer_cutoff), false, true, false), None);
-        assert_eq!(allowed(Some(peer_cutoff), false, false, true), None);
-        assert_eq!(
-            cadence_peer_deferral_request(
-                now,
-                Some(&heartbeat),
-                Some(now),
-                fresh_until,
-                heartbeat_at,
-                Some(peer_cutoff),
-                None,
-                false,
-                false,
-                false,
-            ),
-            None
-        );
-        assert_eq!(
-            cadence_peer_deferral_request(
-                request_started + Duration::from_secs(5),
-                Some(&heartbeat),
-                lease_until,
-                fresh_until,
-                heartbeat_at,
-                Some(request_started + Duration::from_millis(5_500)),
-                None,
-                false,
-                false,
-                false,
-            ),
-            None
-        );
-        assert_eq!(
-            cadence_peer_deferral_request(
-                now,
-                Some(&heartbeat),
-                lease_until,
-                fresh_until,
-                None,
-                Some(peer_cutoff),
-                None,
-                false,
-                false,
-                false,
-            ),
-            None
-        );
-        assert_eq!(
-            cadence_peer_deferral_request(
-                now,
-                Some(&heartbeat),
-                None,
-                fresh_until,
-                heartbeat_at,
-                Some(peer_cutoff),
-                None,
-                false,
-                false,
-                false,
-            ),
-            None
-        );
-        assert_eq!(
-            cadence_peer_deferral_request(
-                now,
-                Some(&heartbeat),
-                lease_until,
-                None,
-                heartbeat_at,
-                Some(peer_cutoff),
-                None,
-                false,
-                false,
-                false,
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn publication_resume_forces_get_and_discards_old_heartbeat_state() {
-        let now = Instant::now();
-        let scope = CloudRuntimeScope {
-            authorization_generation: 3,
-            remote_api_origin: "https://remote.example".to_owned(),
-            host_id: lomi_remote_protocol::HostId::from_bytes([1; 16]).unwrap(),
-            owner_runtime_id: lomi_remote_protocol::RuntimeId::from_bytes([6; 16]).unwrap(),
-            owner_generation: 7,
-        };
-        let runtime = RuntimeBinding {
-            runtime_id: lomi_remote_protocol::RuntimeId::from_bytes([2; 16]).unwrap(),
-            runtime_generation: DecimalU64(4),
-            host_access_epoch: DecimalU64(5),
-        };
-        let read_scope = scope.clone();
-        let mut worker = Worker::default();
-        worker.heartbeat_observation = Some(HeartbeatObservation {
-            scope,
-            runtime,
-            request_started: now,
-            wall_at_request_start: 10,
-            lease_ms: 2_000,
-            freshness_ms: 1_000,
-        });
-        worker.lease_until = Some(now + Duration::from_secs(2));
-        worker.fresh_until = Some(now + Duration::from_secs(1));
-        worker.heartbeat_at = Some(now + Duration::from_secs(1));
-        worker.publication_turn = true;
-
-        assert!(worker.require_fresh_runtime_read(&read_scope));
-        assert!(matches!(&worker.action, Action::Get));
-        assert!(worker.unit_pending);
-        assert!(worker.heartbeat_observation.is_none());
-        assert!(worker.lease_until.is_none());
-        assert!(worker.fresh_until.is_none());
-        assert!(worker.heartbeat_at.is_none());
-        assert!(!worker.publication_turn);
-        assert!(worker.cached_eligibility().is_none());
-    }
-
-    #[test]
-    fn publication_resume_does_not_overwrite_blocked_or_claim_state() {
+    fn a_blocked_worker_recovers_only_after_its_backoff() {
         let mut worker = Worker::default();
         worker.action = Action::Blocked;
-        let scope = CloudRuntimeScope {
-            authorization_generation: 3,
-            remote_api_origin: "https://remote.example".to_owned(),
-            host_id: lomi_remote_protocol::HostId::from_bytes([1; 16]).unwrap(),
-            owner_runtime_id: lomi_remote_protocol::RuntimeId::from_bytes([6; 16]).unwrap(),
-            owner_generation: 7,
-        };
-        assert!(!worker.require_fresh_runtime_read(&scope));
-        assert!(worker.is_blocked());
         worker.finish_operation();
         assert!(worker.is_blocked());
         // Stuck state recovers: no retry before the backoff, a fresh GET after it.
@@ -2025,17 +1276,6 @@ mod tests {
         assert!(worker.is_blocked());
         assert!(worker.leave_blocked_if_due(Instant::now() + BLOCKED_RETRY));
         assert!(matches!(&worker.action, Action::Get));
-        worker.action = Action::Blocked;
-
-        worker = Worker::default();
-        worker.action = Action::Claim(DecimalU64(4));
-        assert!(!worker.require_fresh_runtime_read(&scope));
-        assert!(matches!(&worker.action, Action::Claim(DecimalU64(4))));
-
-        worker = Worker::default();
-        worker.awaiting_claim_get = true;
-        assert!(!worker.require_fresh_runtime_read(&scope));
-        assert!(worker.awaiting_claim_get);
     }
 
     #[test]

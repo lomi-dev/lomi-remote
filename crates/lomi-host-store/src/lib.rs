@@ -40,10 +40,6 @@ pub use device_grants::*;
 
 mod cloud_publication;
 pub use cloud_publication::*;
-mod cloud_peer_intents;
-pub use cloud_peer_intents::*;
-mod cloud_channel_intents;
-pub use cloud_channel_intents::*;
 #[cfg(any(unix, windows))]
 mod native_git;
 #[cfg(any(unix, windows))]
