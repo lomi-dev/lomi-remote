@@ -719,14 +719,10 @@ fn execute(
                 },
             ))
         }
-        call @ (RpcCall::FilesList(_)
-        | RpcCall::FilesStat(_)
-        | RpcCall::FilesRead(_)
-        | RpcCall::FilesSearchNames(_)) => {
+        call @ (RpcCall::FilesList(_) | RpcCall::FilesStat(_) | RpcCall::FilesSearchNames(_)) => {
             let context = match &call {
                 RpcCall::FilesList(p) => &p.context,
                 RpcCall::FilesStat(p) => &p.context,
-                RpcCall::FilesRead(p) => &p.context,
                 RpcCall::FilesSearchNames(p) => &p.context,
                 _ => unreachable!("closed file read branch"),
             };

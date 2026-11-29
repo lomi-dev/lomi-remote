@@ -13,7 +13,7 @@ use lomi_remote_protocol::{
     WorkspaceEpoch, WorkspaceId,
     rpc::{
         BoundedList, DisplayText, EncodedPathId, EntryKind, FileEncoding, FileMetadata,
-        FilesListResult, FilesReadResult, LineEndings, RpcCall, RpcResult,
+        FilesListResult, FilesReadParams, FilesReadResult, LineEndings, RpcCall, RpcResult,
     },
 };
 use std::collections::BTreeMap;
@@ -212,7 +212,45 @@ fn revision(token: &Option<FileRevision>) -> Option<&str> {
     token.as_ref().map(FileRevision::as_str)
 }
 
-/// Runs one read-only Explorer call against the pinned root.
+/// `files.read`: the metadata, and the bytes that go over a `transfer` stream.
+pub(super) fn read_file(
+    files: &FileRoot,
+    p: &FilesReadParams,
+) -> Result<(FilesReadResult, Vec<u8>), RemoteError> {
+    let root = files.root_entry();
+    let read = files
+        .read(
+            entry(&p.entry_id),
+            revision(&p.file_revision),
+            p.offset.0,
+            u32::from(p.max_bytes) as usize,
+        )
+        .map_err(map_error)?;
+    Ok((
+        FilesReadResult {
+            metadata: metadata(&read.meta, root)?,
+            encoding: match read.encoding {
+                engine::Encoding::Utf8 => FileEncoding::Utf8,
+                engine::Encoding::Utf16Le => FileEncoding::Utf16Le,
+                engine::Encoding::Utf16Be => FileEncoding::Utf16Be,
+                engine::Encoding::Binary => FileEncoding::Binary,
+                engine::Encoding::Unknown => FileEncoding::Unknown,
+            },
+            line_endings: match read.line_endings {
+                engine::LineEndings::Lf => LineEndings::Lf,
+                engine::LineEndings::CrLf => LineEndings::CrLf,
+                engine::LineEndings::Cr => LineEndings::Cr,
+                engine::LineEndings::Mixed => LineEndings::Mixed,
+                engine::LineEndings::None => LineEndings::None,
+            },
+            offset: DecimalU64(read.offset),
+            truncated: read.truncated,
+        },
+        read.bytes,
+    ))
+}
+
+/// Runs one read-only Explorer call (except `files.read`) against the pinned root.
 pub(super) fn execute_read(files: &FileRoot, call: &RpcCall) -> Result<RpcResult, RemoteError> {
     let root = files.root_entry();
     match call {
@@ -240,36 +278,6 @@ pub(super) fn execute_read(files: &FileRoot, call: &RpcCall) -> Result<RpcResult
             .map_err(map_error)
             .and_then(|m| metadata(&m, root))
             .map(RpcResult::FilesStat),
-        RpcCall::FilesRead(p) => {
-            let read = files
-                .read(
-                    entry(&p.entry_id),
-                    revision(&p.file_revision),
-                    p.offset.0,
-                    u32::from(p.max_bytes) as usize,
-                )
-                .map_err(map_error)?;
-            Ok(RpcResult::FilesRead(FilesReadResult {
-                metadata: metadata(&read.meta, root)?,
-                encoding: match read.encoding {
-                    engine::Encoding::Utf8 => FileEncoding::Utf8,
-                    engine::Encoding::Utf16Le => FileEncoding::Utf16Le,
-                    engine::Encoding::Utf16Be => FileEncoding::Utf16Be,
-                    engine::Encoding::Binary => FileEncoding::Binary,
-                    engine::Encoding::Unknown => FileEncoding::Unknown,
-                },
-                line_endings: match read.line_endings {
-                    engine::LineEndings::Lf => LineEndings::Lf,
-                    engine::LineEndings::CrLf => LineEndings::CrLf,
-                    engine::LineEndings::Cr => LineEndings::Cr,
-                    engine::LineEndings::Mixed => LineEndings::Mixed,
-                    engine::LineEndings::None => LineEndings::None,
-                },
-                offset: DecimalU64(read.offset),
-                bytes: BoundedList(read.bytes),
-                truncated: read.truncated,
-            }))
-        }
         _ => Err(fault(ErrorCode::UnsupportedCapability)),
     }
 }

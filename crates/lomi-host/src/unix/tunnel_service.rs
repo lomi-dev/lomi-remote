@@ -24,10 +24,10 @@
 //!
 //! rpc. Files reads, chat and the stream messages run here; every other catalog method runs the
 //! same code as local IPC (`rpc::dispatch`) on a per-request state whose actor is the device.
-//! `files.read`, `git.diff` and `git.show` answer inline (one write on stream 0) when the JSON
-//! is at most `TRANSFER_INLINE_MAX`; otherwise the Host opens a `transfer` stream (OPEN carries
-//! the request id), answers with an `RpcTransferResponse` and sends the payload there in
-//! `TRANSFER_CHUNK` messages followed by CLOSE.
+//! `files.read` always, `git.diff` and `git.show` when the JSON is larger than
+//! `TRANSFER_INLINE_MAX`: the Host opens a `transfer` stream (OPEN carries the request id),
+//! answers with an `RpcTransferResponse` and sends the payload there in `TRANSFER_CHUNK`
+//! messages followed by CLOSE. Smaller `git.diff` and `git.show` answers are inline.
 //!
 //! Uploads. A chat attachment goes the other way on a `transfer` stream: `chat.attachment.begin`
 //! (stream 0, same checks as `chat.send` in that thread) announces name and size under its request
@@ -607,11 +607,11 @@ fn rpc_loop(ctx: Arc<Ctx>, jobs: Receiver<Vec<u8>>) {
 
 /// Runs one request and puts its answer (and a transfer, if any) on the wire.
 fn serve(ctx: &Arc<Ctx>, envelope: &RpcEnvelope) {
-    let answer = rpc(ctx, envelope);
+    let (answer, read) = rpc(ctx, envelope);
     let workspace = envelope
         .workspace_id
         .or_else(|| call_workspace(&envelope.call).copied());
-    let out = deliver(ctx, &envelope.request_id, workspace, answer)
+    let out = deliver(ctx, &envelope.request_id, workspace, answer, read)
         // The engine takes one message of 1 MiB at most and drops a larger one silently: answer
         // with an error instead of leaving the request hanging.
         .filter(|out| out.len() <= MAX_LOGICAL_MESSAGE)
@@ -634,36 +634,34 @@ fn take_bulk(result: &mut RpcResult) -> Option<Vec<u8>> {
         serde_json::to_vec(&std::mem::take(&mut files.0)).ok()
     };
     match result {
-        RpcResult::FilesRead(r) => Some(std::mem::take(&mut r.bytes.0)),
         RpcResult::GitDiff(r) => files(&mut r.files),
         RpcResult::GitShow(r) => files(&mut r.diff.files),
         _ => None,
     }
 }
 
-/// Stream 0 bytes for `answer`: the response itself, or, when a `files.read`, `git.diff` or
-/// `git.show` result is larger than `TRANSFER_INLINE_MAX`, the metadata with a transfer stream
-/// that the payload follows on.
+/// Stream 0 bytes for `answer`: the response itself, or the metadata with a transfer stream that
+/// the payload follows on. That is always so for `files.read` (`read` is its content) and for a
+/// `git.diff` or `git.show` result larger than `TRANSFER_INLINE_MAX`.
 fn deliver(
     ctx: &Arc<Ctx>,
     id: &RequestId,
     workspace: Option<WorkspaceId>,
     answer: RpcResponse,
+    read: Option<Vec<u8>>,
 ) -> Option<Vec<u8>> {
     let RpcResponse::Result { result, .. } = &answer else {
         return encode(&answer);
     };
-    // JSON writes a byte as at most four characters; do not serialize what cannot fit.
-    let maybe_small = match result {
-        RpcResult::FilesRead(r) => r.bytes.0.len() <= TRANSFER_INLINE_MAX / 4,
-        RpcResult::GitDiff(_) | RpcResult::GitShow(_) => true,
-        _ => return encode(&answer),
-    };
-    if maybe_small
-        && let Some(bytes) = encode(&answer)
-        && bytes.len() <= TRANSFER_INLINE_MAX
-    {
-        return Some(bytes);
+    if read.is_none() {
+        if !matches!(result, RpcResult::GitDiff(_) | RpcResult::GitShow(_)) {
+            return encode(&answer);
+        }
+        if let Some(bytes) = encode(&answer)
+            && bytes.len() <= TRANSFER_INLINE_MAX
+        {
+            return Some(bytes);
+        }
     }
     let RpcResponse::Result { mut result, .. } = answer else {
         return None;
@@ -672,7 +670,7 @@ fn deliver(
         let r = response(id, None, Err(fault(code)));
         encode(&r)
     };
-    let Some(payload) = take_bulk(&mut result) else {
+    let Some(payload) = read.or_else(|| take_bulk(&mut result)) else {
         return failed(ErrorCode::ServiceUnavailable);
     };
     if payload.len() > TRANSFER_MAX {
@@ -711,15 +709,18 @@ enum Outcome {
     Response(RpcResponse),
 }
 
-fn rpc(ctx: &Ctx, envelope: &RpcEnvelope) -> RpcResponse {
+/// The answer, and for a `files.read` the bytes read.
+fn rpc(ctx: &Ctx, envelope: &RpcEnvelope) -> (RpcResponse, Option<Vec<u8>>) {
     let id = &envelope.request_id;
-    match rpc_call(ctx, envelope) {
+    let mut read = None;
+    let answer = match rpc_call(ctx, envelope, &mut read) {
         Outcome::Response(r) => r,
         Outcome::Result(r) => response(id, envelope.call.chat_operation_id(), r),
-    }
+    };
+    (answer, read)
 }
 
-fn rpc_call(ctx: &Ctx, envelope: &RpcEnvelope) -> Outcome {
+fn rpc_call(ctx: &Ctx, envelope: &RpcEnvelope, bulk: &mut Option<Vec<u8>>) -> Outcome {
     let result = (|| {
         let call = &envelope.call;
         let workspace = envelope
@@ -761,7 +762,13 @@ fn rpc_call(ctx: &Ctx, envelope: &RpcEnvelope) -> Outcome {
                 coordinator
                     .files
                     .get(workspace, state.workspace_epoch, &project.local_root)?;
-            let read = remote_files::execute_read(&root, call);
+            let read = match call {
+                RpcCall::FilesRead(p) => remote_files::read_file(&root, p).map(|(r, bytes)| {
+                    *bulk = Some(bytes);
+                    RpcResult::FilesRead(r)
+                }),
+                _ => remote_files::execute_read(&root, call),
+            };
             if started.elapsed() > Duration::from_millis(envelope.timeout_ms.get()) {
                 return Err(fault(ErrorCode::DeadlineExceeded));
             }

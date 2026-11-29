@@ -1145,14 +1145,10 @@ fn rpc_files_read_ok_and_unshared_workspace_refused() {
             "context": context, "entryId": entry, "fileRevision": null,
             "offset": "0", "maxBytes": 1024}}),
     );
-    assert_eq!(read["type"], "result", "{read}");
-    let bytes: Vec<u8> = read["result"]["params"]["bytes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|b| b.as_u64().unwrap() as u8)
-        .collect();
-    assert_eq!(bytes, b"hello from the host");
+    assert_eq!(read["type"], "transfer", "{read}");
+    assert_eq!(read["transferBytes"], "19");
+    assert!(read["result"]["params"].get("bytes").is_none());
+    assert_eq!(ctl.payload(&read), b"hello from the host");
 
     // the other workspace is not shared
     let other = serde_json::to_value(&fx.b.state.context).unwrap();
@@ -1709,7 +1705,7 @@ impl Rig {
 }
 
 #[test]
-fn files_read_goes_over_a_transfer_stream_unless_it_is_small() {
+fn files_read_always_goes_over_a_transfer_stream() {
     let mut fx = Fx::new(false);
     let big: Vec<u8> = (0..30_000)
         .flat_map(|i| format!("line {i:05}\n").into_bytes())
@@ -1723,15 +1719,15 @@ fn files_read_goes_over_a_transfer_stream_unless_it_is_small() {
     assert_eq!(answer["type"], "transfer", "{answer}");
     assert_eq!(answer["transferBytes"], big.len().to_string());
     let meta = &answer["result"]["params"];
-    assert_eq!(meta["bytes"], json!([]));
+    assert!(meta.get("bytes").is_none());
     assert_eq!(meta["metadata"]["size"], big.len().to_string());
     assert_eq!(ctl.payload(&answer), big);
 
-    // a small file is the ordinary inline answer, in the same write
+    // so does a small file
     let entry = entry_named(&mut ctl, &fx, "hello.txt");
     let small = ctl.request(0, "small", None, read_call(&fx, &entry, 1024));
-    assert_eq!(result_of(&small)["bytes"].as_array().unwrap().len(), 19);
-    assert!(small.get("transferStream").is_none());
+    assert_eq!(small["type"], "transfer", "{small}");
+    assert_eq!(ctl.payload(&small), b"hello from the host");
 }
 
 #[test]

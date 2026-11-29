@@ -483,7 +483,13 @@ dto!(FileMetadata {
     size: DecimalU64
 });
 dto!(FilesListResult {entries:BoundedList<FileMetadata,200>,next_cursor:Option<EventCursor>,truncated:bool});
-dto!(FilesReadResult {metadata:FileMetadata,encoding:FileEncoding,line_endings:LineEndings,offset:DecimalU64,bytes:BoundedList<u8,1048576>,truncated:bool});
+dto!(FilesReadResult {
+    metadata: FileMetadata,
+    encoding: FileEncoding,
+    line_endings: LineEndings,
+    offset: DecimalU64,
+    truncated: bool
+});
 dto!(FilesWatchResult {
     subscription_id: SubscriptionId,
     cursor: EventCursor,
@@ -1330,17 +1336,11 @@ impl RpcResponse {
                     (RpcCall::FilesRead(p), RpcResult::FilesRead(r)) => {
                         if p.entry_id != r.metadata.entry_id
                             || p.offset != r.offset
-                            || r.bytes.0.len() > p.max_bytes.0 as usize
                             || p.file_revision
                                 .as_ref()
                                 .is_some_and(|v| v != &r.metadata.file_revision)
                         {
                             return Err("file preview binding/budget mismatch");
-                        }
-                        if matches!(r.encoding, FileEncoding::Binary | FileEncoding::Unknown)
-                            && !r.bytes.0.is_empty()
-                        {
-                            return Err("binary/unknown preview must contain metadata only");
                         }
                     }
                     (RpcCall::FilesStat(p), RpcResult::FilesStat(r))

@@ -734,86 +734,82 @@ export type EncodedPathId = string;
  * @maxItems 200
  */
 export type BoundedList14 = FileMetadata[];
-/**
- * @maxItems 1048576
- */
-export type BoundedList15 = number[];
 export type FileEncoding = "utf8" | "utf16Le" | "utf16Be" | "binary" | "unknown";
 export type LineEndings = "lf" | "crLf" | "cr" | "mixed" | "none";
 export type RefId = string;
 /**
  * @maxItems 200
  */
-export type BoundedList18 = RefId[];
+export type BoundedList17 = RefId[];
 export type RemoteId = string;
 export type GitRemoteSelectorKind = "head" | "fetch" | "push";
 /**
  * @maxItems 200
  */
-export type BoundedList19 = GitRemoteSelector[];
+export type BoundedList18 = GitRemoteSelector[];
 /**
  * @maxItems 32
  */
-export type BoundedList17 = GitRemote[];
+export type BoundedList16 = GitRemote[];
 export type RepositoryId = string;
 /**
  * @maxItems 32
  */
-export type BoundedList16 = GitRepository[];
+export type BoundedList15 = GitRepository[];
 export type GitChange =
   "unchanged" | "added" | "modified" | "deleted" | "renamed" | "copied" | "unmerged" | "untracked";
 /**
  * @maxItems 200
  */
-export type BoundedList20 = GitStatusEntry[];
+export type BoundedList19 = GitStatusEntry[];
 export type DiffLineKind = "context" | "added" | "removed";
 export type DiffLineText = string;
 /**
  * @maxItems 200
  */
-export type BoundedList23 = GitDiffLine[];
+export type BoundedList22 = GitDiffLine[];
 /**
  * @maxItems 200
  */
-export type BoundedList22 = GitDiffHunk[];
+export type BoundedList21 = GitDiffHunk[];
 /**
  * @maxItems 200
  */
-export type BoundedList21 = GitDiffFile[];
+export type BoundedList20 = GitDiffFile[];
 export type ObjectId = string;
 /**
  * @maxItems 200
  */
-export type BoundedList24 = GitCommitSummary[];
+export type BoundedList23 = GitCommitSummary[];
 export type ChatName = string;
 export type ChatEffort = string;
 /**
  * @maxItems 16
  */
-export type BoundedList27 = ChatEffort[];
+export type BoundedList26 = ChatEffort[];
 export type ChatKind = "api" | "cli";
 export type ChatModelId = string;
 /**
  * @maxItems 256
  */
-export type BoundedList26 = ChatModel[];
+export type BoundedList25 = ChatModel[];
 /**
  * @maxItems 32
  */
-export type BoundedList25 = ChatProvider[];
+export type BoundedList24 = ChatProvider[];
 export type ChatCursor = string;
 export type ChatWorkspaceMode = "project" | "private";
 /**
  * @maxItems 200
  */
-export type BoundedList28 = ChatThread[];
+export type BoundedList27 = ChatThread[];
 export type ChatAttachmentId = string;
 export type ChatAttachmentKind = "image" | "pdf" | "text";
 export type ChatFileName = string;
 /**
  * @maxItems 10
  */
-export type BoundedList30 = ChatAttachment[];
+export type BoundedList29 = ChatAttachment[];
 export type ChatMessageContent = string;
 export type ChatMessageId = string;
 export type ChatRole = "user" | "assistant";
@@ -823,7 +819,7 @@ export type ChatStopReason = string;
 /**
  * @maxItems 50
  */
-export type BoundedList29 = ChatMessage[];
+export type BoundedList28 = ChatMessage[];
 export type ApplicationMajor = 2;
 export type ErrorCode =
   | "INVALID_ARGUMENT"
@@ -1172,7 +1168,6 @@ export interface FileMetadata {
   size: DecimalU64;
 }
 export interface FilesReadResult {
-  bytes: BoundedList15;
   encoding: FileEncoding;
   lineEndings: LineEndings;
   metadata: FileMetadata;
@@ -1185,19 +1180,19 @@ export interface FilesWatchResult {
   throughSeq: DecimalU64;
 }
 export interface GitRepositoriesResult {
-  repositories: BoundedList16;
+  repositories: BoundedList15;
 }
 export interface GitRepository {
   displayName: DisplayText;
-  remotes: BoundedList17;
+  remotes: BoundedList16;
   repositoryId: RepositoryId;
 }
 export interface GitRemote {
   displayName: DisplayText;
-  refs: BoundedList18;
+  refs: BoundedList17;
   refsStateToken: RepoStateToken;
   remoteId: RemoteId;
-  selectors?: BoundedList19;
+  selectors?: BoundedList18;
 }
 export interface GitRemoteSelector {
   displayName: DisplayText;
@@ -1208,7 +1203,7 @@ export interface GitRemoteSelector {
   refId: RefId;
 }
 export interface GitStatusResult {
-  entries: BoundedList20;
+  entries: BoundedList19;
   head: RepoStateToken;
   index: RepoStateToken;
   nextCursor?: EventCursor | null;
@@ -1224,7 +1219,7 @@ export interface GitStatusEntry {
   worktree: GitChange;
 }
 export interface GitDiffResult {
-  files: BoundedList21;
+  files: BoundedList20;
   nextCursor?: EventCursor | null;
   stateToken: RepoStateToken;
   truncated: boolean;
@@ -1233,11 +1228,11 @@ export interface GitDiffFile {
   binary: boolean;
   displayName: DisplayText;
   entryId: EntryId;
-  hunks: BoundedList22;
+  hunks: BoundedList21;
   truncated: boolean;
 }
 export interface GitDiffHunk {
-  lines: BoundedList23;
+  lines: BoundedList22;
   newStart: DecimalU64;
   oldStart: DecimalU64;
 }
@@ -1246,7 +1241,7 @@ export interface GitDiffLine {
   text: DiffLineText;
 }
 export interface GitLogResult {
-  commits: BoundedList24;
+  commits: BoundedList23;
   nextCursor?: EventCursor | null;
   stateToken: RepoStateToken;
   truncated: boolean;
@@ -1262,14 +1257,14 @@ export interface GitShowResult {
   diff: GitDiffResult;
 }
 export interface ChatProvidersResult {
-  providers: BoundedList25;
+  providers: BoundedList24;
 }
 export interface ChatProvider {
   cli?: ChatName | null;
-  efforts: BoundedList27;
+  efforts: BoundedList26;
   kind: ChatKind;
   loggedIn?: boolean | null;
-  models: BoundedList26;
+  models: BoundedList25;
   name: ChatName;
   providerId: ChatProviderId;
   readOnlyEnforced: boolean;
@@ -1280,7 +1275,7 @@ export interface ChatModel {
 }
 export interface ChatThreadsListResult {
   nextCursor?: ChatCursor | null;
-  threads: BoundedList28;
+  threads: BoundedList27;
 }
 export interface ChatThread {
   createdMs: DecimalU64;
@@ -1298,11 +1293,11 @@ export interface ChatThread {
 }
 export interface ChatThreadGetResult {
   hasMore: boolean;
-  messages: BoundedList29;
+  messages: BoundedList28;
   thread: ChatThread;
 }
 export interface ChatMessage {
-  attachments: BoundedList30;
+  attachments: BoundedList29;
   content: ChatMessageContent;
   createdMs: DecimalU64;
   error?: DisplayText | null;

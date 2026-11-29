@@ -48,38 +48,35 @@
     },
     "BoundedList15": {
       "items": {
-        "format": "uint8",
-        "maximum": 255,
-        "minimum": 0,
-        "type": "integer"
-      },
-      "maxItems": 1048576,
-      "type": "array"
-    },
-    "BoundedList16": {
-      "items": {
         "$ref": "#/$defs/GitRepository"
       },
       "maxItems": 32,
       "type": "array"
     },
-    "BoundedList17": {
+    "BoundedList16": {
       "items": {
         "$ref": "#/$defs/GitRemote"
       },
       "maxItems": 32,
       "type": "array"
     },
-    "BoundedList18": {
+    "BoundedList17": {
       "items": {
         "$ref": "#/$defs/RefId"
       },
       "maxItems": 200,
       "type": "array"
     },
-    "BoundedList19": {
+    "BoundedList18": {
       "items": {
         "$ref": "#/$defs/GitRemoteSelector"
+      },
+      "maxItems": 200,
+      "type": "array"
+    },
+    "BoundedList19": {
+      "items": {
+        "$ref": "#/$defs/GitStatusEntry"
       },
       "maxItems": 200,
       "type": "array"
@@ -93,72 +90,72 @@
     },
     "BoundedList20": {
       "items": {
-        "$ref": "#/$defs/GitStatusEntry"
+        "$ref": "#/$defs/GitDiffFile"
       },
       "maxItems": 200,
       "type": "array"
     },
     "BoundedList21": {
       "items": {
-        "$ref": "#/$defs/GitDiffFile"
+        "$ref": "#/$defs/GitDiffHunk"
       },
       "maxItems": 200,
       "type": "array"
     },
     "BoundedList22": {
       "items": {
-        "$ref": "#/$defs/GitDiffHunk"
+        "$ref": "#/$defs/GitDiffLine"
       },
       "maxItems": 200,
       "type": "array"
     },
     "BoundedList23": {
       "items": {
-        "$ref": "#/$defs/GitDiffLine"
+        "$ref": "#/$defs/GitCommitSummary"
       },
       "maxItems": 200,
       "type": "array"
     },
     "BoundedList24": {
       "items": {
-        "$ref": "#/$defs/GitCommitSummary"
-      },
-      "maxItems": 200,
-      "type": "array"
-    },
-    "BoundedList25": {
-      "items": {
         "$ref": "#/$defs/ChatProvider"
       },
       "maxItems": 32,
       "type": "array"
     },
-    "BoundedList26": {
+    "BoundedList25": {
       "items": {
         "$ref": "#/$defs/ChatModel"
       },
       "maxItems": 256,
       "type": "array"
     },
-    "BoundedList27": {
+    "BoundedList26": {
       "items": {
         "$ref": "#/$defs/ChatEffort"
       },
       "maxItems": 16,
       "type": "array"
     },
-    "BoundedList28": {
+    "BoundedList27": {
       "items": {
         "$ref": "#/$defs/ChatThread"
       },
       "maxItems": 200,
       "type": "array"
     },
-    "BoundedList29": {
+    "BoundedList28": {
       "items": {
         "$ref": "#/$defs/ChatMessage"
       },
       "maxItems": 50,
+      "type": "array"
+    },
+    "BoundedList29": {
+      "items": {
+        "$ref": "#/$defs/ChatAttachment"
+      },
+      "maxItems": 10,
       "type": "array"
     },
     "BoundedList3": {
@@ -166,13 +163,6 @@
         "$ref": "#/$defs/LocalWorkspaceSummary"
       },
       "maxItems": 200,
-      "type": "array"
-    },
-    "BoundedList30": {
-      "items": {
-        "$ref": "#/$defs/ChatAttachment"
-      },
-      "maxItems": 10,
       "type": "array"
     },
     "BoundedList4": {
@@ -337,7 +327,7 @@
       "additionalProperties": false,
       "properties": {
         "attachments": {
-          "$ref": "#/$defs/BoundedList30"
+          "$ref": "#/$defs/BoundedList29"
         },
         "content": {
           "$ref": "#/$defs/ChatMessageContent"
@@ -486,7 +476,7 @@
           ]
         },
         "efforts": {
-          "$ref": "#/$defs/BoundedList27"
+          "$ref": "#/$defs/BoundedList26"
         },
         "kind": {
           "$ref": "#/$defs/ChatKind"
@@ -498,7 +488,7 @@
           ]
         },
         "models": {
-          "$ref": "#/$defs/BoundedList26"
+          "$ref": "#/$defs/BoundedList25"
         },
         "name": {
           "$ref": "#/$defs/ChatName"
@@ -534,7 +524,7 @@
       "additionalProperties": false,
       "properties": {
         "providers": {
-          "$ref": "#/$defs/BoundedList25"
+          "$ref": "#/$defs/BoundedList24"
         }
       },
       "required": [
@@ -664,7 +654,7 @@
           "type": "boolean"
         },
         "messages": {
-          "$ref": "#/$defs/BoundedList29"
+          "$ref": "#/$defs/BoundedList28"
         },
         "thread": {
           "$ref": "#/$defs/ChatThread"
@@ -712,7 +702,7 @@
           ]
         },
         "threads": {
-          "$ref": "#/$defs/BoundedList28"
+          "$ref": "#/$defs/BoundedList27"
         }
       },
       "required": [
@@ -1115,9 +1105,6 @@
     "FilesReadResult": {
       "additionalProperties": false,
       "properties": {
-        "bytes": {
-          "$ref": "#/$defs/BoundedList15"
-        },
         "encoding": {
           "$ref": "#/$defs/FileEncoding"
         },
@@ -1139,7 +1126,6 @@
         "encoding",
         "lineEndings",
         "offset",
-        "bytes",
         "truncated"
       ],
       "type": "object"
@@ -1214,7 +1200,7 @@
           "$ref": "#/$defs/EntryId"
         },
         "hunks": {
-          "$ref": "#/$defs/BoundedList22"
+          "$ref": "#/$defs/BoundedList21"
         },
         "truncated": {
           "type": "boolean"
@@ -1233,7 +1219,7 @@
       "additionalProperties": false,
       "properties": {
         "lines": {
-          "$ref": "#/$defs/BoundedList23"
+          "$ref": "#/$defs/BoundedList22"
         },
         "newStart": {
           "$ref": "#/$defs/DecimalU64"
@@ -1269,7 +1255,7 @@
       "additionalProperties": false,
       "properties": {
         "files": {
-          "$ref": "#/$defs/BoundedList21"
+          "$ref": "#/$defs/BoundedList20"
         },
         "nextCursor": {
           "anyOf": [
@@ -1299,7 +1285,7 @@
       "additionalProperties": false,
       "properties": {
         "commits": {
-          "$ref": "#/$defs/BoundedList24"
+          "$ref": "#/$defs/BoundedList23"
         },
         "nextCursor": {
           "anyOf": [
@@ -1332,7 +1318,7 @@
           "$ref": "#/$defs/DisplayText"
         },
         "refs": {
-          "$ref": "#/$defs/BoundedList18"
+          "$ref": "#/$defs/BoundedList17"
         },
         "refsStateToken": {
           "$ref": "#/$defs/RepoStateToken"
@@ -1341,7 +1327,7 @@
           "$ref": "#/$defs/RemoteId"
         },
         "selectors": {
-          "$ref": "#/$defs/BoundedList19"
+          "$ref": "#/$defs/BoundedList18"
         }
       },
       "required": [
@@ -1396,7 +1382,7 @@
       "additionalProperties": false,
       "properties": {
         "repositories": {
-          "$ref": "#/$defs/BoundedList16"
+          "$ref": "#/$defs/BoundedList15"
         }
       },
       "required": [
@@ -1411,7 +1397,7 @@
           "$ref": "#/$defs/DisplayText"
         },
         "remotes": {
-          "$ref": "#/$defs/BoundedList17"
+          "$ref": "#/$defs/BoundedList16"
         },
         "repositoryId": {
           "$ref": "#/$defs/RepositoryId"
@@ -1476,7 +1462,7 @@
       "additionalProperties": false,
       "properties": {
         "entries": {
-          "$ref": "#/$defs/BoundedList20"
+          "$ref": "#/$defs/BoundedList19"
         },
         "head": {
           "$ref": "#/$defs/RepoStateToken"

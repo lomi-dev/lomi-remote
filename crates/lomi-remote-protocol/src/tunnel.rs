@@ -815,12 +815,12 @@ impl RpcEnvelope {
 pub enum TransferTag {
     Transfer,
 }
-// Stream 0 answer to `files.read`, `git.diff` and `git.show` whose result does not fit inline
-// (`TRANSFER_INLINE_MAX`; smaller results are an ordinary `result`). The Host opens a `transfer`
+// Stream 0 answer to every `files.read` and to a `git.diff` or `git.show` whose result does not
+// fit inline (`TRANSFER_INLINE_MAX`; smaller git results are an ordinary `result`). The Host opens a `transfer`
 // stream whose OPEN carries the request id, sends this message, then the payload as consecutive
 // logical messages (each at most `TRANSFER_CHUNK` bytes) and closes the stream; `transferBytes` is
 // their total length. `result` is the ordinary result with its bulk field emptied:
-// `files.read`: `bytes` is `[]` and the stream carries the raw bytes;
+// `files.read`: the result is metadata only and the stream carries the raw bytes (maybe none);
 // `git.diff`: `files` is `[]` and the stream carries the JSON array of `GitDiffFile`;
 // `git.show`: `diff.files` is `[]` and the stream carries the same JSON array.
 dto!(RpcTransferResponse {

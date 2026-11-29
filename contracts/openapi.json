@@ -11067,38 +11067,35 @@
           },
           "BoundedList15": {
             "items": {
-              "format": "uint8",
-              "maximum": 255,
-              "minimum": 0,
-              "type": "integer"
-            },
-            "maxItems": 1048576,
-            "type": "array"
-          },
-          "BoundedList16": {
-            "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/GitRepository"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList17": {
+          "BoundedList16": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/GitRemote"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList18": {
+          "BoundedList17": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/RefId"
             },
             "maxItems": 200,
             "type": "array"
           },
-          "BoundedList19": {
+          "BoundedList18": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/GitRemoteSelector"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "BoundedList19": {
+            "items": {
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitStatusEntry"
             },
             "maxItems": 200,
             "type": "array"
@@ -11112,72 +11109,72 @@
           },
           "BoundedList20": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitStatusEntry"
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffFile"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList21": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffFile"
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffHunk"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList22": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffHunk"
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffLine"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList23": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffLine"
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitCommitSummary"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList24": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitCommitSummary"
-            },
-            "maxItems": 200,
-            "type": "array"
-          },
-          "BoundedList25": {
-            "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatProvider"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList26": {
+          "BoundedList25": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatModel"
             },
             "maxItems": 256,
             "type": "array"
           },
-          "BoundedList27": {
+          "BoundedList26": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatEffort"
             },
             "maxItems": 16,
             "type": "array"
           },
-          "BoundedList28": {
+          "BoundedList27": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatThread"
             },
             "maxItems": 200,
             "type": "array"
           },
-          "BoundedList29": {
+          "BoundedList28": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatMessage"
             },
             "maxItems": 50,
+            "type": "array"
+          },
+          "BoundedList29": {
+            "items": {
+              "$ref": "#/components/schemas/LocalResponse/$defs/ChatAttachment"
+            },
+            "maxItems": 10,
             "type": "array"
           },
           "BoundedList3": {
@@ -11185,13 +11182,6 @@
               "$ref": "#/components/schemas/LocalResponse/$defs/LocalWorkspaceSummary"
             },
             "maxItems": 200,
-            "type": "array"
-          },
-          "BoundedList30": {
-            "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/ChatAttachment"
-            },
-            "maxItems": 10,
             "type": "array"
           },
           "BoundedList4": {
@@ -11356,7 +11346,7 @@
             "additionalProperties": false,
             "properties": {
               "attachments": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList30"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList29"
               },
               "content": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatMessageContent"
@@ -11505,7 +11495,7 @@
                 ]
               },
               "efforts": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList27"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList26"
               },
               "kind": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatKind"
@@ -11517,7 +11507,7 @@
                 ]
               },
               "models": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList26"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList25"
               },
               "name": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatName"
@@ -11553,7 +11543,7 @@
             "additionalProperties": false,
             "properties": {
               "providers": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList25"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList24"
               }
             },
             "required": [
@@ -11683,7 +11673,7 @@
                 "type": "boolean"
               },
               "messages": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList29"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList28"
               },
               "thread": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatThread"
@@ -11731,7 +11721,7 @@
                 ]
               },
               "threads": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList28"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList27"
               }
             },
             "required": [
@@ -12134,9 +12124,6 @@
           "FilesReadResult": {
             "additionalProperties": false,
             "properties": {
-              "bytes": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList15"
-              },
               "encoding": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/FileEncoding"
               },
@@ -12158,7 +12145,6 @@
               "encoding",
               "lineEndings",
               "offset",
-              "bytes",
               "truncated"
             ],
             "type": "object"
@@ -12233,7 +12219,7 @@
                 "$ref": "#/components/schemas/LocalResponse/$defs/EntryId"
               },
               "hunks": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList22"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList21"
               },
               "truncated": {
                 "type": "boolean"
@@ -12252,7 +12238,7 @@
             "additionalProperties": false,
             "properties": {
               "lines": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList23"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList22"
               },
               "newStart": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/DecimalU64"
@@ -12288,7 +12274,7 @@
             "additionalProperties": false,
             "properties": {
               "files": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList21"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList20"
               },
               "nextCursor": {
                 "anyOf": [
@@ -12318,7 +12304,7 @@
             "additionalProperties": false,
             "properties": {
               "commits": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList24"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList23"
               },
               "nextCursor": {
                 "anyOf": [
@@ -12351,7 +12337,7 @@
                 "$ref": "#/components/schemas/LocalResponse/$defs/DisplayText"
               },
               "refs": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList18"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList17"
               },
               "refsStateToken": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/RepoStateToken"
@@ -12360,7 +12346,7 @@
                 "$ref": "#/components/schemas/LocalResponse/$defs/RemoteId"
               },
               "selectors": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList19"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList18"
               }
             },
             "required": [
@@ -12415,7 +12401,7 @@
             "additionalProperties": false,
             "properties": {
               "repositories": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList16"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList15"
               }
             },
             "required": [
@@ -12430,7 +12416,7 @@
                 "$ref": "#/components/schemas/LocalResponse/$defs/DisplayText"
               },
               "remotes": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList17"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList16"
               },
               "repositoryId": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/RepositoryId"
@@ -12495,7 +12481,7 @@
             "additionalProperties": false,
             "properties": {
               "entries": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList20"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList19"
               },
               "head": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/RepoStateToken"
@@ -24661,68 +24647,61 @@
           },
           "BoundedList10": {
             "items": {
-              "$ref": "#/components/schemas/RpcResponse/$defs/GitDiffFile"
+              "$ref": "#/components/schemas/RpcResponse/$defs/GitDiffHunk"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList11": {
             "items": {
-              "$ref": "#/components/schemas/RpcResponse/$defs/GitDiffHunk"
+              "$ref": "#/components/schemas/RpcResponse/$defs/GitDiffLine"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList12": {
             "items": {
-              "$ref": "#/components/schemas/RpcResponse/$defs/GitDiffLine"
+              "$ref": "#/components/schemas/RpcResponse/$defs/GitCommitSummary"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList13": {
             "items": {
-              "$ref": "#/components/schemas/RpcResponse/$defs/GitCommitSummary"
-            },
-            "maxItems": 200,
-            "type": "array"
-          },
-          "BoundedList14": {
-            "items": {
               "$ref": "#/components/schemas/RpcResponse/$defs/ChatProvider"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList15": {
+          "BoundedList14": {
             "items": {
               "$ref": "#/components/schemas/RpcResponse/$defs/ChatModel"
             },
             "maxItems": 256,
             "type": "array"
           },
-          "BoundedList16": {
+          "BoundedList15": {
             "items": {
               "$ref": "#/components/schemas/RpcResponse/$defs/ChatEffort"
             },
             "maxItems": 16,
             "type": "array"
           },
-          "BoundedList17": {
+          "BoundedList16": {
             "items": {
               "$ref": "#/components/schemas/RpcResponse/$defs/ChatThread"
             },
             "maxItems": 200,
             "type": "array"
           },
-          "BoundedList18": {
+          "BoundedList17": {
             "items": {
               "$ref": "#/components/schemas/RpcResponse/$defs/ChatMessage"
             },
             "maxItems": 50,
             "type": "array"
           },
-          "BoundedList19": {
+          "BoundedList18": {
             "items": {
               "$ref": "#/components/schemas/RpcResponse/$defs/ChatAttachment"
             },
@@ -24745,45 +24724,42 @@
           },
           "BoundedList4": {
             "items": {
-              "format": "uint8",
-              "maximum": 255,
-              "minimum": 0,
-              "type": "integer"
-            },
-            "maxItems": 1048576,
-            "type": "array"
-          },
-          "BoundedList5": {
-            "items": {
               "$ref": "#/components/schemas/RpcResponse/$defs/GitRepository"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList6": {
+          "BoundedList5": {
             "items": {
               "$ref": "#/components/schemas/RpcResponse/$defs/GitRemote"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList7": {
+          "BoundedList6": {
             "items": {
               "$ref": "#/components/schemas/RpcResponse/$defs/RefId"
             },
             "maxItems": 200,
             "type": "array"
           },
-          "BoundedList8": {
+          "BoundedList7": {
             "items": {
               "$ref": "#/components/schemas/RpcResponse/$defs/GitRemoteSelector"
             },
             "maxItems": 200,
             "type": "array"
           },
-          "BoundedList9": {
+          "BoundedList8": {
             "items": {
               "$ref": "#/components/schemas/RpcResponse/$defs/GitStatusEntry"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "BoundedList9": {
+            "items": {
+              "$ref": "#/components/schemas/RpcResponse/$defs/GitDiffFile"
             },
             "maxItems": 200,
             "type": "array"
@@ -24898,7 +24874,7 @@
             "additionalProperties": false,
             "properties": {
               "attachments": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList19"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList18"
               },
               "content": {
                 "$ref": "#/components/schemas/RpcResponse/$defs/ChatMessageContent"
@@ -25047,7 +25023,7 @@
                 ]
               },
               "efforts": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList16"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList15"
               },
               "kind": {
                 "$ref": "#/components/schemas/RpcResponse/$defs/ChatKind"
@@ -25059,7 +25035,7 @@
                 ]
               },
               "models": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList15"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList14"
               },
               "name": {
                 "$ref": "#/components/schemas/RpcResponse/$defs/ChatName"
@@ -25095,7 +25071,7 @@
             "additionalProperties": false,
             "properties": {
               "providers": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList14"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList13"
               }
             },
             "required": [
@@ -25225,7 +25201,7 @@
                 "type": "boolean"
               },
               "messages": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList18"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList17"
               },
               "thread": {
                 "$ref": "#/components/schemas/RpcResponse/$defs/ChatThread"
@@ -25273,7 +25249,7 @@
                 ]
               },
               "threads": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList17"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList16"
               }
             },
             "required": [
@@ -25517,9 +25493,6 @@
           "FilesReadResult": {
             "additionalProperties": false,
             "properties": {
-              "bytes": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList4"
-              },
               "encoding": {
                 "$ref": "#/components/schemas/RpcResponse/$defs/FileEncoding"
               },
@@ -25541,7 +25514,6 @@
               "encoding",
               "lineEndings",
               "offset",
-              "bytes",
               "truncated"
             ],
             "type": "object"
@@ -25616,7 +25588,7 @@
                 "$ref": "#/components/schemas/RpcResponse/$defs/EntryId"
               },
               "hunks": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList11"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList10"
               },
               "truncated": {
                 "type": "boolean"
@@ -25635,7 +25607,7 @@
             "additionalProperties": false,
             "properties": {
               "lines": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList12"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList11"
               },
               "newStart": {
                 "$ref": "#/components/schemas/RpcResponse/$defs/DecimalU64"
@@ -25671,7 +25643,7 @@
             "additionalProperties": false,
             "properties": {
               "files": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList10"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList9"
               },
               "nextCursor": {
                 "anyOf": [
@@ -25701,7 +25673,7 @@
             "additionalProperties": false,
             "properties": {
               "commits": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList13"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList12"
               },
               "nextCursor": {
                 "anyOf": [
@@ -25734,7 +25706,7 @@
                 "$ref": "#/components/schemas/RpcResponse/$defs/DisplayText"
               },
               "refs": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList7"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList6"
               },
               "refsStateToken": {
                 "$ref": "#/components/schemas/RpcResponse/$defs/RepoStateToken"
@@ -25743,7 +25715,7 @@
                 "$ref": "#/components/schemas/RpcResponse/$defs/RemoteId"
               },
               "selectors": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList8"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList7"
               }
             },
             "required": [
@@ -25798,7 +25770,7 @@
             "additionalProperties": false,
             "properties": {
               "repositories": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList5"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList4"
               }
             },
             "required": [
@@ -25813,7 +25785,7 @@
                 "$ref": "#/components/schemas/RpcResponse/$defs/DisplayText"
               },
               "remotes": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList6"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList5"
               },
               "repositoryId": {
                 "$ref": "#/components/schemas/RpcResponse/$defs/RepositoryId"
@@ -25878,7 +25850,7 @@
             "additionalProperties": false,
             "properties": {
               "entries": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList9"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList8"
               },
               "head": {
                 "$ref": "#/components/schemas/RpcResponse/$defs/RepoStateToken"
@@ -27789,68 +27761,61 @@
           },
           "BoundedList10": {
             "items": {
-              "$ref": "#/components/schemas/RpcTransferResponse/$defs/GitDiffFile"
+              "$ref": "#/components/schemas/RpcTransferResponse/$defs/GitDiffHunk"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList11": {
             "items": {
-              "$ref": "#/components/schemas/RpcTransferResponse/$defs/GitDiffHunk"
+              "$ref": "#/components/schemas/RpcTransferResponse/$defs/GitDiffLine"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList12": {
             "items": {
-              "$ref": "#/components/schemas/RpcTransferResponse/$defs/GitDiffLine"
+              "$ref": "#/components/schemas/RpcTransferResponse/$defs/GitCommitSummary"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList13": {
             "items": {
-              "$ref": "#/components/schemas/RpcTransferResponse/$defs/GitCommitSummary"
-            },
-            "maxItems": 200,
-            "type": "array"
-          },
-          "BoundedList14": {
-            "items": {
               "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatProvider"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList15": {
+          "BoundedList14": {
             "items": {
               "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatModel"
             },
             "maxItems": 256,
             "type": "array"
           },
-          "BoundedList16": {
+          "BoundedList15": {
             "items": {
               "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatEffort"
             },
             "maxItems": 16,
             "type": "array"
           },
-          "BoundedList17": {
+          "BoundedList16": {
             "items": {
               "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatThread"
             },
             "maxItems": 200,
             "type": "array"
           },
-          "BoundedList18": {
+          "BoundedList17": {
             "items": {
               "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatMessage"
             },
             "maxItems": 50,
             "type": "array"
           },
-          "BoundedList19": {
+          "BoundedList18": {
             "items": {
               "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatAttachment"
             },
@@ -27873,45 +27838,42 @@
           },
           "BoundedList4": {
             "items": {
-              "format": "uint8",
-              "maximum": 255,
-              "minimum": 0,
-              "type": "integer"
-            },
-            "maxItems": 1048576,
-            "type": "array"
-          },
-          "BoundedList5": {
-            "items": {
               "$ref": "#/components/schemas/RpcTransferResponse/$defs/GitRepository"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList6": {
+          "BoundedList5": {
             "items": {
               "$ref": "#/components/schemas/RpcTransferResponse/$defs/GitRemote"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList7": {
+          "BoundedList6": {
             "items": {
               "$ref": "#/components/schemas/RpcTransferResponse/$defs/RefId"
             },
             "maxItems": 200,
             "type": "array"
           },
-          "BoundedList8": {
+          "BoundedList7": {
             "items": {
               "$ref": "#/components/schemas/RpcTransferResponse/$defs/GitRemoteSelector"
             },
             "maxItems": 200,
             "type": "array"
           },
-          "BoundedList9": {
+          "BoundedList8": {
             "items": {
               "$ref": "#/components/schemas/RpcTransferResponse/$defs/GitStatusEntry"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "BoundedList9": {
+            "items": {
+              "$ref": "#/components/schemas/RpcTransferResponse/$defs/GitDiffFile"
             },
             "maxItems": 200,
             "type": "array"
@@ -28026,7 +27988,7 @@
             "additionalProperties": false,
             "properties": {
               "attachments": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList19"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList18"
               },
               "content": {
                 "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatMessageContent"
@@ -28175,7 +28137,7 @@
                 ]
               },
               "efforts": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList16"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList15"
               },
               "kind": {
                 "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatKind"
@@ -28187,7 +28149,7 @@
                 ]
               },
               "models": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList15"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList14"
               },
               "name": {
                 "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatName"
@@ -28223,7 +28185,7 @@
             "additionalProperties": false,
             "properties": {
               "providers": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList14"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList13"
               }
             },
             "required": [
@@ -28353,7 +28315,7 @@
                 "type": "boolean"
               },
               "messages": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList18"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList17"
               },
               "thread": {
                 "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatThread"
@@ -28401,7 +28363,7 @@
                 ]
               },
               "threads": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList17"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList16"
               }
             },
             "required": [
@@ -28597,9 +28559,6 @@
           "FilesReadResult": {
             "additionalProperties": false,
             "properties": {
-              "bytes": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList4"
-              },
               "encoding": {
                 "$ref": "#/components/schemas/RpcTransferResponse/$defs/FileEncoding"
               },
@@ -28621,7 +28580,6 @@
               "encoding",
               "lineEndings",
               "offset",
-              "bytes",
               "truncated"
             ],
             "type": "object"
@@ -28696,7 +28654,7 @@
                 "$ref": "#/components/schemas/RpcTransferResponse/$defs/EntryId"
               },
               "hunks": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList11"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList10"
               },
               "truncated": {
                 "type": "boolean"
@@ -28715,7 +28673,7 @@
             "additionalProperties": false,
             "properties": {
               "lines": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList12"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList11"
               },
               "newStart": {
                 "$ref": "#/components/schemas/RpcTransferResponse/$defs/DecimalU64"
@@ -28751,7 +28709,7 @@
             "additionalProperties": false,
             "properties": {
               "files": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList10"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList9"
               },
               "nextCursor": {
                 "anyOf": [
@@ -28781,7 +28739,7 @@
             "additionalProperties": false,
             "properties": {
               "commits": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList13"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList12"
               },
               "nextCursor": {
                 "anyOf": [
@@ -28814,7 +28772,7 @@
                 "$ref": "#/components/schemas/RpcTransferResponse/$defs/DisplayText"
               },
               "refs": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList7"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList6"
               },
               "refsStateToken": {
                 "$ref": "#/components/schemas/RpcTransferResponse/$defs/RepoStateToken"
@@ -28823,7 +28781,7 @@
                 "$ref": "#/components/schemas/RpcTransferResponse/$defs/RemoteId"
               },
               "selectors": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList8"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList7"
               }
             },
             "required": [
@@ -28878,7 +28836,7 @@
             "additionalProperties": false,
             "properties": {
               "repositories": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList5"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList4"
               }
             },
             "required": [
@@ -28893,7 +28851,7 @@
                 "$ref": "#/components/schemas/RpcTransferResponse/$defs/DisplayText"
               },
               "remotes": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList6"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList5"
               },
               "repositoryId": {
                 "$ref": "#/components/schemas/RpcTransferResponse/$defs/RepositoryId"
@@ -28958,7 +28916,7 @@
             "additionalProperties": false,
             "properties": {
               "entries": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList9"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList8"
               },
               "head": {
                 "$ref": "#/components/schemas/RpcTransferResponse/$defs/RepoStateToken"
