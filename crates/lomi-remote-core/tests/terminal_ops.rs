@@ -69,12 +69,15 @@ fn decode_refuses_garbage_and_encode_builds_client_messages() {
         assert_eq!(TerminalClientMessage::decode(&out[1..]).unwrap(), message);
     }
     assert_eq!(call("terminal.encode", json!({"kind": "nope"}), &[])[0], 1);
-    // an empty input is not a message
-    let empty = call(
-        "terminal.encode",
-        json!({"kind": "input", "inputSeq": 1}),
-        &[],
-    );
-    assert_eq!(empty[0], 0);
-    assert!(TerminalClientMessage::decode(&empty[1..]).is_err());
+    // an empty or oversized input is refused before it reaches the Host
+    let input = |len| {
+        call(
+            "terminal.encode",
+            json!({"kind": "input", "inputSeq": 1}),
+            &vec![b'a'; len],
+        )[0]
+    };
+    assert_eq!(input(0), 1);
+    assert_eq!(input(16384), 0);
+    assert_eq!(input(16385), 1);
 }
