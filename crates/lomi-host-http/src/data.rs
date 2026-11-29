@@ -202,6 +202,7 @@ impl DataTransport {
         request: &HeartbeatParams,
         access: &HostAccessCredential,
     ) -> Result<HeartbeatResult> {
+        crate::push::offer(host, access, &self.origin.0);
         // Uplink on and admitted for this exact runtime: no request (P2.14).
         if let Some(result) = crate::uplink::heartbeat(host, &request.runtime, access) {
             return Ok(result);
@@ -242,6 +243,23 @@ impl DataTransport {
         // Success or not, the server's sequence moved or may have: the link's copy is stale.
         crate::uplink::note_http_publication();
         result
+    }
+    /// P5.7 (see `push`): one POST, no retry; the answer carries nothing the caller needs.
+    pub(super) fn chat_reply_push<T: Serialize>(
+        &self,
+        host: HostId,
+        request: &T,
+        access: &HostAccessCredential,
+    ) -> Result<()> {
+        let _: serde::de::IgnoredAny = self.data_mutate(
+            "POST",
+            &format!("/v2/remote/hosts/{}/push/events", String::from(host)),
+            request,
+            access,
+            REQUEST_LIMIT,
+            RESPONSE_LIMIT,
+        )?;
+        Ok(())
     }
     fn data_get<R: DeserializeOwned>(
         &self,

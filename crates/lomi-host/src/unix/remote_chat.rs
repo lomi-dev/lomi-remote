@@ -657,6 +657,14 @@ impl EventSink for HostSink {
                 .router
                 .delta(&self.workspace, &self.thread, &message_id, &text),
             ThreadStreamEvent::Final { thread, message } => {
+                // P5.7: a completed reply (not stopped or failed) asks for a push with no
+                // content: the workspace id and a hash of the message id, queued off this path.
+                if message.state == MessageState::Completed {
+                    lomi_host_http::push::chat_reply_finished(
+                        &self.workspace,
+                        &format!("{:x}", Sha256::digest(message.message_id.as_bytes())),
+                    );
+                }
                 self.router.finished(&self.workspace, &thread, &message)
             }
             // The remote chat protocol carries text only; the final message keeps the activity.
@@ -2704,6 +2712,48 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
         let argv = std::fs::read_to_string(&out).unwrap();
         assert!(argv.lines().any(|l| l == "other-model"), "{argv}");
         let _ = t;
+    }
+
+    /// Every event the push queue saw in this process, as (workspace, key).
+    fn pushes() -> &'static Mutex<Vec<(String, String)>> {
+        static SEEN: std::sync::OnceLock<Mutex<Vec<(String, String)>>> = std::sync::OnceLock::new();
+        SEEN.get_or_init(|| {
+            lomi_host_http::push::tap(|w, k| {
+                pushes().lock().unwrap().push((w.to_owned(), k.to_owned()));
+            });
+            Mutex::default()
+        })
+    }
+    fn pushes_for(ws: WorkspaceId) -> Vec<String> {
+        let ws = String::from(ws);
+        let seen = pushes().lock().unwrap();
+        seen.iter()
+            .filter(|(w, _)| *w == ws)
+            .map(|(_, k)| k.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_completed_reply_queues_one_push_with_no_content_and_a_failed_one_none() {
+        pushes();
+        let mut done = fx("", ChatLevel::Full);
+        std::fs::write(done.dir.join("bin/claude"), format!("#!/bin/sh\n{HELLO}")).unwrap();
+        done.scope.workspace = WorkspaceId::from_bytes([0xa5; 16]).unwrap();
+        let t = done.create("read-only").unwrap();
+        done.send_with(&t, t.revision.0, &op()).unwrap();
+        done.wait_idle();
+        let keys = pushes_for(done.scope.workspace);
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        assert!(keys[0].len() == 64 && keys[0].bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(!keys[0].contains("hello") && !keys[0].contains(TEXT));
+
+        let mut failed = fx("cat >/dev/null\nexit 3", ChatLevel::Full);
+        failed.scope.workspace = WorkspaceId::from_bytes([0xa6; 16]).unwrap();
+        let t = failed.create("read-only").unwrap();
+        failed.send_with(&t, t.revision.0, &op()).unwrap();
+        failed.wait_idle();
+        assert!(failed.threads()[0].last_failed);
+        assert!(pushes_for(failed.scope.workspace).is_empty());
     }
 
     #[test]
