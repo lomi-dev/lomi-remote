@@ -2631,14 +2631,14 @@ struct WorkerReadyCapture {
     verified: Option<u64>,
     completion: WorkerReadyCompletion,
 }
-enum WorkerReadyRequest {
+pub(super) enum WorkerReadyRequest {
     Register(
         lomi_remote_protocol::HostAccessCredential,
         lomi_remote_protocol::HostRegisterParams,
     ),
     Rotate(lomi_remote_protocol::HostAuthorizationRefreshParams),
 }
-enum WorkerReadyResponse {
+pub(super) enum WorkerReadyResponse {
     Register(lomi_remote_protocol::HostRegisterResult),
     Rotate(lomi_remote_protocol::HostAuthorizationResult),
 }
@@ -2646,6 +2646,19 @@ enum WorkerReadyHttp {
     Configured(lomi_host_http::Transport),
     #[cfg(test)]
     Fake(WorkerReadyFakeHttp),
+}
+#[cfg(test)]
+pub(super) type ReadyHttpHook = Arc<
+    dyn Fn(&WorkerReadyRequest) -> Result<WorkerReadyResponse, lomi_host_http::Error> + Send + Sync,
+>;
+#[cfg(test)]
+thread_local! {
+    static READY_HTTP: std::cell::RefCell<Option<ReadyHttpHook>> = const { std::cell::RefCell::new(None) };
+}
+/// Installs the fake for the calling thread (the auth worker thread); see `auth::LoopHooks`.
+#[cfg(test)]
+pub(super) fn install_ready_http_for_test(hook: ReadyHttpHook) {
+    READY_HTTP.with(|slot| *slot.borrow_mut() = Some(hook));
 }
 #[cfg(test)]
 type WorkerReadyFakeHttp =
@@ -2689,6 +2702,20 @@ impl<'w, 'p, 'i, S: lomi_platform::secrets::SecretStorage + ?Sized>
             return Err(WorkerReadyError::Stale);
         }
         let trusted = auth.trusted_configuration().clone();
+        #[cfg(test)]
+        if let Some(hook) = READY_HTTP.with(|slot| slot.borrow().clone()) {
+            return Ok(Self {
+                auth,
+                trusted,
+                http: WorkerReadyHttp::Fake(Box::new(move |request| hook(request))),
+                _public_io: public_io,
+                setup,
+                gate,
+                paused,
+                base,
+                anchor,
+            });
+        }
         let transport = lomi_host_http::Transport::new(&trusted).map_err(WorkerReadyError::Http)?;
         if paused.load(std::sync::atomic::Ordering::Acquire)
             || setup.pending.load(std::sync::atomic::Ordering::Acquire)
@@ -12180,6 +12207,180 @@ mod worker_ready_retry_tests {
         })
         .unwrap();
         auth
+    }
+
+    /// A storage whose next `fail_loads` loads fail like an unreadable local store.
+    struct FlakyStorage(Arc<Mutex<Option<Vec<u8>>>>, bool);
+    impl SecretStorage for FlakyStorage {
+        fn status(&self) -> ProviderStatus {
+            MemoryStorage(self.0.clone()).status()
+        }
+        fn load(&self) -> Result<Option<SecretBundle>, lomi_platform::secrets::Error> {
+            if self.1 {
+                return Err(lomi_platform::secrets::Error::Io);
+            }
+            MemoryStorage(self.0.clone()).load()
+        }
+        fn replace(&mut self, bundle: &SecretBundle) -> Result<(), lomi_platform::secrets::Error> {
+            MemoryStorage(self.0.clone()).replace(bundle)
+        }
+    }
+
+    /// Runs the real auth worker loop with a Ready auth, injects one `StoreFailure` after the gate
+    /// opened and returns the loop's event log once the gate is open again. The first
+    /// `failing_reopens` re-opens of the provider fail like an unreadable store.
+    fn recovery_loop_events(failing_reopens: usize) -> Vec<String> {
+        use super::super::auth::start_with_hooks;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let directory = TestDirectory::new();
+        let now = wall_now();
+        let mut store =
+            HostStore::open(&directory.0.join("host.sqlite3"), Limits::default()).unwrap();
+        let identity = store.identity().clone();
+        let config = Config::new(
+            identity.host_id,
+            identity.profile_id,
+            "https://identity.example".into(),
+            "host".to_owned().try_into().unwrap(),
+        )
+        .unwrap();
+        let local = LocalAuthConfiguration {
+            version: 1,
+            origin: "https://identity.example".to_owned().try_into().unwrap(),
+            remote_api_origin: None,
+            relay_endpoint: None,
+            client_id: "host".to_owned().try_into().unwrap(),
+            provider: LocalAuthProvider::ProtectedFile,
+            keychain_path: None,
+            protected_file_acknowledgement: Some(LocalFileAcknowledgement::OsPermissionsOnly),
+        };
+        store.configure_auth(&local).unwrap();
+        let public = PublicDocument::encode(&lomi_platform::public_config::Configuration {
+            version: 1,
+            revision: 1,
+            authentication: Some(local.clone()),
+        })
+        .unwrap();
+        let intent = store.public_prepare(None, &public).unwrap();
+        store.public_finish(intent.operation_id, &public).unwrap();
+        let owner = SharedOwner::new(store).unwrap();
+        let data = Arc::new(Mutex::new(None));
+        {
+            let mut storage = MemoryStorage(data.clone());
+            let auth = ready_auth(&mut storage, config, identity.host_id, now);
+            let cancelled = AtomicBool::new(false);
+            let operation = Operation::new(Instant::now() + Duration::from_secs(30), &cancelled);
+            owner.seed_test_ready(&operation, &auth).unwrap();
+        }
+        let profile = directory.0.join("profile");
+        fs::create_dir(&profile).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let endpoint = Arc::new(
+            super::super::platform::OwnerEndpoint::bind(
+                super::super::platform::OwnerLock::acquire(&profile).unwrap(),
+                super::super::platform::LocalDiscovery {
+                    version: LocalIpcVersion::CURRENT,
+                    profile_id: identity.profile_id,
+                    host_id: identity.host_id,
+                    runtime_id: owner.try_store().unwrap().runtime_id(),
+                    build_id: "auth-loop-tests".to_owned(),
+                },
+            )
+            .unwrap(),
+        );
+        let opens = Arc::new(AtomicUsize::new(0));
+        let rotations = Arc::new(AtomicUsize::new(0));
+        let (provider_opens, provider_data) = (opens.clone(), data.clone());
+        let host_id = identity.host_id;
+        let rotation_count = rotations.clone();
+        let hooks = Arc::new(super::super::auth::LoopHooks {
+            provider: Box::new(move || {
+                // Open 0 is the first start; the next `failing_reopens` opens cannot read.
+                let n = provider_opens.fetch_add(1, Ordering::SeqCst);
+                let failing = n >= 1 && n <= failing_reopens;
+                Ok(Box::new(FlakyStorage(provider_data.clone(), failing)))
+            }),
+            ready_http: Arc::new(move |request| {
+                let WorkerReadyRequest::Rotate(request) = request else {
+                    panic!("ready authorization must rotate");
+                };
+                // Each rotation needs fresh tokens: reusing the current ones is an invalid response.
+                let n = rotation_count.fetch_add(1, Ordering::SeqCst);
+                Ok(WorkerReadyResponse::Rotate(HostAuthorizationResult {
+                    account_id: lomi_remote_protocol::AccountId::from_bytes([4; 16]).unwrap(),
+                    host_id,
+                    host_authorization_id: request.host_authorization_id,
+                    access: format!("rotated_access_{n}").try_into().unwrap(),
+                    refresh: format!("rotated_refresh_{n}").try_into().unwrap(),
+                    rotation_id: request.rotation_id,
+                    expires_in_seconds: DecimalU64(300),
+                }))
+            }),
+            fail_once: AtomicBool::new(true),
+            events: Mutex::new(Vec::new()),
+        });
+        let stopping = Arc::new(AtomicBool::new(false));
+        let (handle, worker) =
+            start_with_hooks(endpoint, owner.clone(), stopping.clone(), hooks.clone());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        // Recovered = the failure happened, every planned re-open ran, and the gate is open again.
+        let recovered = || {
+            let events = hooks.events.lock().unwrap();
+            events.iter().any(|e| e.starts_with("failed"))
+                && events.iter().filter(|e| e.starts_with("open")).count() >= 2 + failing_reopens
+                && rotations.load(Ordering::SeqCst) >= 2
+                && !handle.gate_closed()
+        };
+        while !recovered() {
+            assert!(
+                Instant::now() < deadline,
+                "no recovery: {:?}",
+                hooks.events.lock().unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stopping.store(true, Ordering::Release);
+        worker.join().unwrap();
+        drop(handle);
+        let events = hooks.events.lock().unwrap().clone();
+        drop(owner);
+        events
+    }
+
+    #[test]
+    fn auth_loop_reopens_and_reopens_the_gate_after_an_injected_store_failure() {
+        let events = recovery_loop_events(0);
+        // The gate is closed while opening, closes on the failure, and stays closed through the
+        // backoff until the next open reaches Ready.
+        assert_eq!(
+            events[..4],
+            [
+                "open gate_closed=true",
+                "inject_store_failure gate_closed=false",
+                "failed gate_closed=true",
+                "open gate_closed=true",
+            ],
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn auth_loop_chains_another_backoff_when_the_reopen_fails_once() {
+        let events = recovery_loop_events(1);
+        assert_eq!(
+            events[..5],
+            [
+                "open gate_closed=true",
+                "inject_store_failure gate_closed=false",
+                "failed gate_closed=true",
+                "open gate_closed=true",
+                "open gate_closed=true",
+            ],
+            "{events:?}"
+        );
     }
 
     fn drive<S: SecretStorage + ?Sized>(

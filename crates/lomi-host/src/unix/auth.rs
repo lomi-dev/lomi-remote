@@ -399,6 +399,10 @@ impl Handle {
         let _ = self.wake.try_send(Command::Configure);
         Ok(LocalResult::AuthConfigured {})
     }
+    #[cfg(test)]
+    pub(super) fn gate_closed(&self) -> bool {
+        self.gate.load(Ordering::Acquire)
+    }
     pub(super) fn is_authorized(&self, operation: &OwnerOperation<'_>) -> bool {
         #[cfg(any(unix, windows))]
         if self
@@ -2514,13 +2518,69 @@ mod tests {
     }
 }
 
+/// Test-only seams of the worker loop, compiled out of every non-test build. The worker thread
+/// installs them in a thread-local, so no production signature carries them.
+#[cfg(test)]
+pub(super) struct LoopHooks {
+    /// Replaces the selected provider on each (re-)open of auth.
+    pub(super) provider:
+        Box<dyn Fn() -> Result<Box<dyn SecretStorage>, secrets::Error> + Send + Sync>,
+    /// Replaces the HTTP of the worker-ready turn (the only network the Ready path needs).
+    pub(super) ready_http: super::shared_owner::ReadyHttpHook,
+    /// One-shot: the first loop pass that sees the gate open fails with `StoreFailure`.
+    pub(super) fail_once: AtomicBool,
+    /// Ordered record of what the loop did, with the gate state at that moment.
+    pub(super) events: Mutex<Vec<String>>,
+}
+#[cfg(test)]
+impl LoopHooks {
+    fn event(&self, name: &str, gate: &AtomicBool) {
+        let closed = gate.load(Ordering::Acquire);
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("{name} gate_closed={closed}"));
+    }
+}
+#[cfg(test)]
+thread_local! {
+    static HOOKS: std::cell::RefCell<Option<Arc<LoopHooks>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+fn hooks() -> Option<Arc<LoopHooks>> {
+    HOOKS.with(|hooks| hooks.borrow().clone())
+}
+
 pub(super) fn start(
     endpoint: Arc<OwnerEndpoint>,
     owner: Arc<SharedOwner>,
     stopping: Arc<AtomicBool>,
     coordinator: std::sync::Weak<super::Coordinator>,
 ) -> (Handle, thread::JoinHandle<()>) {
-    start_inner(endpoint, owner, stopping, coordinator)
+    start_inner(
+        endpoint,
+        owner,
+        stopping,
+        coordinator,
+        #[cfg(test)]
+        None,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn start_with_hooks(
+    endpoint: Arc<OwnerEndpoint>,
+    owner: Arc<SharedOwner>,
+    stopping: Arc<AtomicBool>,
+    hooks: Arc<LoopHooks>,
+) -> (Handle, thread::JoinHandle<()>) {
+    start_inner(
+        endpoint,
+        owner,
+        stopping,
+        std::sync::Weak::new(),
+        Some(hooks),
+    )
 }
 
 fn start_inner(
@@ -2528,6 +2588,7 @@ fn start_inner(
     owner: Arc<SharedOwner>,
     stopping: Arc<AtomicBool>,
     coordinator: std::sync::Weak<super::Coordinator>,
+    #[cfg(test)] loop_hooks: Option<Arc<LoopHooks>>,
 ) -> (Handle, thread::JoinHandle<()>) {
     let (wake, receiver) = mpsc::sync_channel(8);
     let initial_view = initial();
@@ -2550,6 +2611,13 @@ fn start_inner(
         public_setup: Some(public_setup.clone()),
     };
     let worker = thread::spawn(move || {
+        #[cfg(test)]
+        {
+            if let Some(hooks) = &loop_hooks {
+                super::shared_owner::install_ready_http_for_test(hooks.ready_http.clone());
+            }
+            HOOKS.with(|slot| *slot.borrow_mut() = loop_hooks);
+        }
         let anchor = Instant::now();
         let wall = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -2713,6 +2781,14 @@ fn start_inner(
                     )
                     .map(|p| Box::new(p) as Box<dyn SecretStorage>),
                     _ => Err(secrets::Error::Unavailable),
+                };
+                #[cfg(test)]
+                let provider = match hooks() {
+                    Some(hooks) => {
+                        hooks.event("open", &gate);
+                        (hooks.provider)()
+                    }
+                    None => provider,
                 };
                 match provider {
                     Ok(mut provider) => {
@@ -4293,6 +4369,16 @@ fn run_with_apis_inner(
         };
     }
     while !stopping.load(Ordering::Acquire) || ingress.has_active_git_writer() {
+        #[cfg(test)]
+        if let Some(hooks) = hooks()
+            && !gate.load(Ordering::Acquire)
+            && hooks.fail_once.swap(false, Ordering::AcqRel)
+        {
+            hooks.event("inject_store_failure", gate);
+            fail_step(initial_runtime, StepError::StoreFailure);
+            hooks.event("failed", gate);
+            return;
+        }
         settle_after_suspend!();
         let scheduling_time = Instant::now();
         let retained = worker_unit_retained(
