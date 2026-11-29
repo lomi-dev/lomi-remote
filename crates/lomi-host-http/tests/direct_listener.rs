@@ -670,11 +670,21 @@ fn a_relay_handshake_does_not_work_on_the_direct_path() {
 #[test]
 fn per_address_and_rate_limits_hold() {
     let t = Setup::new();
+    let d = t.world.direct.get().unwrap();
+    // Waits until the listener has registered (or forgotten) connections: what a limit counts is
+    // what the listener has seen, not what the client has sent.
+    let settle = |n: usize| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while d.status().connections != n {
+            assert!(Instant::now() < end, "connections never reached {n}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
     // four silent connections fill the unauthenticated share of this address
     let mut held: Vec<TcpStream> = (0..direct::MAX_UNAUTHENTICATED_PER_IP)
         .map(|_| t.world.connect())
         .collect();
-    std::thread::sleep(Duration::from_millis(100));
+    settle(direct::MAX_UNAUTHENTICATED_PER_IP);
     let mut fifth = t.world.connect();
     assert!(wait_closed(&mut fifth, 3), "the fifth is dropped unread");
     assert!(
@@ -682,15 +692,23 @@ fn per_address_and_rate_limits_hold() {
         "the others are untouched"
     );
     drop(held);
-    std::thread::sleep(Duration::from_millis(200));
-    // many short attempts use up the per-minute budget
+    settle(0);
+    // short attempts, one at a time and each seen by the listener, use up the per-minute budget
+    // (the four above counted too)
     for _ in 0..direct::MAX_ATTEMPTS_PER_IP {
-        drop(TcpStream::connect(("127.0.0.1", t.world.port())));
+        let mut s = TcpStream::connect(("127.0.0.1", t.world.port())).unwrap();
+        s.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+        // the listener has dealt with it: registered it, or (over the budget) closed it
+        let end = Instant::now() + Duration::from_secs(5);
+        while d.status().connections != 1 && !closed(&mut s) {
+            assert!(Instant::now() < end, "the listener never dealt with it");
+        }
+        drop(s);
+        settle(0); // forgotten, so the next one is not held back by the cap
     }
-    std::thread::sleep(Duration::from_millis(300));
     let mut over = t.world.connect();
     assert!(wait_closed(&mut over, 3), "over the rate");
-    assert!(t.world.direct.get().unwrap().status().connections <= direct::MAX_CONNECTIONS);
+    assert!(d.status().connections <= direct::MAX_CONNECTIONS);
 }
 
 #[allow(dead_code)]
