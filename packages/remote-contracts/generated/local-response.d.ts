@@ -160,6 +160,10 @@ export type LocalResult =
       value: BoundedList11;
     }
   | {
+      type: "direct";
+      value: LocalDirectStatus;
+    }
+  | {
       type: "rpc";
       value: RpcResponse;
     }
@@ -392,6 +396,10 @@ export type LocalDeviceNoticeKind = "newDevice" | "controlRequested" | "grantsFu
  * @maxItems 32
  */
 export type BoundedList11 = LocalDeviceNotice[];
+/**
+ * @maxItems 8
+ */
+export type BoundedList12 = string[];
 export type RpcResponse =
   | {
       requestId: RequestId;
@@ -626,7 +634,7 @@ export type CapabilitySet = Capability[];
 /**
  * @maxItems 32
  */
-export type BoundedList12 = HostProfile[];
+export type BoundedList13 = HostProfile[];
 export type ChunkCount = number;
 export type EventCursor = string;
 export type SubscriptionId = string;
@@ -725,87 +733,87 @@ export type EncodedPathId = string;
 /**
  * @maxItems 200
  */
-export type BoundedList13 = FileMetadata[];
+export type BoundedList14 = FileMetadata[];
 /**
  * @maxItems 1048576
  */
-export type BoundedList14 = number[];
+export type BoundedList15 = number[];
 export type FileEncoding = "utf8" | "utf16Le" | "utf16Be" | "binary" | "unknown";
 export type LineEndings = "lf" | "crLf" | "cr" | "mixed" | "none";
 export type RefId = string;
 /**
  * @maxItems 200
  */
-export type BoundedList17 = RefId[];
+export type BoundedList18 = RefId[];
 export type RemoteId = string;
 export type GitRemoteSelectorKind = "head" | "fetch" | "push";
 /**
  * @maxItems 200
  */
-export type BoundedList18 = GitRemoteSelector[];
+export type BoundedList19 = GitRemoteSelector[];
 /**
  * @maxItems 32
  */
-export type BoundedList16 = GitRemote[];
+export type BoundedList17 = GitRemote[];
 export type RepositoryId = string;
 /**
  * @maxItems 32
  */
-export type BoundedList15 = GitRepository[];
+export type BoundedList16 = GitRepository[];
 export type GitChange =
   "unchanged" | "added" | "modified" | "deleted" | "renamed" | "copied" | "unmerged" | "untracked";
 /**
  * @maxItems 200
  */
-export type BoundedList19 = GitStatusEntry[];
+export type BoundedList20 = GitStatusEntry[];
 export type DiffLineKind = "context" | "added" | "removed";
 export type DiffLineText = string;
 /**
  * @maxItems 200
  */
-export type BoundedList22 = GitDiffLine[];
+export type BoundedList23 = GitDiffLine[];
 /**
  * @maxItems 200
  */
-export type BoundedList21 = GitDiffHunk[];
+export type BoundedList22 = GitDiffHunk[];
 /**
  * @maxItems 200
  */
-export type BoundedList20 = GitDiffFile[];
+export type BoundedList21 = GitDiffFile[];
 export type ObjectId = string;
 /**
  * @maxItems 200
  */
-export type BoundedList23 = GitCommitSummary[];
+export type BoundedList24 = GitCommitSummary[];
 export type ChatName = string;
 export type ChatEffort = string;
 /**
  * @maxItems 16
  */
-export type BoundedList26 = ChatEffort[];
+export type BoundedList27 = ChatEffort[];
 export type ChatKind = "api" | "cli";
 export type ChatModelId = string;
 /**
  * @maxItems 256
  */
-export type BoundedList25 = ChatModel[];
+export type BoundedList26 = ChatModel[];
 /**
  * @maxItems 32
  */
-export type BoundedList24 = ChatProvider[];
+export type BoundedList25 = ChatProvider[];
 export type ChatCursor = string;
 export type ChatWorkspaceMode = "project" | "private";
 /**
  * @maxItems 200
  */
-export type BoundedList27 = ChatThread[];
+export type BoundedList28 = ChatThread[];
 export type ChatAttachmentId = string;
 export type ChatAttachmentKind = "image" | "pdf" | "text";
 export type ChatFileName = string;
 /**
  * @maxItems 10
  */
-export type BoundedList29 = ChatAttachment[];
+export type BoundedList30 = ChatAttachment[];
 export type ChatMessageContent = string;
 export type ChatMessageId = string;
 export type ChatRole = "user" | "assistant";
@@ -815,7 +823,7 @@ export type ChatStopReason = string;
 /**
  * @maxItems 50
  */
-export type BoundedList28 = ChatMessage[];
+export type BoundedList29 = ChatMessage[];
 export type ApplicationMajor = 2;
 export type ErrorCode =
   | "INVALID_ARGUMENT"
@@ -1060,9 +1068,16 @@ export interface LocalDeviceNotice {
   deviceName: LocalDeviceText;
   kind: LocalDeviceNoticeKind;
 }
+export interface LocalDirectStatus {
+  addresses: BoundedList12;
+  connections: number;
+  enabled: boolean;
+  listening: boolean;
+  port?: number | null;
+}
 export interface WorkspaceCapabilitiesResult {
   capabilities: CapabilitySet;
-  profiles: BoundedList12;
+  profiles: BoundedList13;
 }
 export interface HostProfile {
   name: DisplayText;
@@ -1144,7 +1159,7 @@ export interface TerminalResizeResult {
   terminal: TerminalContext;
 }
 export interface FilesListResult {
-  entries: BoundedList13;
+  entries: BoundedList14;
   nextCursor?: EventCursor | null;
   truncated: boolean;
 }
@@ -1157,7 +1172,7 @@ export interface FileMetadata {
   size: DecimalU64;
 }
 export interface FilesReadResult {
-  bytes: BoundedList14;
+  bytes: BoundedList15;
   encoding: FileEncoding;
   lineEndings: LineEndings;
   metadata: FileMetadata;
@@ -1170,19 +1185,19 @@ export interface FilesWatchResult {
   throughSeq: DecimalU64;
 }
 export interface GitRepositoriesResult {
-  repositories: BoundedList15;
+  repositories: BoundedList16;
 }
 export interface GitRepository {
   displayName: DisplayText;
-  remotes: BoundedList16;
+  remotes: BoundedList17;
   repositoryId: RepositoryId;
 }
 export interface GitRemote {
   displayName: DisplayText;
-  refs: BoundedList17;
+  refs: BoundedList18;
   refsStateToken: RepoStateToken;
   remoteId: RemoteId;
-  selectors?: BoundedList18;
+  selectors?: BoundedList19;
 }
 export interface GitRemoteSelector {
   displayName: DisplayText;
@@ -1193,7 +1208,7 @@ export interface GitRemoteSelector {
   refId: RefId;
 }
 export interface GitStatusResult {
-  entries: BoundedList19;
+  entries: BoundedList20;
   head: RepoStateToken;
   index: RepoStateToken;
   nextCursor?: EventCursor | null;
@@ -1209,7 +1224,7 @@ export interface GitStatusEntry {
   worktree: GitChange;
 }
 export interface GitDiffResult {
-  files: BoundedList20;
+  files: BoundedList21;
   nextCursor?: EventCursor | null;
   stateToken: RepoStateToken;
   truncated: boolean;
@@ -1218,11 +1233,11 @@ export interface GitDiffFile {
   binary: boolean;
   displayName: DisplayText;
   entryId: EntryId;
-  hunks: BoundedList21;
+  hunks: BoundedList22;
   truncated: boolean;
 }
 export interface GitDiffHunk {
-  lines: BoundedList22;
+  lines: BoundedList23;
   newStart: DecimalU64;
   oldStart: DecimalU64;
 }
@@ -1231,7 +1246,7 @@ export interface GitDiffLine {
   text: DiffLineText;
 }
 export interface GitLogResult {
-  commits: BoundedList23;
+  commits: BoundedList24;
   nextCursor?: EventCursor | null;
   stateToken: RepoStateToken;
   truncated: boolean;
@@ -1247,14 +1262,14 @@ export interface GitShowResult {
   diff: GitDiffResult;
 }
 export interface ChatProvidersResult {
-  providers: BoundedList24;
+  providers: BoundedList25;
 }
 export interface ChatProvider {
   cli?: ChatName | null;
-  efforts: BoundedList26;
+  efforts: BoundedList27;
   kind: ChatKind;
   loggedIn?: boolean | null;
-  models: BoundedList25;
+  models: BoundedList26;
   name: ChatName;
   providerId: ChatProviderId;
   readOnlyEnforced: boolean;
@@ -1265,7 +1280,7 @@ export interface ChatModel {
 }
 export interface ChatThreadsListResult {
   nextCursor?: ChatCursor | null;
-  threads: BoundedList27;
+  threads: BoundedList28;
 }
 export interface ChatThread {
   createdMs: DecimalU64;
@@ -1283,11 +1298,11 @@ export interface ChatThread {
 }
 export interface ChatThreadGetResult {
   hasMore: boolean;
-  messages: BoundedList28;
+  messages: BoundedList29;
   thread: ChatThread;
 }
 export interface ChatMessage {
-  attachments: BoundedList29;
+  attachments: BoundedList30;
   content: ChatMessageContent;
   createdMs: DecimalU64;
   error?: DisplayText | null;

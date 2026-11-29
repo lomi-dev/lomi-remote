@@ -1,5 +1,13 @@
 {
   "$defs": {
+    "BoundedList": {
+      "items": {
+        "format": "ip",
+        "type": "string"
+      },
+      "maxItems": 4,
+      "type": "array"
+    },
     "Capability": {
       "enum": [
         "workspace.read",
@@ -75,6 +83,37 @@
       },
       "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0}|18446744073709551615)$",
       "type": "string"
+    },
+    "DirectEndpoints": {
+      "properties": {
+        "addresses": {
+          "$ref": "#/$defs/BoundedList"
+        },
+        "listener": {
+          "description": "`SHA-256(\"lomi-remote/direct-listener\" | hostId | hostFingerprint)[..16]`: binds the listing\nto the Host key, so one cached for another key is dropped.",
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 16,
+          "minItems": 16,
+          "type": "array"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "listener",
+        "port",
+        "addresses"
+      ],
+      "type": "object"
     },
     "DirectoryChange": {
       "oneOf": [
@@ -186,6 +225,17 @@
     },
     "DirectoryHost": {
       "properties": {
+        "direct": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectEndpoints"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the Host takes direct connections (P6.2); `None` while the listener is off. Travels\nonly here, inside the tunnel: the server never sees an address."
+        },
         "name": {
           "$ref": "#/$defs/DisplayText"
         },

@@ -226,6 +226,14 @@ export type LocalCall =
       params: {};
     }
   | {
+      method: "direct.status";
+      params: {};
+    }
+  | {
+      method: "direct.set";
+      params: LocalDirectState;
+    }
+  | {
       method: "rpc";
       params: RpcRequest;
     }
@@ -805,6 +813,9 @@ export interface LocalDeviceRevoke {
 }
 export interface LocalDeviceModeState {
   mode: LocalDeviceMode;
+}
+export interface LocalDirectState {
+  enabled: boolean;
 }
 export interface RpcRequest {
   call: RpcCall;

@@ -2350,6 +2350,41 @@
           "additionalProperties": false,
           "properties": {
             "method": {
+              "const": "direct.status",
+              "type": "string"
+            },
+            "params": {
+              "additionalProperties": false,
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "direct.set",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/LocalDirectState"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
               "const": "rpc",
               "type": "string"
             },
@@ -2654,6 +2689,18 @@
       },
       "required": [
         "limit"
+      ],
+      "type": "object"
+    },
+    "LocalDirectState": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
       ],
       "type": "object"
     },

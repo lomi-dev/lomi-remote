@@ -1115,6 +1115,14 @@
       },
       "DirectoryMessage": {
         "$defs": {
+          "BoundedList": {
+            "items": {
+              "format": "ip",
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
           "Capability": {
             "enum": [
               "workspace.read",
@@ -1190,6 +1198,37 @@
             },
             "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0}|18446744073709551615)$",
             "type": "string"
+          },
+          "DirectEndpoints": {
+            "properties": {
+              "addresses": {
+                "$ref": "#/components/schemas/DirectoryMessage/$defs/BoundedList"
+              },
+              "listener": {
+                "description": "`SHA-256(\"lomi-remote/direct-listener\" | hostId | hostFingerprint)[..16]`: binds the listing\nto the Host key, so one cached for another key is dropped.",
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 16,
+                "minItems": 16,
+                "type": "array"
+              },
+              "port": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "listener",
+              "port",
+              "addresses"
+            ],
+            "type": "object"
           },
           "DirectoryChange": {
             "oneOf": [
@@ -1301,6 +1340,17 @@
           },
           "DirectoryHost": {
             "properties": {
+              "direct": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DirectoryMessage/$defs/DirectEndpoints"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where the Host takes direct connections (P6.2); `None` while the listener is off. Travels\nonly here, inside the tunnel: the server never sees an address."
+              },
               "name": {
                 "$ref": "#/components/schemas/DirectoryMessage/$defs/DisplayText"
               },
@@ -1626,6 +1676,14 @@
       },
       "DirectorySnapshot": {
         "$defs": {
+          "BoundedList": {
+            "items": {
+              "format": "ip",
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
           "Capability": {
             "enum": [
               "workspace.read",
@@ -1701,6 +1759,37 @@
             },
             "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0}|18446744073709551615)$",
             "type": "string"
+          },
+          "DirectEndpoints": {
+            "properties": {
+              "addresses": {
+                "$ref": "#/components/schemas/DirectorySnapshot/$defs/BoundedList"
+              },
+              "listener": {
+                "description": "`SHA-256(\"lomi-remote/direct-listener\" | hostId | hostFingerprint)[..16]`: binds the listing\nto the Host key, so one cached for another key is dropped.",
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 16,
+                "minItems": 16,
+                "type": "array"
+              },
+              "port": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "listener",
+              "port",
+              "addresses"
+            ],
+            "type": "object"
           },
           "DirectoryChat": {
             "properties": {
@@ -1782,6 +1871,17 @@
           },
           "DirectoryHost": {
             "properties": {
+              "direct": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DirectorySnapshot/$defs/DirectEndpoints"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where the Host takes direct connections (P6.2); `None` while the listener is off. Travels\nonly here, inside the tunnel: the server never sees an address."
+              },
               "name": {
                 "$ref": "#/components/schemas/DirectorySnapshot/$defs/DisplayText"
               },
@@ -8120,6 +8220,41 @@
                 "additionalProperties": false,
                 "properties": {
                   "method": {
+                    "const": "direct.status",
+                    "type": "string"
+                  },
+                  "params": {
+                    "additionalProperties": false,
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "direct.set",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/LocalRequest/$defs/LocalDirectState"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
                     "const": "rpc",
                     "type": "string"
                   },
@@ -8424,6 +8559,18 @@
             },
             "required": [
               "limit"
+            ],
+            "type": "object"
+          },
+          "LocalDirectState": {
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "enabled"
             ],
             "type": "object"
           },
@@ -10899,19 +11046,26 @@
           },
           "BoundedList12": {
             "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "BoundedList13": {
+            "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/HostProfile"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList13": {
+          "BoundedList14": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/FileMetadata"
             },
             "maxItems": 200,
             "type": "array"
           },
-          "BoundedList14": {
+          "BoundedList15": {
             "items": {
               "format": "uint8",
               "maximum": 255,
@@ -10921,37 +11075,30 @@
             "maxItems": 1048576,
             "type": "array"
           },
-          "BoundedList15": {
+          "BoundedList16": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/GitRepository"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList16": {
+          "BoundedList17": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/GitRemote"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList17": {
+          "BoundedList18": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/RefId"
             },
             "maxItems": 200,
             "type": "array"
           },
-          "BoundedList18": {
-            "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitRemoteSelector"
-            },
-            "maxItems": 200,
-            "type": "array"
-          },
           "BoundedList19": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitStatusEntry"
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitRemoteSelector"
             },
             "maxItems": 200,
             "type": "array"
@@ -10965,72 +11112,72 @@
           },
           "BoundedList20": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffFile"
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitStatusEntry"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList21": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffHunk"
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffFile"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList22": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffLine"
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffHunk"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList23": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitCommitSummary"
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffLine"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList24": {
             "items": {
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitCommitSummary"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "BoundedList25": {
+            "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatProvider"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList25": {
+          "BoundedList26": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatModel"
             },
             "maxItems": 256,
             "type": "array"
           },
-          "BoundedList26": {
+          "BoundedList27": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatEffort"
             },
             "maxItems": 16,
             "type": "array"
           },
-          "BoundedList27": {
+          "BoundedList28": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatThread"
             },
             "maxItems": 200,
             "type": "array"
           },
-          "BoundedList28": {
+          "BoundedList29": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatMessage"
             },
             "maxItems": 50,
-            "type": "array"
-          },
-          "BoundedList29": {
-            "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/ChatAttachment"
-            },
-            "maxItems": 10,
             "type": "array"
           },
           "BoundedList3": {
@@ -11038,6 +11185,13 @@
               "$ref": "#/components/schemas/LocalResponse/$defs/LocalWorkspaceSummary"
             },
             "maxItems": 200,
+            "type": "array"
+          },
+          "BoundedList30": {
+            "items": {
+              "$ref": "#/components/schemas/LocalResponse/$defs/ChatAttachment"
+            },
+            "maxItems": 10,
             "type": "array"
           },
           "BoundedList4": {
@@ -11202,7 +11356,7 @@
             "additionalProperties": false,
             "properties": {
               "attachments": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList29"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList30"
               },
               "content": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatMessageContent"
@@ -11351,7 +11505,7 @@
                 ]
               },
               "efforts": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList26"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList27"
               },
               "kind": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatKind"
@@ -11363,7 +11517,7 @@
                 ]
               },
               "models": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList25"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList26"
               },
               "name": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatName"
@@ -11399,7 +11553,7 @@
             "additionalProperties": false,
             "properties": {
               "providers": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList24"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList25"
               }
             },
             "required": [
@@ -11529,7 +11683,7 @@
                 "type": "boolean"
               },
               "messages": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList28"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList29"
               },
               "thread": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatThread"
@@ -11577,7 +11731,7 @@
                 ]
               },
               "threads": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList27"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList28"
               }
             },
             "required": [
@@ -11955,7 +12109,7 @@
             "additionalProperties": false,
             "properties": {
               "entries": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList13"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList14"
               },
               "nextCursor": {
                 "anyOf": [
@@ -11981,7 +12135,7 @@
             "additionalProperties": false,
             "properties": {
               "bytes": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList14"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList15"
               },
               "encoding": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/FileEncoding"
@@ -12079,7 +12233,7 @@
                 "$ref": "#/components/schemas/LocalResponse/$defs/EntryId"
               },
               "hunks": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList21"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList22"
               },
               "truncated": {
                 "type": "boolean"
@@ -12098,7 +12252,7 @@
             "additionalProperties": false,
             "properties": {
               "lines": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList22"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList23"
               },
               "newStart": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/DecimalU64"
@@ -12134,7 +12288,7 @@
             "additionalProperties": false,
             "properties": {
               "files": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList20"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList21"
               },
               "nextCursor": {
                 "anyOf": [
@@ -12164,7 +12318,7 @@
             "additionalProperties": false,
             "properties": {
               "commits": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList23"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList24"
               },
               "nextCursor": {
                 "anyOf": [
@@ -12197,7 +12351,7 @@
                 "$ref": "#/components/schemas/LocalResponse/$defs/DisplayText"
               },
               "refs": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList17"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList18"
               },
               "refsStateToken": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/RepoStateToken"
@@ -12206,7 +12360,7 @@
                 "$ref": "#/components/schemas/LocalResponse/$defs/RemoteId"
               },
               "selectors": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList18"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList19"
               }
             },
             "required": [
@@ -12261,7 +12415,7 @@
             "additionalProperties": false,
             "properties": {
               "repositories": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList15"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList16"
               }
             },
             "required": [
@@ -12276,7 +12430,7 @@
                 "$ref": "#/components/schemas/LocalResponse/$defs/DisplayText"
               },
               "remotes": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList16"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList17"
               },
               "repositoryId": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/RepositoryId"
@@ -12341,7 +12495,7 @@
             "additionalProperties": false,
             "properties": {
               "entries": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList19"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList20"
               },
               "head": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/RepoStateToken"
@@ -12743,6 +12897,42 @@
               "mode",
               "grants",
               "pending"
+            ],
+            "type": "object"
+          },
+          "LocalDirectStatus": {
+            "additionalProperties": false,
+            "properties": {
+              "addresses": {
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList12"
+              },
+              "connections": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "listening": {
+                "type": "boolean"
+              },
+              "port": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "enabled",
+              "listening",
+              "addresses",
+              "connections"
             ],
             "type": "object"
           },
@@ -13791,6 +13981,23 @@
                   },
                   "value": {
                     "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList11"
+                  }
+                },
+                "required": [
+                  "type",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "type": {
+                    "const": "direct",
+                    "type": "string"
+                  },
+                  "value": {
+                    "$ref": "#/components/schemas/LocalResponse/$defs/LocalDirectStatus"
                   }
                 },
                 "required": [
@@ -15953,7 +16160,7 @@
                 "$ref": "#/components/schemas/LocalResponse/$defs/CapabilitySet"
               },
               "profiles": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList12"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList13"
               }
             },
             "required": [

@@ -1,5 +1,9 @@
 // Generated from Rust JSON schema. Do not edit.
 
+/**
+ * @maxItems 4
+ */
+export type BoundedList = string[];
 export type DisplayText = string;
 export type Capability =
   | "workspace.read"
@@ -53,9 +57,43 @@ export interface DirectorySnapshot {
   workspaces: DirectoryWorkspace[];
 }
 export interface DirectoryHost {
+  /**
+   * Where the Host takes direct connections (P6.2); `None` while the listener is off. Travels
+   * only here, inside the tunnel: the server never sees an address.
+   */
+  direct?: DirectEndpoints | null;
   name: DisplayText;
   platform: DisplayText;
   version: DisplayText;
+}
+export interface DirectEndpoints {
+  addresses: BoundedList;
+  /**
+   * `SHA-256("lomi-remote/direct-listener" | hostId | hostFingerprint)[..16]`: binds the listing
+   * to the Host key, so one cached for another key is dropped.
+   *
+   * @minItems 16
+   * @maxItems 16
+   */
+  listener: [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number
+  ];
+  port: number;
 }
 export interface DirectoryWorkspace {
   capabilities: CapabilitySet;
