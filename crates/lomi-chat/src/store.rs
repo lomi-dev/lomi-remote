@@ -804,9 +804,20 @@ fn prune_receipts(
 const UNSENT_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
 
 fn remove_files(dir: &Path, files: &[Attachment]) {
+    let links = std::fs::read_dir(links_dir(dir))
+        .map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>())
+        .unwrap_or_default();
     for a in files {
         let _ = std::fs::remove_file(attachments::path(&attachments::dir(dir), a));
+        // Per-thread links (below) must not keep the data of a removed attachment alive.
+        for thread in &links {
+            let _ = std::fs::remove_file(thread.join(attachments::file_name(a)));
+        }
     }
+}
+/// Where the CLI of a thread finds the files it may read: `<dir>/attach/<thread id>/`.
+fn links_dir(dir: &Path) -> PathBuf {
+    dir.join("attach")
 }
 
 /// Deletes unsent attachments older than 24 h, rows and files.
@@ -963,7 +974,7 @@ impl Store {
             "CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY,
                message_id TEXT REFERENCES messages(id) ON DELETE CASCADE,
                name TEXT NOT NULL, mime TEXT NOT NULL, kind TEXT NOT NULL,
-               size INTEGER NOT NULL, created_ms INTEGER NOT NULL);
+               size INTEGER NOT NULL, created_ms INTEGER NOT NULL, thread_id TEXT);
              CREATE INDEX IF NOT EXISTS attachments_message ON attachments(message_id);
              CREATE TABLE IF NOT EXISTS command_cache(key TEXT PRIMARY KEY, list TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS tombstones(operation_id TEXT PRIMARY KEY,
@@ -971,6 +982,19 @@ impl Store {
              CREATE INDEX IF NOT EXISTS threads_workspace ON threads(project, workspace_id, updated_ms DESC);",
         )
         .map_err(db_err)?;
+        // The thread an upload was made for (Host uploads); NULL for desktop imports. Added to
+        // tables that predate it; older readers select explicit columns.
+        let have: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('attachments') WHERE name='thread_id')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if !have {
+            db.execute("ALTER TABLE attachments ADD COLUMN thread_id TEXT", [])
+                .map_err(db_err)?;
+        }
         prune_unsent(&db, dir, now_ms())?;
         prune_receipts(&db, now_ms(), RECEIPT_MAX_AGE_MS, RECEIPT_MAX_COUNT)?;
         db.execute(
@@ -994,20 +1018,71 @@ impl Store {
         attachments::dir(&self.dir)
     }
 
-    /// How many of `ids` exist and are not bound to a message yet.
-    pub fn attachments_unsent(&self, ids: &[String]) -> Result<usize, String> {
-        let mut n = 0;
+    /// Uploads made for `thread_id` that no message uses yet.
+    pub fn attachments_unsent(&self, thread_id: &str) -> Result<usize, String> {
+        self.db
+            .query_row(
+                "SELECT COUNT(*) FROM attachments WHERE thread_id=?1 AND message_id IS NULL",
+                [thread_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n as usize)
+            .map_err(db_err)
+    }
+
+    /// Whether every id in `ids` was uploaded for `thread_id` (sent or not).
+    pub fn attachments_of(&self, thread_id: &str, ids: &[String]) -> Result<bool, String> {
         for id in ids {
-            n += self
+            let n: i64 = self
                 .db
                 .query_row(
-                    "SELECT COUNT(*) FROM attachments WHERE id=?1 AND message_id IS NULL",
-                    [id],
-                    |r| r.get::<_, i64>(0),
+                    "SELECT COUNT(*) FROM attachments WHERE id=?1 AND thread_id=?2",
+                    [id, thread_id],
+                    |r| r.get(0),
                 )
-                .map_err(db_err)? as usize;
+                .map_err(db_err)?;
+            if n == 0 {
+                return Ok(false);
+            }
         }
-        Ok(n)
+        Ok(true)
+    }
+
+    /// Bytes of every stored attachment, sent or not.
+    pub fn attachments_bytes(&self) -> Result<u64, String> {
+        self.db
+            .query_row("SELECT COALESCE(SUM(size),0) FROM attachments", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map(|n| n as u64)
+            .map_err(db_err)
+    }
+
+    /// Gives the CLI of `thread_id` a folder holding exactly `files` (hardlinks, copies when the
+    /// filesystem refuses) and the thread's earlier ones, never another thread's or the shared
+    /// attachment folder.
+    pub fn link_for_thread(
+        &self,
+        thread_id: &str,
+        files: &[Attachment],
+    ) -> Result<PathBuf, String> {
+        let parent = links_dir(&self.dir);
+        let dir = parent.join(thread_id);
+        crate::storage::reject_link(&parent)?;
+        std::fs::create_dir_all(&dir).map_err(|_| "Cannot create the attachments folder.")?;
+        crate::storage::private(&parent, true)?;
+        crate::storage::private(&dir, true)?;
+        let shared = self.attachments_dir();
+        for a in files {
+            let (from, to) = (
+                attachments::path(&shared, a),
+                dir.join(attachments::file_name(a)),
+            );
+            if !to.exists() && std::fs::hard_link(&from, &to).is_err() {
+                std::fs::copy(&from, &to).map_err(|_| "An attachment file is missing.")?;
+            }
+        }
+        Ok(dir)
     }
 
     /// Deletes unsent attachments older than 24 h; a long-running Host calls this periodically.
@@ -1017,6 +1092,17 @@ impl Store {
 
     /// Validates and stores a file as an unsent attachment.
     pub fn attachment_import(&self, name: &str, data: &[u8]) -> Result<Attachment, String> {
+        self.attachment_import_for(None, name, data)
+    }
+
+    /// [`Store::attachment_import`] for an upload made for `thread_id`: only that thread's sends
+    /// accept it ([`Store::attachments_of`]) and deleting the thread deletes it.
+    pub fn attachment_import_for(
+        &self,
+        thread_id: Option<&str>,
+        name: &str,
+        data: &[u8],
+    ) -> Result<Attachment, String> {
         let (kind, mime) = attachments::classify(data)?;
         let a = Attachment {
             id: new_id()?,
@@ -1032,8 +1118,8 @@ impl Store {
         let path = dir.join(attachments::file_name(&a));
         crate::storage::atomic(&path, data)?;
         let inserted = self.db.execute(
-            "INSERT INTO attachments(id,message_id,name,mime,kind,size,created_ms) VALUES(?1,NULL,?2,?3,?4,?5,?6)",
-            params![a.id, a.name, a.mime, enum_text(&a.kind), a.size as i64, now_ms() as i64],
+            "INSERT INTO attachments(id,message_id,name,mime,kind,size,created_ms,thread_id) VALUES(?1,NULL,?2,?3,?4,?5,?6,?7)",
+            params![a.id, a.name, a.mime, enum_text(&a.kind), a.size as i64, now_ms() as i64, thread_id],
         );
         if inserted.is_err() {
             let _ = std::fs::remove_file(&path);
@@ -1485,10 +1571,29 @@ impl Store {
                 .map_err(db_err)?;
             rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
         };
+        let mut ids = ids;
+        {
+            // Uploads made for this thread that no message used belong to it too.
+            let mut stmt = tx
+                .prepare(&format!(
+                    "SELECT {ATTACHMENT_COLUMNS} FROM attachments WHERE thread_id=?1 AND message_id IS NULL"
+                ))
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map([&req.thread_id], attachment_row)
+                .map_err(db_err)?;
+            ids.extend(rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?);
+        }
+        tx.execute(
+            "DELETE FROM attachments WHERE thread_id=?1 AND message_id IS NULL",
+            [&req.thread_id],
+        )
+        .map_err(db_err)?;
         tx.execute("DELETE FROM threads WHERE id=?1", [&req.thread_id])
             .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         remove_files(&self.dir, &ids);
+        let _ = std::fs::remove_dir_all(links_dir(&self.dir).join(&req.thread_id));
         Ok(())
     }
 
@@ -3181,6 +3286,76 @@ mod tests {
                 .exists()
         );
         assert_eq!(count(&s, "attachments"), 16); // only the unsent ones remain
+    }
+
+    #[test]
+    fn uploads_belong_to_their_thread_and_the_cli_sees_only_its_own_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path()).unwrap();
+        let mine = s
+            .attachment_import_for(Some("t1"), "a.txt", b"mine")
+            .unwrap();
+        let other = s
+            .attachment_import_for(Some("t2"), "b.txt", b"other")
+            .unwrap();
+        let local = s.attachment_import("c.txt", b"desktop").unwrap();
+        assert!(
+            s.attachments_of("t1", std::slice::from_ref(&mine.id))
+                .unwrap()
+        );
+        assert!(
+            !s.attachments_of("t1", &[mine.id.clone(), other.id.clone()])
+                .unwrap()
+        );
+        assert!(
+            !s.attachments_of("t1", std::slice::from_ref(&local.id))
+                .unwrap()
+        );
+        assert_eq!(s.attachments_unsent("t1").unwrap(), 1);
+        assert_eq!(s.attachments_bytes().unwrap(), 4 + 5 + 7);
+        // the CLI folder of a thread holds that thread's files and nothing else
+        let folder = s
+            .link_for_thread("t1", std::slice::from_ref(&mine))
+            .unwrap();
+        let names: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, [attachments::file_name(&mine)]);
+        assert_eq!(std::fs::read(folder.join(&names[0])).unwrap(), b"mine");
+        // deleting the thread takes its unsent upload, its links and nothing of another thread
+        let thread = s
+            .create(
+                &ThreadCreate {
+                    operation_id: "c1".into(),
+                    project: "p".into(),
+                    instance_id: "i".into(),
+                    model: "m".into(),
+                    title: "t".into(),
+                    cwd: None,
+                    effort: None,
+                    workspace_id: None,
+                    permissions: Permissions::ReadOnly,
+                    workspace: Workspace::Project,
+                },
+                "t",
+                ThreadKind::Api,
+            )
+            .unwrap();
+        let own = s
+            .attachment_import_for(Some(&thread.thread_id), "d.txt", b"d")
+            .unwrap();
+        s.link_for_thread(&thread.thread_id, std::slice::from_ref(&own))
+            .unwrap();
+        s.delete(&ThreadDelete {
+            thread_id: thread.thread_id.clone(),
+            expected_revision: thread.revision,
+        })
+        .unwrap();
+        assert!(s.attachment(&own.id).is_err());
+        assert!(!dir.path().join("attach").join(&thread.thread_id).exists());
+        assert!(s.attachment(&other.id).is_ok());
+        assert!(folder.exists());
     }
 
     #[test]

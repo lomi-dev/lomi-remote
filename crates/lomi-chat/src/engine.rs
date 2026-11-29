@@ -963,11 +963,15 @@ impl Engine {
                             )),
                             None => None,
                         };
+                        // The CLI may read this thread's files only, not the shared folder of
+                        // every thread and workspace.
+                        let attach_dir =
+                            store.link_for_thread(&a.thread.thread_id, &a.user.attachments)?;
                         Target::Cli(Box::new(cli_job(
                             &id,
                             bin,
                             &a,
-                            &store.attachments_dir(),
+                            &attach_dir,
                             session,
                             &settings.behavior.system_instructions,
                             agent_file.as_deref(),

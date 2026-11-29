@@ -1390,6 +1390,24 @@ fn an_upload_of_the_wrong_type_or_size_is_refused() {
 }
 
 #[test]
+fn an_upload_that_stops_sending_is_reset_after_the_idle_deadline() {
+    let mut fx = Fx::new(false);
+    let mut ctl = fx.controller();
+    let ws = fx.ws();
+    let thread = new_thread(&mut ctl, &ws);
+    assert_eq!(
+        ctl.begin_upload(&ws, "up1", &thread, 1000)["type"],
+        "result"
+    );
+    let stream = ctl.send_upload("up1", &png(500));
+    assert_eq!(ctl.reset_code(stream), None);
+    // nothing more comes: the stream goes, and its slot is free for another upload
+    ctl.wait("the idle reset", |r| r.reset_code(stream).is_some());
+    assert_eq!(ctl.reset_code(stream), Some(u64::from(RESET_TIMEOUT)));
+    assert_eq!(ctl.begin_upload(&ws, "up2", &thread, 10)["type"], "result");
+}
+
+#[test]
 fn an_upload_in_flight_is_reset_when_its_workspace_is_unshared() {
     let mut fx = Fx::new(false);
     let mut ctl = fx.controller();

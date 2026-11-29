@@ -94,11 +94,21 @@ pub fn classify(data: &[u8]) -> Result<(Kind, &'static str), String> {
     Ok((kind, mime))
 }
 
+/// Unicode category Cf, which std cannot name.
+fn is_format(c: char) -> bool {
+    matches!(c as u32,
+        0xAD | 0x600..=0x605 | 0x61C | 0x6DD | 0x70F | 0x8E2 | 0x180E | 0x200B..=0x200F
+        | 0x202A..=0x202E | 0x2060..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD
+        | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
+}
+
 /// Basename only, without characters that could break the `<file name="...">` wrapper.
 pub fn sanitize_name(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
     let clean: String = base
         .chars()
+        // Format characters (RLO, zero-width, BOM, tags) disguise names and break the wrapper.
+        .filter(|c| !is_format(*c))
         .map(|c| {
             if c.is_control() || matches!(c, '"' | '<' | '>') {
                 '_'
@@ -266,6 +276,12 @@ mod tests {
         assert_eq!(sanitize_name("C:\\x\\y.png"), "y.png");
         assert_eq!(sanitize_name("a\"<b>\n.md"), "a__b__.md");
         assert_eq!(sanitize_name(".."), "file");
+        // right-to-left override, zero-width space and BOM do not survive
+        assert_eq!(
+            sanitize_name("evil\u{202E}gnp.exe\u{200B}\u{FEFF}"),
+            "evilgnp.exe"
+        );
+        assert_eq!(sanitize_name("\u{202E}\u{200B}"), "file");
         assert_eq!(sanitize_name("dir/"), "file");
         assert_eq!(sanitize_name(&"n".repeat(500)).len(), 128);
     }

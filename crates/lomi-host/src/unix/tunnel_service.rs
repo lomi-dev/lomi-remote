@@ -121,6 +121,13 @@ const MAX_TRANSFERS: usize = 4;
 const MAX_UPLOADS: usize = 4;
 /// How long an announced upload waits for its stream.
 const UPLOAD_WAIT: Duration = Duration::from_secs(60);
+/// An upload stream that sends nothing for this long is reset (the clock restarts with each
+/// message, so a slow link is fine and a stalled one does not hold memory and a slot).
+const UPLOAD_IDLE: Duration = if cfg!(test) {
+    Duration::from_millis(1500)
+} else {
+    Duration::from_secs(30)
+};
 /// Calls running at once for one tunnel, over all workspaces.
 const MAX_CALLS: usize = 16;
 /// Concurrent calls of one device over all its tunnels, and of the whole Host.
@@ -136,6 +143,7 @@ pub(super) const RESET_INVALID: u16 = 400;
 pub(super) const RESET_REVOKED: u16 = 401;
 pub(super) const RESET_SCOPE: u16 = 403;
 pub(super) const RESET_UNSHARED: u16 = 404;
+pub(super) const RESET_TIMEOUT: u16 = 408;
 pub(super) const RESET_GONE: u16 = 410;
 pub(super) const RESET_BUSY: u16 = 429;
 pub(super) const RESET_UNSUPPORTED: u16 = 501;
@@ -823,6 +831,8 @@ enum Job {
     Directory(u32),
     /// An answer for stream 0.
     Reply(Vec<u8>),
+    /// An upload's file was stored (or refused): its answer, the encoded `ChatUploadFrame`.
+    Uploaded(u32, Vec<u8>),
     /// The payload of a Host-opened transfer stream.
     Transfer(u32, RequestId, Option<WorkspaceId>, Vec<u8>),
     /// Something queued an event for a stream; nothing else to learn.
@@ -898,6 +908,10 @@ struct Receiving {
     open: OpenParams,
     upload: Upload,
     data: Vec<u8>,
+    /// When the last message came.
+    last: Instant,
+    /// All bytes are in and the file is being stored on a worker thread.
+    finishing: bool,
 }
 
 #[allow(clippy::large_enum_variant)] // shortcut: one Sub per stream, boxing buys nothing
@@ -1051,6 +1065,13 @@ impl Hub {
                 }
             }
             Job::Directory(stream) => self.snapshot(stream),
+            Job::Uploaded(stream, frame) => {
+                // The device may have gone, or the stream been reset, while the file was stored.
+                if matches!(self.subs.get(&stream), Some(Sub::Upload(_))) {
+                    self.push(stream, frame);
+                    self.close(stream);
+                }
+            }
             Job::Reply(data) => self.push(0, data),
             Job::Transfer(stream, request_id, workspace, data) => {
                 // The device closed the stream before the payload got here: nothing to send, and
@@ -1304,46 +1325,51 @@ impl Hub {
             open: open.clone(),
             upload,
             data: Vec::new(),
+            last: Instant::now(),
+            finishing: false,
         }))
     }
 
-    /// All bytes are in: stores the file and answers once with what was made of it.
+    /// All bytes are in: stores the file on a worker thread (the tunnel's other streams keep
+    /// flowing) and answers once with what was made of it, through `Job::Uploaded`.
     fn finish_upload(&mut self, stream: u32) {
         let Some(Sub::Upload(r)) = self.subs.get_mut(&stream) else {
             return;
         };
+        r.finishing = true;
         let (workspace, thread, name) =
             (r.upload.workspace, r.upload.thread, r.upload.name.clone());
         let data = std::mem::take(&mut r.data);
-        let outcome = (|| {
-            let view = self.ctx.view(false)?;
-            let project = view
-                .project(&workspace)
-                .ok_or_else(|| fault(ErrorCode::WorkspaceUnshared))?;
-            let scope = Scope {
-                workspace,
-                root: project.local_root.clone(),
-                level: project.chat_level,
-                fence: project.fence,
-            };
-            let grant = self.ctx.chat_grant(&view, &workspace)?;
-            // shortcut: stores on this worker (at most `TRANSFER_MAX` to disk); a tunnel with
-            // many large uploads at once would delay its other streams, which `MAX_UPLOADS` bounds.
-            self.ctx
-                .coordinator()?
-                .chat
-                .attachment_finish(&grant, &scope, thread, name, data)
-        })();
-        let frame = match outcome {
-            Ok(attachment) => ChatUploadFrame::Done { attachment },
-            Err(e) => ChatUploadFrame::Failed { code: e.code() },
-        };
-        match serde_json::to_vec(&frame) {
-            Ok(bytes) => {
-                self.push(stream, bytes);
-                self.close(stream);
-            }
-            Err(_) => self.reset(stream, RESET_UNAVAILABLE),
+        let ctx = self.ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("lomi-tunnel-upload".into())
+            .spawn(move || {
+                let outcome = (|| {
+                    let view = ctx.view(false)?;
+                    let project = view
+                        .project(&workspace)
+                        .ok_or_else(|| fault(ErrorCode::WorkspaceUnshared))?;
+                    let scope = Scope {
+                        workspace,
+                        root: project.local_root.clone(),
+                        level: project.chat_level,
+                        fence: project.fence,
+                    };
+                    let grant = ctx.chat_grant(&view, &workspace)?;
+                    ctx.coordinator()?
+                        .chat
+                        .attachment_finish(&grant, &scope, thread, name, data)
+                })();
+                let frame = match outcome {
+                    Ok(attachment) => ChatUploadFrame::Done { attachment },
+                    Err(e) => ChatUploadFrame::Failed { code: e.code() },
+                };
+                if let Ok(bytes) = serde_json::to_vec(&frame) {
+                    let _ = ctx.jobs.send(Job::Uploaded(stream, bytes));
+                }
+            });
+        if spawned.is_err() {
+            self.reset(stream, RESET_UNAVAILABLE);
         }
     }
 
@@ -1399,13 +1425,15 @@ impl Hub {
             Some(Sub::Upload(r)) => {
                 // Neither a longer message than a chunk nor more bytes than announced.
                 let have = r.data.len() as u64;
-                if data.is_empty()
+                if r.finishing
+                    || data.is_empty()
                     || data.len() > TRANSFER_CHUNK
                     || have + data.len() as u64 > r.upload.size
                 {
                     return Err(RESET_INVALID);
                 }
                 r.data.extend_from_slice(data);
+                r.last = Instant::now();
                 if have + data.len() as u64 == r.upload.size {
                     self.finish_upload(stream);
                 }
@@ -1573,6 +1601,17 @@ impl Hub {
             }
         };
         self.blind = None;
+        let idle: Vec<u32> = self
+            .subs
+            .iter()
+            .filter_map(|(s, sub)| match sub {
+                Sub::Upload(r) if !r.finishing && r.last.elapsed() > UPLOAD_IDLE => Some(*s),
+                _ => None,
+            })
+            .collect();
+        for stream in idle {
+            self.reset(stream, RESET_TIMEOUT);
+        }
         if self.checked.as_ref().is_some_and(|c| Arc::ptr_eq(c, &view)) {
             return;
         }

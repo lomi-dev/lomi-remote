@@ -39,6 +39,8 @@ const SEND_LIMIT: (usize, Duration) = (20, Duration::from_secs(60));
 /// Uploads announced per consumer: a looping client, not a limit on work.
 const ATTACH_LIMIT: (usize, Duration) = (60, Duration::from_secs(60));
 /// How often a running Host drops unsent attachments older than a day.
+/// Disk ceiling of the attachments of one Host profile.
+const ATTACHMENTS_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 const CREATE_LIMIT: (usize, Duration) = (30, Duration::from_secs(3600));
 const QUEUE_FRAMES: usize = 128;
@@ -162,6 +164,7 @@ fn unknown_outcome() -> RemoteError {
     )
     .expect("static safe error")
 }
+const FULL: &str = "attachment storage is full";
 /// Maps store/engine failure text (never shown to the client) to a protocol code.
 fn map_failure(message: &str) -> RemoteError {
     error(if message == store::GONE {
@@ -175,6 +178,8 @@ fn map_failure(message: &str) -> RemoteError {
         || message.contains("Stop the response")
     {
         ErrorCode::ChatBusy
+    } else if message.contains(FULL) {
+        ErrorCode::ResourceExhausted
     } else if message.contains("Another Lomi instance") || message.contains("unavailable") {
         ErrorCode::ServiceUnavailable
     } else {
@@ -848,9 +853,9 @@ struct Ctx {
     audit: Arc<Audit>,
     limits: Arc<Mutex<Limits>>,
     providers: Arc<Mutex<Providers>>,
-    /// Attachments uploaded through this service and the thread each belongs to. A send takes
-    /// only ids listed here for its own thread, so an id is useless in another thread or workspace.
-    attached: Arc<Mutex<HashMap<String, String>>>,
+    /// Most bytes of attachments the Host profile stores, sent ones included (they live as long
+    /// as their thread). An upload that would pass it is refused with `RESOURCE_EXHAUSTED`.
+    attach_cap: Arc<std::sync::atomic::AtomicU64>,
     resolve: Resolver,
     /// Probe CLIs for models and login status (off in tests).
     probe: bool,
@@ -931,18 +936,10 @@ impl Ctx {
         );
         error(ErrorCode::ScopeDenied)
     }
-    /// Uploaded attachments of `thread` that no message uses yet.
+    /// Uploads made for `thread` that no message uses yet.
     async fn unsent(&self, thread: &str) -> Result<usize, RemoteError> {
-        let ids: Vec<String> = self
-            .attached
-            .lock()
-            .map_err(|_| error(ErrorCode::ServiceUnavailable))?
-            .iter()
-            .filter(|(_, t)| *t == thread)
-            .map(|(id, _)| id.clone())
-            .collect();
-        let engine = self.engine.clone();
-        blk(move || engine.with(|i| i.store.attachments_unsent(&ids))).await
+        let (engine, thread) = (self.engine.clone(), thread.to_owned());
+        blk(move || engine.with(|i| i.store.attachments_unsent(&thread))).await
     }
     fn limited(&self, grant: &Grant, kind: &'static str, rule: (usize, Duration)) -> bool {
         self.limits
@@ -1163,7 +1160,7 @@ fn start(
             list: Vec::new(),
             at: None,
         })),
-        attached: Arc::default(),
+        attach_cap: Arc::new(std::sync::atomic::AtomicU64::new(ATTACHMENTS_MAX_BYTES)),
         resolve,
         probe,
         floors: Arc::default(),
@@ -1280,12 +1277,6 @@ impl Chat {
             resolve: Some(Arc::new(resolve)),
             handle: Mutex::new(None),
         }
-    }
-    /// A test service whose API providers read their keys from `keys`.
-    #[cfg(test)]
-    pub(super) fn with_keys(mut self, keys: KeyReader) -> Self {
-        self.keys = Some(keys);
-        self
     }
     fn handle(&self) -> Result<Arc<Handle>, RemoteError> {
         let mut slot = self
@@ -1612,30 +1603,6 @@ async fn delete_thread(
     match outcome {
         Ok(()) => {
             audit("ok");
-            // The store removed the files of sent attachments; uploads no message used are
-            // bound to the thread only here, so they go now and not after a day.
-            let unsent: Vec<String> = ctx.attached.lock().map_or_else(
-                |_| Vec::new(),
-                |mut known| {
-                    let ids = known
-                        .iter()
-                        .filter(|(_, t)| **t == id)
-                        .map(|(a, _)| a.clone());
-                    let ids = ids.collect::<Vec<_>>();
-                    known.retain(|_, thread| *thread != id);
-                    ids
-                },
-            );
-            let engine = ctx.engine.clone();
-            let _ = blk(move || {
-                engine.with(|i| {
-                    unsent
-                        .iter()
-                        .for_each(|a| drop(i.store.attachment_discard(a)));
-                    Ok(())
-                })
-            })
-            .await;
             ctx.router.thread_deleted(Some(ws), &id);
             Ok(())
         }
@@ -1698,7 +1665,24 @@ async fn finish_upload(
     }
     let (engine, name) = (ctx.engine.clone(), name.to_owned());
     let size = data.len();
-    let stored = blk(move || engine.with(|i| i.store.attachment_import(&name, &data))).await;
+    let (owner, cap) = (
+        thread.thread_id.clone(),
+        ctx.attach_cap.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    let stored = blk(move || {
+        engine.with(|i| {
+            // Counted and stored under the engine lock, so concurrent uploads cannot both fit.
+            if i.store
+                .attachments_bytes()?
+                .saturating_add(data.len() as u64)
+                > cap
+            {
+                return Err(FULL.to_owned());
+            }
+            i.store.attachment_import_for(Some(&owner), &name, &data)
+        })
+    })
+    .await;
     // Content type and size only: neither the name nor the bytes go to the audit log.
     let meta = |outcome: &str, kind: Option<&str>| serde_json::json!({"op": "attach", "thread": thread.thread_id, "bytes": size, "kind": kind, "outcome": outcome});
     let stored = match stored {
@@ -1708,10 +1692,6 @@ async fn finish_upload(
             return Err(e);
         }
     };
-    ctx.attached
-        .lock()
-        .map_err(|_| error(ErrorCode::ServiceUnavailable))?
-        .insert(stored.id.clone(), thread.thread_id.clone());
     let dto = to_attachment(&stored).ok_or_else(|| error(ErrorCode::ServiceUnavailable))?;
     ctx.audit(grant, &ws, meta("ok", Some(&stored.mime)));
     Ok(dto)
@@ -1994,19 +1974,16 @@ async fn run_call(
                 ctx.audit(grant, &ws, serde_json::json!({"op": "deny", "denied": "send", "thread": thread.thread_id, "outcome": "rate limit"}));
                 return Err(error(ErrorCode::ResourceExhausted));
             }
-            let mut attachments = Vec::new();
-            {
-                let known = ctx
-                    .attached
-                    .lock()
-                    .map_err(|_| error(ErrorCode::ServiceUnavailable))?;
-                for id in &p.attachments.0 {
-                    let id = String::from(*id);
-                    if known.get(&id) != Some(&thread.thread_id) {
-                        return Err(error(ErrorCode::InvalidArgument));
-                    }
-                    attachments.push(id);
-                }
+            // Only uploads made for this very thread (the store keeps the binding durably).
+            let attachments: Vec<String> =
+                p.attachments.0.iter().map(|id| String::from(*id)).collect();
+            let (engine, owner, ids) = (
+                ctx.engine.clone(),
+                thread.thread_id.clone(),
+                attachments.clone(),
+            );
+            if !blk(move || engine.with(|i| i.store.attachments_of(&owner, &ids))).await? {
+                return Err(error(ErrorCode::InvalidArgument));
             }
             let request = store::ThreadSend {
                 operation_id: String::from(p.operation_id),
@@ -2082,6 +2059,19 @@ async fn run_call(
                 return Err(error(ErrorCode::InvalidArgument));
             }
             if ctx.unsent(&thread.thread_id).await? >= CHAT_ATTACHMENTS_MAX {
+                return Err(error(ErrorCode::ResourceExhausted));
+            }
+            let (engine, size, cap) = (
+                ctx.engine.clone(),
+                p.size.0,
+                ctx.attach_cap.load(std::sync::atomic::Ordering::Relaxed),
+            );
+            // Told before any byte is sent; the store checks again when the file is stored.
+            if blk(move || engine.with(|i| i.store.attachments_bytes()))
+                .await?
+                .saturating_add(size)
+                > cap
+            {
                 return Err(error(ErrorCode::ResourceExhausted));
             }
             if !ctx.limited(grant, "attach", ATTACH_LIMIT) {
@@ -3086,29 +3076,41 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
         .unwrap();
         let thread = fx.create("read-only").unwrap();
         let file = fx
-            .upload(&fx.grant, &thread, "../../etc/pic.png", PNG)
+            .upload(&fx.grant, &thread, "../../etc/pi\u{202E}c.png\u{200B}", PNG)
             .unwrap();
         assert_eq!(file.kind, ChatAttachmentKind::Image);
         assert_eq!(file.mime.as_str(), "image/png");
-        assert_eq!(file.name.as_str(), "pic.png", "only the basename is kept");
+        assert_eq!(
+            file.name.as_str(),
+            "pic.png",
+            "only the basename is kept, without format characters"
+        );
         fx.send_files(&thread, &[file.attachment_id]).unwrap();
         fx.wait_idle();
         let id = String::from(file.attachment_id);
-        let folder = fx.dir.join("chat/attachments");
+        // the CLI is given this thread's folder, never the one every thread and workspace share
+        let shared = fx.dir.join("chat/attachments");
+        let folder = fx
+            .dir
+            .join("chat/attach")
+            .join(String::from(thread.thread_id));
         let argv = std::fs::read_to_string(&argv).unwrap();
         assert!(
             argv.contains(&format!("--add-dir={}", folder.display())),
             "{argv}"
         );
+        assert!(!argv.contains(&format!("{}", shared.display())), "{argv}");
         let stdin = std::fs::read_to_string(&stdin).unwrap();
         assert!(
             stdin.contains(&format!("{}/{id}.png", folder.display())),
             "{stdin}"
         );
         assert_eq!(
-            std::fs::read(folder.join(format!("{id}.png"))).unwrap(),
+            std::fs::read(shared.join(format!("{id}.png"))).unwrap(),
             PNG
         );
+        let linked: Vec<_> = std::fs::read_dir(&folder).unwrap().collect();
+        assert_eq!(linked.len(), 1, "only this send's file is reachable");
         let user = &fx.messages(&thread)[0];
         assert_eq!(user.attachments.0.len(), 1);
         assert_eq!(user.attachments.0[0].attachment_id, file.attachment_id);
@@ -3221,6 +3223,83 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
             &mut None,
         );
         assert_eq!(r.unwrap_err().code(), ErrorCode::ResourceNotFound);
+    }
+
+    #[test]
+    fn a_send_without_files_gets_no_add_dir_and_never_the_shared_folder() {
+        let fx = fx("", ChatLevel::Full);
+        let argv = fx.dir.join("argv.txt");
+        std::fs::write(
+            fx.dir.join("bin/claude"),
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n{HELLO}",
+                argv.display()
+            ),
+        )
+        .unwrap();
+        let thread = fx.create("read-only").unwrap();
+        fx.send_with(&thread, thread.revision.0, &op()).unwrap();
+        fx.wait_idle();
+        assert!(
+            !std::fs::read_to_string(&argv)
+                .unwrap()
+                .contains("--add-dir")
+        );
+    }
+
+    #[test]
+    fn the_attachment_storage_has_a_ceiling_that_refuses_with_a_clear_code() {
+        let fx = fx(HELLO, ChatLevel::Full);
+        let thread = fx.create("read-only").unwrap();
+        fx.chat
+            .handle()
+            .unwrap()
+            .ctx
+            .attach_cap
+            .store(10, std::sync::atomic::Ordering::Relaxed);
+        fx.upload(&fx.grant, &thread, "a.txt", b"123456").unwrap();
+        let full = |r: Result<_, RemoteError>| match r {
+            Err(e) => assert_eq!(e.code(), ErrorCode::ResourceExhausted),
+            Ok(_) => panic!("accepted past the ceiling"),
+        };
+        full(
+            fx.upload(&fx.grant, &thread, "b.txt", b"123456")
+                .map(|_| ()),
+        );
+        full(fx.begin(&thread, 5).map(|_| ()));
+        assert!(fx.begin(&thread, 4).is_ok(), "what still fits is announced");
+        // a sent attachment counts until its thread is deleted
+        let files = fx.threads();
+        assert_eq!(files.len(), 1);
+    }
+
+    #[test]
+    fn uploads_survive_a_restart_and_stay_bound_to_their_thread() {
+        let fx = fx(HELLO, ChatLevel::Full);
+        let (mine, other) = (
+            fx.create("read-only").unwrap(),
+            fx.create("read-only").unwrap(),
+        );
+        let file = fx.upload(&fx.grant, &mine, "a.txt", b"abc").unwrap();
+        // the service ends and a new one opens the same storage
+        if let Some(h) = fx.chat.handle.lock().unwrap().take() {
+            h.ctx.engine.kill_cli_groups();
+        }
+        let start = Instant::now();
+        while fx.chat.local_threads(fx.scope.workspace).is_err() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "storage never freed"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            fx.send_files(&other, &[file.attachment_id])
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert!(fx.send_files(&mine, &[file.attachment_id]).is_ok());
     }
 
     #[test]
