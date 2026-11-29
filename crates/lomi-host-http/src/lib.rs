@@ -674,7 +674,11 @@ mod gateway_response_tests {
             let deadline = Instant::now() + Duration::from_secs(5);
             let mut socket = loop {
                 match listener.accept() {
-                    Ok((socket, _)) => break socket,
+                    Ok((socket, _)) => {
+                        // Windows accepted sockets inherit the listener's non-blocking mode.
+                        socket.set_nonblocking(false).unwrap();
+                        break socket;
+                    }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                         assert!(Instant::now() < deadline, "test client did not connect");
                         thread::sleep(Duration::from_millis(5));

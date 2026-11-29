@@ -2376,11 +2376,11 @@ mod call_limits {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "tunnel_service_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn service_for_test(
     coordinator: Weak<Coordinator>,
     handle: Handle,

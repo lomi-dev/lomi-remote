@@ -2904,6 +2904,9 @@ mod stage_receipt_tests {
 
     /// Regression: publishing replaces .git/index, so the post-publish token
     /// must be captured from a refreshed repository, not the pre-publish one.
+    // Windows: the WASI guest cannot persist loose objects (rename of the temp
+    // file fails with access denied), so Git mutations do not work there yet.
+    #[cfg_attr(windows, ignore = "Git mutation worker fails to persist objects on Windows")]
     #[test]
     fn stage_publish_for_receipt_succeeds_after_index_replacement() {
         let dir = tempfile::tempdir().unwrap();

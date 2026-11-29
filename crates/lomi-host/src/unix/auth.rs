@@ -624,6 +624,10 @@ mod tests {
                 std::process::id(),
                 Uuid::new_v4()
             ));
+            // Windows needs the private ACL that the profile lock creates.
+            #[cfg(windows)]
+            drop(lomi_platform::windows::OwnerLock::acquire(&path).unwrap());
+            #[cfg(not(windows))]
             fs::create_dir(&path).unwrap();
             #[cfg(unix)]
             {
@@ -653,9 +657,14 @@ mod tests {
             remote_api_origin: None,
             relay_endpoint: None,
             client_id: "host".to_owned().try_into().unwrap(),
-            provider: LocalAuthProvider::ProtectedFile,
+            provider: if cfg!(windows) {
+                LocalAuthProvider::WindowsDpapi
+            } else {
+                LocalAuthProvider::ProtectedFile
+            },
             keychain_path: None,
-            protected_file_acknowledgement: Some(LocalFileAcknowledgement::OsPermissionsOnly),
+            protected_file_acknowledgement: (!cfg!(windows))
+                .then_some(LocalFileAcknowledgement::OsPermissionsOnly),
         }
     }
 
@@ -882,6 +891,7 @@ mod tests {
         store.enable_authorization(0).unwrap();
         let owner = SharedOwner::new(store).unwrap();
         let profile = directory.join("profile");
+        #[cfg(not(windows))]
         fs::create_dir(&profile).unwrap();
         #[cfg(unix)]
         {
@@ -2036,7 +2046,9 @@ mod tests {
         store.enable_authorization(0).unwrap();
         let owner = SharedOwner::new(store).unwrap();
         let profile = directory.join("profile");
+        #[cfg(not(windows))]
         fs::create_dir(&profile).unwrap();
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();

@@ -6208,6 +6208,10 @@ mod worker_ready_retry_tests {
                 std::process::id(),
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ));
+            // Windows needs the private ACL that the profile lock creates.
+            #[cfg(windows)]
+            drop(lomi_platform::windows::OwnerLock::acquire(&path).unwrap());
+            #[cfg(not(windows))]
             fs::create_dir(&path).unwrap();
             #[cfg(unix)]
             {
@@ -6347,9 +6351,14 @@ mod worker_ready_retry_tests {
             remote_api_origin: None,
             relay_endpoint: None,
             client_id: "host".to_owned().try_into().unwrap(),
-            provider: LocalAuthProvider::ProtectedFile,
+            provider: if cfg!(windows) {
+                LocalAuthProvider::WindowsDpapi
+            } else {
+                LocalAuthProvider::ProtectedFile
+            },
             keychain_path: None,
-            protected_file_acknowledgement: Some(LocalFileAcknowledgement::OsPermissionsOnly),
+            protected_file_acknowledgement: (!cfg!(windows))
+                .then_some(LocalFileAcknowledgement::OsPermissionsOnly),
         };
         store.configure_auth(&local).unwrap();
         let public = PublicDocument::encode(&lomi_platform::public_config::Configuration {
@@ -6370,7 +6379,9 @@ mod worker_ready_retry_tests {
             owner.seed_test_ready(&operation, &auth).unwrap();
         }
         let profile = directory.0.join("profile");
+        #[cfg(not(windows))]
         fs::create_dir(&profile).unwrap();
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
@@ -6511,9 +6522,14 @@ mod worker_ready_retry_tests {
             remote_api_origin: Some("https://remote.example".to_owned().try_into().unwrap()),
             relay_endpoint: None,
             client_id: "host".to_owned().try_into().unwrap(),
-            provider: LocalAuthProvider::ProtectedFile,
+            provider: if cfg!(windows) {
+                LocalAuthProvider::WindowsDpapi
+            } else {
+                LocalAuthProvider::ProtectedFile
+            },
             keychain_path: None,
-            protected_file_acknowledgement: Some(LocalFileAcknowledgement::OsPermissionsOnly),
+            protected_file_acknowledgement: (!cfg!(windows))
+                .then_some(LocalFileAcknowledgement::OsPermissionsOnly),
         };
         store.configure_auth(&local).unwrap();
         let public = PublicDocument::encode(&lomi_platform::public_config::Configuration {
@@ -6536,6 +6552,7 @@ mod worker_ready_retry_tests {
         owner.seed_test_ready(&seed_operation, &auth).unwrap();
 
         let profile = directory.0.join("profile");
+        #[cfg(not(windows))]
         fs::create_dir(&profile).unwrap();
         #[cfg(unix)]
         {
@@ -6937,9 +6954,14 @@ mod worker_ready_retry_tests {
                 remote_api_origin: Some("https://remote.example".to_owned().try_into().unwrap()),
                 relay_endpoint: None,
                 client_id: "host".to_owned().try_into().unwrap(),
-                provider: LocalAuthProvider::ProtectedFile,
+                provider: if cfg!(windows) {
+                LocalAuthProvider::WindowsDpapi
+            } else {
+                LocalAuthProvider::ProtectedFile
+            },
                 keychain_path: None,
-                protected_file_acknowledgement: Some(LocalFileAcknowledgement::OsPermissionsOnly),
+                protected_file_acknowledgement: (!cfg!(windows))
+                .then_some(LocalFileAcknowledgement::OsPermissionsOnly),
             };
             store.configure_auth(&local).unwrap();
             let public = PublicDocument::encode(&lomi_platform::public_config::Configuration {
@@ -6961,6 +6983,7 @@ mod worker_ready_retry_tests {
             owner.seed_test_ready(&seed_operation, &auth).unwrap();
 
             let profile = directory.0.join("profile");
+            #[cfg(not(windows))]
             fs::create_dir(&profile).unwrap();
             #[cfg(unix)]
             {
@@ -7077,7 +7100,9 @@ mod worker_ready_retry_tests {
         // fence) and Denied sealed it. Not Ready is the worker's own business.
         let directory = TestDirectory::new();
         let profile = directory.0.join("profile");
+        #[cfg(not(windows))]
         fs::create_dir(&profile).unwrap();
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
@@ -7102,6 +7127,7 @@ mod worker_ready_retry_tests {
     fn owned_fresh_public_configuration_prepares_and_finishes() {
         let directory = TestDirectory::new();
         let profile = directory.0.join("profile");
+        #[cfg(not(windows))]
         fs::create_dir(&profile).unwrap();
         #[cfg(unix)]
         {
@@ -7134,9 +7160,14 @@ mod worker_ready_retry_tests {
             remote_api_origin: Some("https://remote.example".to_owned().try_into().unwrap()),
             relay_endpoint: None,
             client_id: "host".to_owned().try_into().unwrap(),
-            provider: LocalAuthProvider::ProtectedFile,
+            provider: if cfg!(windows) {
+                LocalAuthProvider::WindowsDpapi
+            } else {
+                LocalAuthProvider::ProtectedFile
+            },
             keychain_path: None,
-            protected_file_acknowledgement: Some(LocalFileAcknowledgement::OsPermissionsOnly),
+            protected_file_acknowledgement: (!cfg!(windows))
+                .then_some(LocalFileAcknowledgement::OsPermissionsOnly),
         };
         let cancelled = AtomicBool::new(false);
         let operation = Operation::new(Instant::now() + Duration::from_secs(30), &cancelled);

@@ -753,6 +753,7 @@ mod tests {
     fn rig(mode: Mode) -> Rig {
         let path = std::env::temp_dir().join(format!("lomi-consent-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&path).unwrap();
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();

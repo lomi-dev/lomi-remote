@@ -424,7 +424,16 @@ impl Client {
         while !done(self) {
             assert!(Instant::now() < end, "timed out; events {:?}", self.events);
             let n = match self.sock.as_mut().unwrap().read(&mut buf) {
-                Ok(0) => {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue;
+                }
+                // A reset or a local shutdown reads as an error on Windows, not as EOF.
+                Ok(0) | Err(_) => {
                     let r = recs(&call(
                         self.tunnel,
                         "tunnel.directClosed",
@@ -435,7 +444,6 @@ impl Client {
                     continue;
                 }
                 Ok(n) => n,
-                Err(_) => continue,
             };
             let r = recs(&call(
                 self.tunnel,

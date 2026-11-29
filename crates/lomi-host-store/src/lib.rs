@@ -7255,6 +7255,10 @@ mod chat_level_tests {
     impl Dir {
         fn new() -> Self {
             let path = std::env::temp_dir().join(format!("lomi-chat-level-{}", Uuid::new_v4()));
+            // Windows requires the private ACL that the profile lock creates.
+            #[cfg(windows)]
+            drop(lomi_platform::windows::OwnerLock::acquire(&path).unwrap());
+            #[cfg(not(windows))]
             fs::create_dir(&path).unwrap();
             #[cfg(unix)]
             {

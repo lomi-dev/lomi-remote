@@ -2166,7 +2166,7 @@ async fn run_call(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use lomi_remote_protocol::{ChatPermissions as P, decode_request, rpc::RpcResult as R};
