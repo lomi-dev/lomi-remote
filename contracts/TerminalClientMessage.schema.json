@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Client to Host. The stream is bound to one terminal and holds at most one lease, so\nrequests carry no lease token.",
+  "oneOf": [
+    {
+      "enum": [
+        "Claim",
+        "Renew",
+        "Release"
+      ],
+      "type": "string"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "Input": {
+          "properties": {
+            "bytes": {
+              "items": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "input_seq": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "input_seq",
+            "bytes"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "Input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "Resize": {
+          "properties": {
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "resize_seq": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "resize_seq",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "Resize"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "TerminalClientMessage"
+}

@@ -46,6 +46,8 @@
     "contracts/RpcTransferResponse.schema.json": "6e72f0eaf8ccfcf9350529d3d33fbdd27aa53fa395a0940e089f77b506be3a2a",
     "contracts/RuntimeClaimParams.schema.json": "5f3f4767aa534d62cab5969b827b2586a7e0b56ee9e42dc92d6cf721cde50235",
     "contracts/RuntimeClaimResult.schema.json": "fa57010d6953d70cb6fef1b0191ec2338c1cc26d2715ac0fcc59306411c84cd6",
+    "contracts/TerminalClientMessage.schema.json": "cbdcb4d851008f8b70f92a0400bc3de0d55cc0804d4b20bb89e409c72d15473e",
+    "contracts/TerminalHostMessage.schema.json": "9a02b090d4c799f3090b74bbaf7caa88032d0616462009b850bb31c462f03dea",
     "contracts/TerminalOpen.schema.json": "c6391511f0cde5793371fb307904663a3ff4e15d0add8787f03b65dab7919d66",
     "contracts/TransferOpen.schema.json": "602c34c096a70619248234817b4673160ed4fa34ab3c2bf0e8aa1c6a9f1a3d08",
     "contracts/chat-stream-frame.schema.json": "3a761e9aa3d439d638b0e314bf08dfafa9a3c30f215023133b0949a9f66145bf",
@@ -118,6 +120,8 @@
     "RpcTransferResponse.d.ts": "0947b90bb31382f500f6ee04eb6773a1bb4bb9aaf7f99b66d60439b50bc00bfb",
     "RuntimeClaimParams.d.ts": "7da5045da3846acbf8291a8ef62d6cd53018974791b9793baba617233f3cd6da",
     "RuntimeClaimResult.d.ts": "90fdcfd6571c9ca7b2fd00e7d6d9e87789c7ad6b1f5cea439a01cbd09d69378f",
+    "TerminalClientMessage.d.ts": "478f8ca753ed115bbbbdfd9cadfdae3e84585463c9d7d6d477ed7f2df1a98c51",
+    "TerminalHostMessage.d.ts": "733db7b4fd2f95033bc27aee459ecded691c8a3f55e654b8bfc406bf0da30db8",
     "TerminalOpen.d.ts": "0eef23346b3ef6174ddaa1da776d08bc24b4b3b1b32a8729ec6ad16a8ed9f73c",
     "TransferOpen.d.ts": "5ea5727f4d982daf120d93f49c848129fbcf74854fc53c7c01dad2b6d2613579",
     "chat-stream-frame.d.ts": "92d78553c857ee8c2a8495d2332a823b72fdf389d4c44d66e614f5250a52b6fd",
@@ -142,9 +146,9 @@
     "terminal-stream-frame.d.ts": "270b82176db68bec720e7a19a9d4669f4c8ce72a0233a26ba1c9421fb7d8d051",
     "workspace-context.d.ts": "a11d0a93d1df7d38791dc006c7066f8e84bcfe472b6ee1c142c6d16444a64ae0",
     "workspace-stream-frame.d.ts": "6f3f4f214dfab98625f2138c5c31f450935ae04eb5c93a4295ff7f03ab3b41d2",
-    "validators.mjs": "144eb220ff0b570e0540d670e9ae0c7827ec40b850046eab6d43ab9c122a703c",
-    "registry.mjs": "39164b560be09e65c5c54aab1a2bc54cf63fd4c650630dbb8e08863c51157ad1",
-    "index.d.ts": "222bd76445ea65ad372b4c3eb3acd0af78d6c6c33aad3a41fc6d12e17d733b17"
+    "validators.mjs": "9d2eb3f20a9e276cc0d3155b95fa7ed78f126490687db830e5ecf83f209c9e85",
+    "registry.mjs": "9512e49678359916b4c39dde3fc99669cc3d44047d8422c4ebaab50f1ebb8010",
+    "index.d.ts": "6323cd3fdf5e526189ab99e97dc1ae91be6edd284c78b604ee18b367cdd51853"
   },
   "manifestSelfHash": false
 }

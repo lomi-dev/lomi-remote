@@ -29733,6 +29733,89 @@
         "title": "RuntimeClaimResult",
         "type": "object"
       },
+      "TerminalClientMessage": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Client to Host. The stream is bound to one terminal and holds at most one lease, so\nrequests carry no lease token.",
+        "oneOf": [
+          {
+            "enum": [
+              "Claim",
+              "Renew",
+              "Release"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "Input": {
+                "properties": {
+                  "bytes": {
+                    "items": {
+                      "format": "uint8",
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "input_seq": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "input_seq",
+                  "bytes"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "Input"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "Resize": {
+                "properties": {
+                  "cols": {
+                    "format": "uint16",
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "resize_seq": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "rows": {
+                    "format": "uint16",
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "resize_seq",
+                  "cols",
+                  "rows"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "Resize"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "TerminalClientMessage"
+      },
       "TerminalContext": {
         "$defs": {
           "DecimalU64": {
@@ -29864,6 +29947,838 @@
         ],
         "title": "TerminalContext",
         "type": "object"
+      },
+      "TerminalHostMessage": {
+        "$defs": {
+          "BufferDelta": {
+            "properties": {
+              "drop_front": {
+                "description": "Lines removed from the front (history that fell out) before anything else.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lines": {
+                "description": "The line count after the change; new lines are appended at the end.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rows": {
+                "items": {
+                  "$ref": "#/components/schemas/TerminalHostMessage/$defs/RowDelta"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "drop_front",
+              "lines",
+              "rows"
+            ],
+            "type": "object"
+          },
+          "Cell": {
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "width": {
+                "description": "0 for the spacer behind a wide cell, 1, or 2.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "text",
+              "width"
+            ],
+            "type": "object"
+          },
+          "Color": {
+            "oneOf": [
+              {
+                "enum": [
+                  "Default"
+                ],
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Indexed": {
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "Indexed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Rgb": {
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "prefixItems": [
+                      {
+                        "format": "uint8",
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "format": "uint8",
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "format": "uint8",
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    ],
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "Rgb"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "ColorEntry": {
+            "description": "A dynamically set palette entry (index 0..=258).",
+            "properties": {
+              "index": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rgb": {
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "index",
+              "rgb"
+            ],
+            "type": "object"
+          },
+          "Delta": {
+            "properties": {
+              "alternate": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TerminalHostMessage/$defs/BufferDelta"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "colors": {
+                "items": {
+                  "$ref": "#/components/schemas/TerminalHostMessage/$defs/ColorEntry"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "cwd": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "normal": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TerminalHostMessage/$defs/BufferDelta"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "seq": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TerminalHostMessage/$defs/State"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "styles": {
+                "items": {
+                  "$ref": "#/components/schemas/TerminalHostMessage/$defs/Style"
+                },
+                "type": "array"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "styles"
+            ],
+            "type": "object"
+          },
+          "Link": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "uri": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "uri"
+            ],
+            "type": "object"
+          },
+          "ResyncReason": {
+            "enum": [
+              "gap",
+              "stale_cursor",
+              "workspace_epoch_changed",
+              "runtime_changed",
+              "session_epoch_changed",
+              "profile_changed",
+              "subscriber_overflow",
+              "watch_overflow",
+              "snapshot_invalid",
+              "assembly_timeout"
+            ],
+            "type": "string"
+          },
+          "Row": {
+            "properties": {
+              "runs": {
+                "items": {
+                  "$ref": "#/components/schemas/TerminalHostMessage/$defs/Run"
+                },
+                "type": "array"
+              },
+              "wrapped": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "wrapped",
+              "runs"
+            ],
+            "type": "object"
+          },
+          "RowDelta": {
+            "properties": {
+              "index": {
+                "description": "Index in the buffer's line list after the change (history first, then the screen).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "runs": {
+                "description": "Only the changed cells; a row beyond the old line count is complete.",
+                "items": {
+                  "$ref": "#/components/schemas/TerminalHostMessage/$defs/Run"
+                },
+                "type": "array"
+              },
+              "wrapped": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "index",
+              "wrapped",
+              "runs"
+            ],
+            "type": "object"
+          },
+          "Run": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "One width-1 cell per scalar value of `text`.",
+                "properties": {
+                  "Text": {
+                    "properties": {
+                      "col": {
+                        "format": "uint16",
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "style": {
+                        "format": "uint16",
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "col",
+                      "style",
+                      "text"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Text"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "`count` width-1 cells holding the one scalar in `text`.",
+                "properties": {
+                  "Fill": {
+                    "properties": {
+                      "col": {
+                        "format": "uint16",
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "count": {
+                        "format": "uint16",
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "style": {
+                        "format": "uint16",
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "col",
+                      "style",
+                      "count",
+                      "text"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Fill"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Cells": {
+                    "properties": {
+                      "cells": {
+                        "items": {
+                          "$ref": "#/components/schemas/TerminalHostMessage/$defs/Cell"
+                        },
+                        "type": "array"
+                      },
+                      "col": {
+                        "format": "uint16",
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "style": {
+                        "format": "uint16",
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "col",
+                      "style",
+                      "cells"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Cells"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Snapshot": {
+            "properties": {
+              "alternate": {
+                "items": {
+                  "$ref": "#/components/schemas/TerminalHostMessage/$defs/Row"
+                },
+                "type": "array"
+              },
+              "colors": {
+                "items": {
+                  "$ref": "#/components/schemas/TerminalHostMessage/$defs/ColorEntry"
+                },
+                "type": "array"
+              },
+              "cols": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cwd": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "normal": {
+                "description": "History then screen: `base_y + rows` lines, each covering every column.",
+                "items": {
+                  "$ref": "#/components/schemas/TerminalHostMessage/$defs/Row"
+                },
+                "type": "array"
+              },
+              "rows": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "$ref": "#/components/schemas/TerminalHostMessage/$defs/State"
+              },
+              "styles": {
+                "items": {
+                  "$ref": "#/components/schemas/TerminalHostMessage/$defs/Style"
+                },
+                "type": "array"
+              },
+              "through_seq": {
+                "description": "The sequence this state is current through.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "through_seq",
+              "cols",
+              "rows",
+              "styles",
+              "normal",
+              "alternate",
+              "state",
+              "colors"
+            ],
+            "type": "object"
+          },
+          "State": {
+            "description": "`active`: 0 normal, 1 alternate. `cursor_x` may equal the column count (a pending wrap).",
+            "properties": {
+              "active": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cursor_blinking": {
+                "type": "boolean"
+              },
+              "cursor_shape": {
+                "description": "0 block, 1 underline, 2 bar.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cursor_x": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cursor_y": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "modes": {
+                "description": "`MODE_*` bits.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "mouse_encoding": {
+                "description": "0 default, 1 utf8, 2 sgr.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "mouse_tracking": {
+                "description": "0 none, 1 x10, 2 vt200, 3 drag, 4 any.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "active",
+              "cursor_x",
+              "cursor_y",
+              "cursor_shape",
+              "cursor_blinking",
+              "modes",
+              "mouse_tracking",
+              "mouse_encoding"
+            ],
+            "type": "object"
+          },
+          "Style": {
+            "description": "`flags` are the `FLAG_*` bits; `underline` is 0 (none) to 5 (dashed).",
+            "properties": {
+              "bg": {
+                "$ref": "#/components/schemas/TerminalHostMessage/$defs/Color"
+              },
+              "fg": {
+                "$ref": "#/components/schemas/TerminalHostMessage/$defs/Color"
+              },
+              "flags": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "link": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TerminalHostMessage/$defs/Link"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "underline": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "underline_color": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TerminalHostMessage/$defs/Color"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "fg",
+              "bg",
+              "flags",
+              "underline"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "Host to client. Replies to client messages come in the order of the requests.",
+        "oneOf": [
+          {
+            "enum": [
+              "Released"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "Snapshot": {
+                "$ref": "#/components/schemas/TerminalHostMessage/$defs/Snapshot"
+              }
+            },
+            "required": [
+              "Snapshot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "Delta": {
+                "$ref": "#/components/schemas/TerminalHostMessage/$defs/Delta"
+              }
+            },
+            "required": [
+              "Delta"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "Exit": {
+                "properties": {
+                  "code": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "seq": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "seq"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "Exit"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The lease changed hands; `controlled` is whether this stream's device holds it.",
+            "properties": {
+              "Control": {
+                "properties": {
+                  "controlled": {
+                    "type": "boolean"
+                  },
+                  "seq": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "version": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "seq",
+                  "version",
+                  "controlled"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "Control"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The client fell behind; a fresh snapshot follows on this stream.",
+            "properties": {
+              "Resync": {
+                "properties": {
+                  "reason": {
+                    "$ref": "#/components/schemas/TerminalHostMessage/$defs/ResyncReason"
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "Resync"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Reply to `claim` and `renew`.",
+            "properties": {
+              "Lease": {
+                "properties": {
+                  "expires_in_ms": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "next_input_seq": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "next_resize_seq": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "version": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "version",
+                  "expires_in_ms",
+                  "next_input_seq",
+                  "next_resize_seq"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "Lease"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "InputAck": {
+                "properties": {
+                  "accepted": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "input_seq": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "input_seq",
+                  "accepted"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "InputAck"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "ResizeAck": {
+                "properties": {
+                  "cols": {
+                    "format": "uint16",
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "resize_seq": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "rows": {
+                    "format": "uint16",
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "resize_seq",
+                  "cols",
+                  "rows"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ResizeAck"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Reply to a request that failed; `code` is the `RemoteError` code name.",
+            "properties": {
+              "Error": {
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "Error"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "TerminalHostMessage"
       },
       "TerminalOpen": {
         "$defs": {
