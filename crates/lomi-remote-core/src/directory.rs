@@ -38,6 +38,7 @@ use crate::json::{self, Object};
 use crate::session::{DeviceState, HostEntry, SessionResponse, parse_host};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use lomi_remote_protocol::tunnel::{DirectoryChange, DirectoryChat, DirectoryMessage};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use zeroize::{Zeroize, Zeroizing};
@@ -112,6 +113,8 @@ pub struct Workspace {
     pub name: Option<String>,
     /// Opaque UUID, equality only.
     pub epoch: String,
+    /// Chat sessions from the Host's `directory` stream (metadata only), most recent first.
+    pub chats: Vec<DirectoryChat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +182,7 @@ fn to_host(e: HostEntry) -> Result<Host, Error> {
                 epoch: w.epoch,
                 id: w.id,
                 name: w.name,
+                chats: Vec::new(),
             })
         })
         .collect::<Result<_, _>>()?;
@@ -292,13 +296,15 @@ impl Directory {
                 h.workspaces = old.workspaces.clone();
             } else {
                 for w in &mut h.workspaces {
-                    // A new epoch means a different workspace: its cached name does not carry over.
+                    // A new epoch means a different workspace: its cached name and chats do not
+                    // carry over.
                     if let Some(o) = old
                         .workspaces
                         .iter()
                         .find(|o| o.id == w.id && o.epoch == w.epoch)
                     {
                         w.name = w.name.take().or_else(|| o.name.clone());
+                        w.chats = o.chats.clone();
                     }
                 }
             }
@@ -319,6 +325,57 @@ impl Directory {
                 h.name = Some(name.to_owned());
                 c
             })
+    }
+
+    /// Applies a Host `directory` stream message (postcard) to the chat sessions of one Host's
+    /// workspaces. A snapshot sets every known workspace (those it omits lose their chats); a
+    /// change sets or clears one. A workspace whose epoch differs from the cached one is left
+    /// alone: the server snapshot has to bring the new epoch first. `seq` is the platform's.
+    pub fn apply_host_directory(&mut self, host_id: &str, message: &[u8]) -> Result<bool, Error> {
+        self.live()?;
+        let message = DirectoryMessage::decode(message).map_err(|_| Error::Malformed)?;
+        let Some(host) = self.hosts.get_mut(host_id) else {
+            return Ok(false);
+        };
+        let mut changed = false;
+        let mut set = |w: &mut Workspace, chats: Vec<DirectoryChat>| {
+            changed |= w.chats != chats;
+            w.chats = chats;
+        };
+        match message {
+            DirectoryMessage::Snapshot(s) => {
+                for w in &mut host.workspaces {
+                    let chats = s
+                        .workspaces
+                        .iter()
+                        .find(|n| String::from(n.id) == w.id && String::from(n.epoch) == w.epoch)
+                        .map(|n| n.chats.clone())
+                        .unwrap_or_default();
+                    set(w, chats);
+                }
+            }
+            DirectoryMessage::Change(c) => {
+                match c.change {
+                    DirectoryChange::Workspace(n) => {
+                        if let Some(w) = host.workspaces.iter_mut().find(|w| {
+                            String::from(n.id) == w.id && String::from(n.epoch) == w.epoch
+                        }) {
+                            set(w, n.chats);
+                        }
+                    }
+                    DirectoryChange::Removed(id) => {
+                        if let Some(w) = host
+                            .workspaces
+                            .iter_mut()
+                            .find(|w| String::from(id) == w.id)
+                        {
+                            set(w, Vec::new());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(changed)
     }
 
     pub fn set_workspace_name(&mut self, host_id: &str, workspace_id: &str, name: &str) -> bool {
@@ -513,6 +570,12 @@ impl Directory {
                     o.insert("name".into(), n.clone().into());
                 }
                 o.insert("epoch".into(), w.epoch.clone().into());
+                if !w.chats.is_empty() {
+                    o.insert(
+                        "chats".into(),
+                        serde_json::to_value(&w.chats).unwrap_or_default(),
+                    );
+                }
                 Value::Object(o)
             });
             o.insert("workspaces".into(), ws.collect::<Vec<_>>().into());
@@ -577,6 +640,12 @@ impl Directory {
                             id: str_of(w, "id")?.to_owned(),
                             name: opt_str(w, "name")?,
                             epoch: str_of(w, "epoch")?.to_owned(),
+                            // Absent in blobs written before chats were cached.
+                            chats: match w.get("chats") {
+                                None => Vec::new(),
+                                Some(c) => serde_json::from_value(c.clone())
+                                    .map_err(|_| Error::Malformed)?,
+                            },
                         })
                     })
                     .collect::<Result<_, Error>>()?,

@@ -895,7 +895,7 @@ fn snapshot(d: &Directory) -> Value {
             "accessEpoch": h.access_epoch.to_string(),
             "runtimeGeneration": h.runtime_generation.to_string(),
             "workspaces": h.workspaces.iter()
-                .map(|w| json!({ "id": w.id, "name": w.name, "epoch": w.epoch }))
+                .map(|w| json!({ "id": w.id, "name": w.name, "epoch": w.epoch, "chats": w.chats }))
                 .collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     })
@@ -918,6 +918,9 @@ fn directory_op(h: u32, op: &str, a: &Object, payload: &[u8]) -> R {
                 d.apply_event(arg_str(a, "name")?, &arg_obj(a, "data")?)
                     .map_err(dir_err)?,
             ),
+            // Payload: a Host `directory` stream message (postcard).
+            "directory.applyHostDirectory" => to_bytes(&json!({ "changed":
+                d.apply_host_directory(arg_str(a, "hostId")?, payload).map_err(dir_err)? })),
             "directory.setHostName" => to_bytes(&json!({ "changed":
                 d.set_host_name(arg_str(a, "hostId")?, arg_str(a, "name")?) })),
             "directory.setWorkspaceName" => to_bytes(&json!({ "changed":

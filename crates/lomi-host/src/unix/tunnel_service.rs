@@ -92,6 +92,8 @@ use std::{
 
 /// The Host-opened directory stream: the engine opens it first, so it is always stream 2.
 const DIRECTORY: u32 = 2;
+/// Chat threads listed per workspace, the most recently active first.
+const DIRECTORY_CHATS: usize = 50;
 /// Bytes handed to the engine for one stream and not yet sent.
 const FLIGHT: usize = 128 * 1024;
 const JOBS: usize = 256;
@@ -853,6 +855,8 @@ struct Dir {
     last: Vec<DirectoryWorkspace>,
     seq: u64,
     hint: Option<u64>,
+    /// `Chat::revision` read before the last build.
+    chat_rev: u64,
     built: Instant,
 }
 struct Hub {
@@ -1456,6 +1460,7 @@ impl Hub {
     /// The first message of the Host-opened directory stream, built here and not on the uplink
     /// thread (the view read can block).
     fn snapshot(&mut self, stream: u32) {
+        let chat_rev = self.chat_revision();
         let (host, workspaces) = match self.ctx.view(true) {
             Ok(view) => (view.host_name.clone(), build_directory(&self.ctx, &view)),
             Err(_) => (None, Vec::new()),
@@ -1464,9 +1469,14 @@ impl Hub {
             last: workspaces.clone(),
             seq: 0,
             hint: None,
+            chat_rev,
             built: Instant::now(),
         });
         self.push(stream, snapshot_bytes(host, workspaces, 0));
+    }
+
+    fn chat_revision(&self) -> u64 {
+        self.ctx.coordinator().map_or(0, |c| c.chat.revision())
     }
 
     fn directory(&mut self) {
@@ -1486,8 +1496,14 @@ impl Hub {
             .coordinator()
             .ok()
             .and_then(|c| c.owner.projection_hint());
-        // Sessions of chat threads change without the Host's revision moving: rebuild now and then.
-        if dir.built.elapsed() < DIRECTORY_EVERY && (hint.is_none() || hint == dir.hint) {
+        // Read before the build, so a change that lands during it is seen on the next pass.
+        let chat_rev = self.chat_revision();
+        // Chat threads change without the Host's revision moving: a chat event rebuilds at the
+        // next tick (coalesced), and the timer is the fallback.
+        if dir.built.elapsed() < DIRECTORY_EVERY
+            && (hint.is_none() || hint == dir.hint)
+            && chat_rev == dir.chat_rev
+        {
             return;
         }
         let Ok(view) = self.ctx.view(false) else {
@@ -1498,6 +1514,7 @@ impl Hub {
         let dir = self.dir.as_mut().expect("checked above");
         dir.built = Instant::now();
         dir.hint = hint;
+        dir.chat_rev = chat_rev;
         for ws in &now {
             if dir.last.iter().all(|old| old != ws) {
                 dir.seq += 1;
@@ -1886,6 +1903,7 @@ fn build_directory(ctx: &Ctx, view: &View) -> Vec<DirectoryWorkspace> {
                 .local_threads(id)
                 .unwrap_or_default()
                 .iter()
+                .take(DIRECTORY_CHATS)
                 .filter_map(|t| {
                     let thread = remote_chat::to_thread(t).ok()?;
                     Some(DirectoryChat {

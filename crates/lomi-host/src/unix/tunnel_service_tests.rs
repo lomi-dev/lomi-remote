@@ -798,6 +798,126 @@ fn directory_is_the_first_message_lists_only_shared_workspaces_and_follows_chang
     );
 }
 
+/// The directory lists chat threads next to terminals for a device that only reads, follows
+/// create, run state and delete, and never carries a prompt.
+#[test]
+fn directory_lists_chat_sessions_and_follows_their_state_without_content() {
+    use lomi_remote_protocol::tunnel::{DirectoryChat, DirectoryChatState};
+    let mut fx = Fx::new(false);
+    // a slow CLI keeps the run "generating" long enough to see it
+    fs::write(
+        fx._dir.0.join("bin/claude"),
+        "#!/bin/sh\ncat >/dev/null\nsleep 2\nprintf '%s\\n' '{\"type\":\"result\",\"result\":\"done\"}'\n",
+    )
+    .unwrap();
+    let mut obs = fx.observer();
+    let mut ctl = fx.controller();
+    let ws = fx.ws();
+    let chats =
+        |rig: &Rig| -> Vec<DirectoryChat> {
+            let last = rig.messages(2).iter().rev().find_map(|m| {
+                match DirectoryMessage::decode(m).unwrap() {
+                    DirectoryMessage::Snapshot(s) => s.workspaces.into_iter().find(|w| w.id == ws),
+                    DirectoryMessage::Change(c) => match c.change {
+                        DirectoryChange::Workspace(w) if w.id == ws => Some(w),
+                        _ => None,
+                    },
+                }
+            });
+            last.map(|w| w.chats).unwrap_or_default()
+        };
+    obs.wait("directory snapshot", |r| !r.messages(2).is_empty());
+    assert!(chats(&obs).is_empty());
+
+    let created = ctl.request(
+        0,
+        "create",
+        Some(&ws),
+        json!({"method": "chat.thread.create", "params": {
+            "operationId": uuid::Uuid::new_v4().to_string(), "providerId": "claude", "model": "m",
+            "effort": null, "permissions": "read-only", "workspaceMode": "project", "title": "plan"}}),
+    );
+    assert_eq!(created["type"], "result", "{created}");
+    let thread = created["result"]["params"]["thread"].clone();
+    obs.wait("the new thread", |r| chats(r).len() == 1);
+    let c = chats(&obs).remove(0);
+    assert_eq!(c.title.as_str(), "plan");
+    assert_eq!(c.provider.as_str(), "claude");
+    assert_eq!(c.model.as_str(), "m");
+    assert_eq!(c.mode, lomi_remote_protocol::ChatPermissions::ReadOnly);
+    assert_eq!(c.state, DirectoryChatState::Idle);
+    assert!(c.last_activity_at > 0);
+
+    let prompt = "needle-prompt-4711";
+    let sent = ctl.request(
+        0,
+        "send",
+        Some(&ws),
+        json!({"method": "chat.send", "params": {
+            "operationId": uuid::Uuid::new_v4().to_string(), "threadId": thread["threadId"],
+            "expectedRevision": thread["revision"], "text": prompt}}),
+    );
+    assert_eq!(sent["type"], "result", "{sent}");
+    obs.wait("generating", |r| {
+        chats(r)
+            .first()
+            .is_some_and(|c| c.state == DirectoryChatState::Generating)
+    });
+    obs.wait("idle again", |r| {
+        chats(r)
+            .first()
+            .is_some_and(|c| c.state == DirectoryChatState::Idle)
+    });
+    // metadata only: neither the prompt nor the answer is in any directory message
+    for m in obs.messages(2) {
+        assert!(!String::from_utf8_lossy(&m).contains(prompt));
+        assert!(!String::from_utf8_lossy(&m).contains("done"));
+    }
+
+    let listed = ctl.request(
+        0,
+        "list",
+        Some(&ws),
+        json!({"method": "chat.threads.list", "params": {"cursor": null, "limit": 50}}),
+    );
+    let revision = listed["result"]["params"]["threads"][0]["revision"].clone();
+    let deleted = ctl.request(
+        0,
+        "delete",
+        Some(&ws),
+        json!({"method": "chat.thread.delete", "params": {
+            "operationId": uuid::Uuid::new_v4().to_string(), "threadId": thread["threadId"],
+            "expectedRevision": revision}}),
+    );
+    assert_eq!(deleted["type"], "result", "{deleted}");
+    obs.wait("the thread is gone", |r| chats(r).is_empty());
+}
+
+/// Chat switched off for the workspace: the directory lists no chat session.
+#[test]
+fn directory_lists_no_chats_when_chat_is_off() {
+    let mut fx = Fx::new(false);
+    let mut ctl = fx.controller();
+    let ws = fx.ws();
+    let created = ctl.request(
+        0,
+        "create",
+        Some(&ws),
+        json!({"method": "chat.thread.create", "params": {
+            "operationId": uuid::Uuid::new_v4().to_string(), "providerId": "claude", "model": "m",
+            "effort": null, "permissions": "read-only", "workspaceMode": "project", "title": "x"}}),
+    );
+    assert_eq!(created["type"], "result", "{created}");
+    fx.store(|s| s.set_chat_level(ws, ChatLevel::Off).unwrap());
+    let mut obs = fx.observer();
+    obs.wait("directory snapshot", |r| !r.messages(2).is_empty());
+    let first = obs.messages(2).remove(0);
+    let DirectoryMessage::Snapshot(snapshot) = DirectoryMessage::decode(&first).unwrap() else {
+        panic!("not a snapshot");
+    };
+    assert!(snapshot.workspaces.iter().all(|w| w.chats.is_empty()));
+}
+
 /// A viewer that only reads the metadata and closes the stream (the mobile app does) must not
 /// take the tunnel down, whether it closes at once or after the whole snapshot, and also when the
 /// snapshot is far larger than the stream window.

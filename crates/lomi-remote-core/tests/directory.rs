@@ -599,3 +599,73 @@ fn host_bundle_pins_its_fingerprint_and_must_agree_with_hostfingerprint() {
     );
     assert!(parse_session_response(200, body.as_bytes()).is_err());
 }
+
+fn host_directory(epoch: &str, chats: Value, change: bool) -> Vec<u8> {
+    use lomi_remote_protocol::tunnel::{DirectoryChange, DirectoryMessage, DirectoryUpdate};
+    let ctx = serde_json::json!({"runtimeId": EP1, "runtimeGeneration": "1",
+        "hostAccessEpoch": "1", "grantRevision": "1"});
+    let ws: lomi_remote_protocol::tunnel::DirectoryWorkspace = serde_json::from_value(
+        serde_json::json!({"id": EP2, "epoch": epoch, "context": ctx, "name": "app",
+            "capabilities": lomi_remote_protocol::CapabilitySet::control_with_workspace_tools(),
+            "tabs": [], "terminals": [], "chats": chats}),
+    )
+    .unwrap();
+    let m = if change {
+        DirectoryMessage::Change(DirectoryUpdate {
+            seq: 1,
+            change: DirectoryChange::Workspace(ws),
+        })
+    } else {
+        DirectoryMessage::Snapshot(lomi_remote_protocol::tunnel::DirectorySnapshot {
+            seq: 0,
+            host: serde_json::from_value(
+                serde_json::json!({"name": "h", "platform": "p", "version": "v"}),
+            )
+            .unwrap(),
+            workspaces: vec![ws],
+        })
+    };
+    m.encode().unwrap()
+}
+
+#[test]
+fn host_chat_sessions_are_cached_sealed_and_follow_the_workspace_epoch() {
+    let chat = serde_json::json!([{"threadId": "0123456789abcdef0123456789abcdef", "title": "plan", "provider": "claude",
+        "model": "m", "mode": "read-only", "state": "Generating", "lastActivityAt": 1795000000000u64}]);
+    let ws = format!(r#"{{"workspaceId":"{EP2}","workspaceEpoch":"{EP1}"}}"#);
+    let body = format!(
+        r#"{{"hostId":"h1","online":true,"accessEpoch":"1","runtimeGeneration":"1","workspaces":[{ws}]}}"#
+    );
+    let mut d = Directory::new(ACC, DEV);
+    d.apply_session(&session(ACC, DEV, std::slice::from_ref(&body)))
+        .unwrap();
+    assert_eq!(
+        d.apply_host_directory("h1", &host_directory(EP1, chat.clone(), false)),
+        Ok(true)
+    );
+    assert_eq!(
+        d.apply_host_directory("h1", &host_directory(EP1, chat.clone(), true)),
+        Ok(false)
+    );
+    // another epoch is not this workspace: ignored until the server snapshot brings it
+    assert_eq!(
+        d.apply_host_directory("h1", &host_directory(EP2, serde_json::json!([]), true)),
+        Ok(false)
+    );
+    // a server snapshot with the same epoch keeps the chats
+    d.apply_session(&session(ACC, DEV, &[body])).unwrap();
+    let h = d.hosts().next().unwrap();
+    assert_eq!(h.workspaces[0].chats.len(), 1);
+    assert_eq!(h.workspaces[0].chats[0].title.as_str(), "plan");
+    // sealed and reopened, the list renders from memory
+    let k = key(1, 9);
+    let again = Directory::open(&d.seal(&k, N).unwrap(), ACC, DEV, &[k], 0).unwrap();
+    assert_eq!(again, d);
+    // the Host dropping the chats clears them
+    assert_eq!(
+        d.apply_host_directory("h1", &host_directory(EP1, serde_json::json!([]), true)),
+        Ok(true)
+    );
+    assert!(d.hosts().next().unwrap().workspaces[0].chats.is_empty());
+    assert_eq!(d.apply_host_directory("h1", &[0xff]), Err(Error::Malformed));
+}

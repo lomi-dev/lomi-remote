@@ -46,3 +46,22 @@ fn a_workspace_carries_the_context_for_rpc_calls() {
     assert_eq!(status, 0);
     assert_eq!(value["change"]["change"]["workspace"]["context"], context);
 }
+
+#[test]
+fn a_workspace_carries_its_chat_sessions() {
+    let context = json!({"runtimeId": WS, "runtimeGeneration": "2", "hostAccessEpoch": "3",
+        "grantRevision": "4"});
+    let chats = json!([{"threadId": "0123456789abcdef0123456789abcdef", "title": "plan",
+        "provider": "claude", "model": "m", "mode": "edit", "state": "Generating",
+        "lastActivityAt": 1795000000000u64}]);
+    let workspace = json!({"id": WS, "epoch": WS, "context": context, "name": "app",
+        "capabilities": lomi_remote_protocol::CapabilitySet::control_with_workspace_tools(),
+        "tabs": [], "terminals": [], "chats": chats});
+    let message = DirectoryMessage::Change(DirectoryUpdate {
+        seq: 1,
+        change: DirectoryChange::Workspace(serde_json::from_value(workspace).unwrap()),
+    });
+    let (status, value) = decode(&message.encode().unwrap());
+    assert_eq!(status, 0);
+    assert_eq!(value["change"]["change"]["workspace"]["chats"], chats);
+}

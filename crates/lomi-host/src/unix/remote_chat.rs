@@ -439,6 +439,9 @@ struct RouterState {
     thread_workspace: HashMap<String, String>,
     /// (consumer id, grant id) behind each running generation, by thread.
     origins: HashMap<String, (String, String)>,
+    /// Bumped by every thread create, change (run state included) and delete: the directory
+    /// stream rebuilds when it moves.
+    revision: u64,
 }
 #[derive(Default)]
 struct Router(Mutex<RouterState>);
@@ -476,11 +479,13 @@ impl Router {
             return;
         };
         let mut s = self.lock();
+        s.revision += 1;
         s.thread_workspace.insert(t.thread_id.clone(), ws.clone());
         Self::deliver(&mut s, &ws, None, ChatStreamFrame::Thread { thread });
     }
     fn thread_deleted(&self, workspace: Option<&str>, thread_id: &str) {
         let mut s = self.lock();
+        s.revision += 1;
         let known = s.thread_workspace.remove(thread_id);
         let Some(ws) = workspace.map(str::to_owned).or(known) else {
             return;
@@ -1200,6 +1205,10 @@ impl Chat {
         }
         *slot = Some(handle.clone());
         Ok(handle)
+    }
+    /// Moves whenever a thread is created, changed or deleted; 0 while the service is not running.
+    pub(super) fn revision(&self) -> u64 {
+        self.running().map_or(0, |h| h.ctx.router.lock().revision)
     }
     /// The running service, without starting it (revocation hooks).
     fn running(&self) -> Option<Arc<Handle>> {
