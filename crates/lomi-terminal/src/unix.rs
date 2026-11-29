@@ -319,6 +319,13 @@ impl Pty {
             Box::new(reader),
         ))
     }
+    fn poll_fd(&self) -> Option<std::os::fd::RawFd> {
+        match (&self.master, &self.remote_master) {
+            (Some(master), _) => master.as_raw_fd(),
+            (None, Some(master)) => Some(master.as_raw_fd()),
+            _ => None,
+        }
+    }
     pub(super) fn worker_fd(&self) -> std::os::fd::RawFd {
         self.master.as_ref().unwrap().as_raw_fd().unwrap()
     }
@@ -494,6 +501,7 @@ fn replies(core: &mut Core, stopping: &AtomicBool) -> Result<()> {
     }
     Ok(())
 }
+const IDLE_POLL_MS: libc::c_int = 25;
 pub(super) fn pump(
     shared: Arc<Mutex<Core>>,
     stopping: Arc<AtomicBool>,
@@ -501,6 +509,7 @@ pub(super) fn pump(
 ) {
     let mut bytes = [0; 8192];
     let mut batch = Batch::default();
+    let poll_fd = shared.lock().ok().and_then(|core| core.pty.poll_fd());
     // A cleanup ACK may coexist with a surviving slave writer on macOS. Bound
     // final output after ACK so that writer cannot retain the model/control.
     let mut final_drain: Option<(Instant, usize)> = None;
@@ -582,7 +591,19 @@ pub(super) fn pump(
             core.revoke();
         }
         drop(core);
-        thread::sleep(batch.nap());
+        // A pending batch is revisited within the coalescing window. Otherwise
+        // block on the master; the timeout only bounds stop/lease/exit checks.
+        match poll_fd {
+            Some(fd) if batch.bytes.is_empty() => {
+                let mut event = libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                unsafe { libc::poll(&mut event, 1, IDLE_POLL_MS) };
+            }
+            _ => thread::sleep(batch.nap()),
+        }
     }
     drop(reader);
     let mut core = shared.lock().unwrap_or_else(|p| p.into_inner());
