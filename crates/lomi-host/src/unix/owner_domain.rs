@@ -2295,8 +2295,10 @@ impl<'d, 'o> OwnerGuard<'d, 'o> {
             return Err(Error::Stale);
         }
         if snapshot.policy == Policy::Local {
+            // A Shared writer announced during the read: the result may predate
+            // it. Transient like any held writer, so Busy (retry), not Denied.
             if self.domain.shared_pending.load(SeqCst) != 0 {
-                return Err(Error::Denied);
+                return Err(Error::Busy);
             }
             return Ok(());
         }
@@ -4626,5 +4628,20 @@ mod failed_remote_reset_tests {
         assert!(state.ready.is_none());
         assert!(state.authority_revision > revision);
         assert_eq!(domain.pending.load(SeqCst), 0);
+    }
+    #[test]
+    fn local_read_racing_a_shared_writer_is_busy_not_denied() {
+        // Seen live: the auth worker's status read met a terminal writer
+        // announced mid-read; Denied sealed the worker for good.
+        let domain = OwnerDomain::new(1);
+        let cancelled = AtomicBool::new(false);
+        let operation = Operation::new(Instant::now() + Duration::from_secs(30), &cancelled);
+        let guard = domain.try_read(&operation).unwrap();
+        let snapshot = guard.capture_local(|| Ok::<(), ()>(())).unwrap();
+        let writer = domain
+            .announce(&operation, WriterClass::Shared, Intent::Mutation)
+            .unwrap();
+        assert_eq!(guard.validate(snapshot), Err(Error::Busy));
+        drop(writer);
     }
 }
