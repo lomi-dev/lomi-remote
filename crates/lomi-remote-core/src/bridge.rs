@@ -895,7 +895,7 @@ fn snapshot(d: &Directory) -> Value {
             "accessEpoch": h.access_epoch.to_string(),
             "runtimeGeneration": h.runtime_generation.to_string(),
             "workspaces": h.workspaces.iter()
-                .map(|w| json!({ "id": w.id, "name": w.name, "epoch": w.epoch, "chats": w.chats }))
+                .map(|w| json!({ "id": w.id, "name": w.name, "epoch": w.epoch, "chats": w.chats, "terminals": w.terminals }))
                 .collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     })

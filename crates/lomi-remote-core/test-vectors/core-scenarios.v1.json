@@ -789,7 +789,8 @@
                       "id": "22222222-2222-4222-8222-222222222222",
                       "name": null,
                       "epoch": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                      "chats": []
+                      "chats": [],
+                      "terminals": []
                     }
                   ]
                 }
@@ -847,7 +848,8 @@
                       "id": "22222222-2222-4222-8222-222222222222",
                       "name": null,
                       "epoch": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                      "chats": []
+                      "chats": [],
+                      "terminals": []
                     }
                   ]
                 }
@@ -1000,7 +1002,8 @@
                       "id": "22222222-2222-4222-8222-222222222222",
                       "name": null,
                       "epoch": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                      "chats": []
+                      "chats": [],
+                      "terminals": []
                     }
                   ]
                 }

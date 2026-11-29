@@ -38,7 +38,9 @@ use crate::json::{self, Object};
 use crate::session::{DeviceState, HostEntry, SessionResponse, parse_host};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use lomi_remote_protocol::tunnel::{DirectoryChange, DirectoryChat, DirectoryMessage};
+use lomi_remote_protocol::tunnel::{
+    DirectoryChange, DirectoryChat, DirectoryMessage, DirectoryTerminal,
+};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use zeroize::{Zeroize, Zeroizing};
@@ -115,6 +117,8 @@ pub struct Workspace {
     pub epoch: String,
     /// Chat sessions from the Host's `directory` stream (metadata only), most recent first.
     pub chats: Vec<DirectoryChat>,
+    /// Terminals from the same stream (metadata only), in the Host's order.
+    pub terminals: Vec<DirectoryTerminal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +187,7 @@ fn to_host(e: HostEntry) -> Result<Host, Error> {
                 id: w.id,
                 name: w.name,
                 chats: Vec::new(),
+                terminals: Vec::new(),
             })
         })
         .collect::<Result<_, _>>()?;
@@ -305,6 +310,7 @@ impl Directory {
                     {
                         w.name = w.name.take().or_else(|| o.name.clone());
                         w.chats = o.chats.clone();
+                        w.terminals = o.terminals.clone();
                     }
                 }
             }
@@ -327,8 +333,8 @@ impl Directory {
             })
     }
 
-    /// Applies a Host `directory` stream message (postcard) to the chat sessions of one Host's
-    /// workspaces. A snapshot sets every known workspace (those it omits lose their chats); a
+    /// Applies a Host `directory` stream message (postcard) to the chat sessions and terminals of one
+    /// Host's workspaces. A snapshot sets every known workspace (those it omits lose their chats); a
     /// change sets or clears one. A workspace whose epoch differs from the cached one is left
     /// alone: the server snapshot has to bring the new epoch first. `seq` is the platform's.
     pub fn apply_host_directory(&mut self, host_id: &str, message: &[u8]) -> Result<bool, Error> {
@@ -338,20 +344,22 @@ impl Directory {
             return Ok(false);
         };
         let mut changed = false;
-        let mut set = |w: &mut Workspace, chats: Vec<DirectoryChat>| {
-            changed |= w.chats != chats;
-            w.chats = chats;
-        };
+        let mut set =
+            |w: &mut Workspace, chats: Vec<DirectoryChat>, terminals: Vec<DirectoryTerminal>| {
+                changed |= w.chats != chats || w.terminals != terminals;
+                w.chats = chats;
+                w.terminals = terminals;
+            };
         match message {
             DirectoryMessage::Snapshot(s) => {
                 for w in &mut host.workspaces {
-                    let chats = s
+                    let (chats, terminals) = s
                         .workspaces
                         .iter()
                         .find(|n| String::from(n.id) == w.id && String::from(n.epoch) == w.epoch)
-                        .map(|n| n.chats.clone())
+                        .map(|n| (n.chats.clone(), n.terminals.clone()))
                         .unwrap_or_default();
-                    set(w, chats);
+                    set(w, chats, terminals);
                 }
             }
             DirectoryMessage::Change(c) => {
@@ -360,7 +368,7 @@ impl Directory {
                         if let Some(w) = host.workspaces.iter_mut().find(|w| {
                             String::from(n.id) == w.id && String::from(n.epoch) == w.epoch
                         }) {
-                            set(w, n.chats);
+                            set(w, n.chats, n.terminals);
                         }
                     }
                     DirectoryChange::Removed(id) => {
@@ -369,7 +377,7 @@ impl Directory {
                             .iter_mut()
                             .find(|w| String::from(id) == w.id)
                         {
-                            set(w, Vec::new());
+                            set(w, Vec::new(), Vec::new());
                         }
                     }
                 }
@@ -576,6 +584,12 @@ impl Directory {
                         serde_json::to_value(&w.chats).unwrap_or_default(),
                     );
                 }
+                if !w.terminals.is_empty() {
+                    o.insert(
+                        "terminals".into(),
+                        serde_json::to_value(&w.terminals).unwrap_or_default(),
+                    );
+                }
                 Value::Object(o)
             });
             o.insert("workspaces".into(), ws.collect::<Vec<_>>().into());
@@ -642,6 +656,11 @@ impl Directory {
                             epoch: str_of(w, "epoch")?.to_owned(),
                             // Absent in blobs written before chats were cached.
                             chats: match w.get("chats") {
+                                None => Vec::new(),
+                                Some(c) => serde_json::from_value(c.clone())
+                                    .map_err(|_| Error::Malformed)?,
+                            },
+                            terminals: match w.get("terminals") {
                                 None => Vec::new(),
                                 Some(c) => serde_json::from_value(c.clone())
                                     .map_err(|_| Error::Malformed)?,

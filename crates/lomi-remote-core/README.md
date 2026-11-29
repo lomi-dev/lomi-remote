@@ -130,9 +130,10 @@ records. The tunnel's own call results are not shown as `callDone`; unclaimed `c
 * `directory.decodeMessage` (stateless, handle 0) + payload = one `directory` stream message (postcard
   `DirectoryMessage`): its serde JSON (`{"snapshot": {...}}` / `{"change": {...}}`); error `malformed`.
 * `directory.applyHostDirectory {hostId}` + payload = one `directory` stream message (postcard): sets the chat
-  sessions of that Host's cached workspaces (`{changed}`; error `malformed`). A workspace whose epoch differs from
-  the cached one is skipped. `directory.snapshot` lists them as `workspaces[].chats`, and the sealed blob keeps
-  them (optional `chats` key, no version bump), so the sessions list renders from memory. Metadata only.
+  sessions and terminals of that Host's cached workspaces (`{changed}`; error `malformed`). A workspace whose epoch differs from
+  the cached one is skipped. `directory.snapshot` lists them as `workspaces[].chats` and `workspaces[].terminals`
+  (`DirectoryTerminal` JSON: `paneId`, `tabId`, `title`, `state`, `sessionEpoch`, `lastActivityAt`; always present,
+  possibly empty), and the sealed blob keeps them (optional `chats` and `terminals` keys, no version bump), so the sessions list renders from memory. Metadata only.
 * `terminal.decode` (stateless, handle 0) + payload = one Host `terminal` stream message (postcard
   `TerminalHostMessage`), as flat little-endian `u32` words plus a UTF-8 blob. It returns no records, so the record
   order rule above does not apply to it; error `malformed`. The result is the status byte, three zero pad
