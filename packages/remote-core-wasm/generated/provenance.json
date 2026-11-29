@@ -24,7 +24,7 @@
     "crates/lomi-remote-core/src/lib.rs": "2da06a4ee0caa52ed2c15d2b9a9ad420348765204918e3f10217a11bc0c83535",
     "crates/lomi-remote-core/src/link.rs": "7578b7d7c157bdd9cbe74c8563f94f941deef0c45ce9b9b16a807829ac61cca3",
     "crates/lomi-remote-core/src/session.rs": "44702c7c96260ed4a481e6e392d80e34e070bc4c86465338c40d93bb6c87d98f",
-    "crates/lomi-remote-core/src/terminal.rs": "36f5de67f81bb0c7236cf94351163e2c110af7c7a0afc6897760eb72d94fe3f6",
+    "crates/lomi-remote-core/src/terminal.rs": "fca1d611b158abdbdcc0a64b5ff856d1bec290be990d28134b3f1bbc81c75c3d",
     "crates/lomi-remote-core/src/tunnel.rs": "75af2c56aa3c5a74563a497d625262f4440065a722d3b059e428f31422f7df3f",
     "packages/remote-core-wasm/README.md": "2cc409e5ea89aeaf139b167dff8f94d3c29215ba44f339623e6197b1ce512ff7",
     "packages/remote-core-wasm/package.json": "b9b621564ea100c46939361182edb8f2c5cd906e9aea5db097f59c33a4378a35",
@@ -33,11 +33,11 @@
     "packages/remote-core-wasm/src/index.mjs": "23cdfdfef3761e46c1b5e78a4c6a091b59372f66ef6b3e59e3d676a25e62438c",
     "rust-toolchain.toml": "c910997cb152c6dc8ed13b1fdf9fa28a4ed30d6776123e27dd6170e5c66067a0"
   },
-  "inputWasmSha256": "70e36b51191da3a16bd17f131d6d3cf6d8d0308beaad3b46b1bdda7ee9133a93",
+  "inputWasmSha256": "03e1146d49339d39fe44d7f339455d5e6edbfb6b710bb29cabb5490c88bcab36",
   "generatedSha256": {
     "remote_core.d.ts": "da12c1d8df8bfe993ef9d0e562202a157f53dd7b116608d457a15569cf473aa6",
     "remote_core.js": "cde2538dfb90f60ec4f83050bec08fd2139477686a2b5734fcd2618b8af65393",
-    "remote_core_bg.wasm": "02da214550dcfac49654d3144833eefaa34cfed32d73f7f4569c399112dbee57",
+    "remote_core_bg.wasm": "c8919c8c538a8fb39feb9a558623d6917d837f4ac57deec5ceb1da89af78f8ae",
     "remote_core_bg.wasm.d.ts": "af3b384f6d97e08d9a15dfeeb1622562139ebedf4bc8ad110f673fe08f14f222"
   },
   "scope": "Sans-I/O client core: relay link frames, link state machine, session request/response and the sealed directory. No sockets, clocks, randomness or key storage; the platform supplies time, seed, keys and nonces.",
