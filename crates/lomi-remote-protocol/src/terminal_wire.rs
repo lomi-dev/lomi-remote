@@ -481,11 +481,19 @@ impl TerminalHostMessage {
     }
 }
 impl TerminalClientMessage {
+    /// Refuses what [`Self::decode`] rejects, so a client fails locally
+    /// instead of having the Host reset the stream.
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
+        self.check()?;
         postcard::to_allocvec(self).map_err(|_| "terminal message encoding failed")
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
         let message: Self = from_postcard(bytes)?;
+        message.check()?;
+        Ok(message)
+    }
+    fn check(&self) -> Result<(), &'static str> {
+        let message = self;
         if let Self::Input { bytes, .. } = &message
             && (bytes.is_empty() || bytes.len() > MAX_INPUT)
         {
@@ -496,7 +504,7 @@ impl TerminalClientMessage {
         {
             return Err("invalid size");
         }
-        Ok(message)
+        Ok(())
     }
 }
 
@@ -686,6 +694,13 @@ impl Screen {
 mod tests {
     use super::*;
 
+    impl TerminalClientMessage {
+        /// Encodes without the client-side checks, to feed `decode` bad input.
+        fn raw(&self) -> Vec<u8> {
+            postcard::to_allocvec(self).unwrap()
+        }
+    }
+
     fn plain() -> Style {
         Style {
             fg: Color::Default,
@@ -837,8 +852,7 @@ mod tests {
                     input_seq: 1,
                     bytes: vec![]
                 }
-                .encode()
-                .unwrap()
+                .raw()
             )
             .is_err()
         );
@@ -848,8 +862,7 @@ mod tests {
                     input_seq: 1,
                     bytes: vec![0; MAX_INPUT + 1]
                 }
-                .encode()
-                .unwrap()
+                .raw()
             )
             .is_err()
         );
@@ -943,6 +956,16 @@ mod tests {
         let mut big = snapshot(200, 60);
         big.normal.extend((0..100).map(|_| blank(200)));
         assert!(big.validate().is_err());
+    }
+    #[test]
+    fn encode_refuses_what_the_host_would_reject() {
+        let input = |n| TerminalClientMessage::Input {
+            input_seq: 1,
+            bytes: vec![b'a'; n],
+        };
+        assert!(input(MAX_INPUT).encode().is_ok());
+        assert!(input(MAX_INPUT + 1).encode().is_err());
+        assert!(input(0).encode().is_err());
     }
     #[test]
     fn decoder_survives_arbitrary_bytes() {
