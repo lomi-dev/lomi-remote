@@ -26,7 +26,8 @@ use lomi_remote_crypto::{
 use lomi_remote_protocol::RequestId;
 use lomi_remote_protocol::tunnel::{
     APPROVAL_DEADLINE_MS, FrameType, Hello, HostGreeting, MAX_FRAME_DATA, MAX_LOGICAL_MESSAGE,
-    OlderSide, OpenParams, Side, StaleEpoch, StreamKind, StreamTable, TunnelFrame, decode_frames,
+    OlderSide, OpenParams, Side, StaleEpoch, StreamClass, StreamKind, StreamTable, TunnelFrame,
+    decode_frames,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -627,11 +628,20 @@ impl Tunnel {
     }
 
     /// Sends queued chunks while stream and tunnel windows allow.
-    /// shortcut: streams are served in id order, no class priority (interactive > control > bulk
-    /// is P3a.7 on the Host); only per-stream order is kept. Upgrade with the Host scheduler.
+    /// Classes go first (interactive, control, bulk), so a terminal key never waits behind bulk
+    /// chunks queued in the same call; per-stream order is kept.
     fn flush(&mut self, out: &mut Vec<Out>) {
         let mut frames = Vec::new();
-        for (id, q) in self.queues.iter_mut() {
+        let mut ids: Vec<u32> = self.queues.keys().copied().collect();
+        ids.sort_by_key(|id| match self.table.kind_of(*id).map(StreamKind::class) {
+            Some(StreamClass::Interactive) => 0,
+            Some(StreamClass::Bulk) => 2,
+            _ => 1,
+        });
+        for id in &ids {
+            let Some(q) = self.queues.get_mut(id) else {
+                continue;
+            };
             while let Some((chunk, fin)) = q.front() {
                 if chunk.len() as u64 > self.table.send_credit(*id) {
                     break;

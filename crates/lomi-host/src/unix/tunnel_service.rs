@@ -72,8 +72,8 @@ use lomi_remote_protocol::{
         ChatOpen, DirectoryChange, DirectoryChat, DirectoryChatState, DirectoryContext,
         DirectoryHost, DirectoryLayout, DirectoryMessage, DirectorySnapshot, DirectoryTab,
         DirectoryTerminal, DirectoryUpdate, DirectoryWorkspace, FilesWatchOpen,
-        MAX_LOGICAL_MESSAGE, OpenParams, RpcEnvelope, RpcTransferResponse, TRANSFER_CHUNK,
-        TRANSFER_INLINE_MAX, TRANSFER_MAX, TerminalOpen, TransferOpen, TransferTag,
+        MAX_LOGICAL_MESSAGE, OpenParams, RpcEnvelope, RpcTransferResponse, StreamClass,
+        TRANSFER_CHUNK, TRANSFER_INLINE_MAX, TRANSFER_MAX, TerminalOpen, TransferOpen, TransferTag,
     },
     *,
 };
@@ -1032,6 +1032,19 @@ impl Hub {
 
     /// Hands queued output to the engine, stream by stream: one that has used its flight budget
     /// waits for credit, the others go on.
+    /// Interactive streams first, bulk last (stable, so ids keep their order inside a class); a
+    /// stream without a subscription (closing) counts as control.
+    fn by_class(&self, mut ids: Vec<u32>) -> Vec<u32> {
+        ids.sort_by_key(
+            |id| match self.subs.get(id).map(|s| s.open().kind().class()) {
+                Some(StreamClass::Interactive) => 0,
+                Some(StreamClass::Bulk) => 2,
+                _ => 1,
+            },
+        );
+        ids
+    }
+
     fn flush(&mut self) {
         let handle = self.ctx.handle.clone();
         let circuit = self.ctx.circuit;
@@ -1048,7 +1061,7 @@ impl Hub {
             }
             self.resets.pop_front();
         }
-        let streams: Vec<u32> = self.pipes.keys().copied().collect();
+        let streams = self.by_class(self.pipes.keys().copied().collect());
         for stream in streams {
             let Some(pipe) = self.pipes.get_mut(&stream) else {
                 continue;
@@ -1288,7 +1301,7 @@ impl Hub {
     /// Produces output for every stream that has room; `true` when any was produced.
     fn pump(&mut self) -> bool {
         let mut produced = false;
-        let streams: Vec<u32> = self.subs.keys().copied().collect();
+        let streams = self.by_class(self.subs.keys().copied().collect());
         for stream in streams {
             if let Err(code) = self.release_held(stream) {
                 self.fail(stream, code);

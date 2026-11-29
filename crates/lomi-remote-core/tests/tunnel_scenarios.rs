@@ -894,3 +894,47 @@ fn tunnel_new_is_refused_on_a_host_key_change_or_without_a_pin() {
     bridge::free(handle(&ok[1..]));
     bridge::free(empty);
 }
+
+/// P4.6: when credit returns for a blocked bulk transfer (stream 1) and a blocked terminal
+/// (stream 2) at once, the terminal frames go out before any bulk chunk. A terminal frame
+/// therefore waits behind no bulk chunk, so a 1 MiB transfer adds no echo latency at engine level.
+#[test]
+fn terminal_frames_go_before_bulk_chunks() {
+    let rig = Rig::new(json!([]));
+    let mut host = rig.open(1);
+    let r = rig.op(
+        "tunnel.openStream",
+        json!({"kind": "transfer", "params": {"requestId": "r1"}}),
+        &[],
+    );
+    host.recv(&datas(&r)[0]);
+    let bulk = ev_of(&r, "streamStarted")[0]["stream"].as_u64().unwrap() as u32;
+    let r = rig.op(
+        "tunnel.openStream",
+        json!({"kind": "terminal", "params": terminal_params()}),
+        &[],
+    );
+    host.recv(&datas(&r)[0]);
+    let term = ev_of(&r, "streamStarted")[0]["stream"].as_u64().unwrap() as u32;
+    // both run out of window: 1 MiB bulk, 100 KB terminal
+    for (stream, len) in [(bulk, 1 << 20), (term, 100_000)] {
+        let r = rig.op("tunnel.send", json!({ "stream": stream }), &vec![1u8; len]);
+        datas(&r).iter().for_each(|d| {
+            host.recv(d);
+        });
+    }
+    let grants: Vec<_> = [bulk, term]
+        .iter()
+        .map(|s| host.table.grant(*s, 65_536).unwrap())
+        .collect();
+    let r = rig.relay(&host.send(&grants));
+    let order: Vec<u32> = datas(&r)
+        .iter()
+        .flat_map(|d| host.recv(d).0)
+        .filter(|f| f.kind == FrameType::Data)
+        .map(|f| f.stream_id)
+        .collect();
+    let first_bulk = order.iter().position(|s| *s == bulk).unwrap();
+    let last_term = order.iter().rposition(|s| *s == term).unwrap();
+    assert!(last_term < first_bulk, "terminal after bulk: {order:?}");
+}
