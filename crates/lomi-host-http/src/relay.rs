@@ -364,4 +364,11 @@ mod tests {
             assert!(super::LocalRelayEndpoint::try_from(endpoint).is_ok());
         }
     }
+
+    #[test]
+    fn a_stored_pre_rename_endpoint_reads_as_the_unversioned_one() {
+        let old = super::LocalRelayEndpoint::try_from("wss://127.0.0.1:8445/v2/relay".to_owned());
+        assert_eq!(old.unwrap().as_str(), "wss://127.0.0.1:8445/relay");
+        assert!(super::LocalRelayEndpoint::try_from("wss://127.0.0.1:8445/v1/relay".to_owned()).is_err());
+    }
 }

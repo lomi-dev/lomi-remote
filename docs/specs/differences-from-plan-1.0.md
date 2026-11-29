@@ -43,7 +43,7 @@ Where the code at `792a84d` (and, for the relay, `auth-app` `13ff7d3`) differs f
    The signed audiences and the self-retirement context keep their old `/v2/remote` strings,
    see [versioned-names.md](versioned-names.md).
 10. **Relay endpoint setting.** The configured relay endpoint is `wss://host/relay`
-    (`ipc.rs:336`), used as is. Older stored `/v2/relay` values are rejected.
+    (`ipc.rs:336`), used as is. A stored `/v2/relay` value from an older profile is read as `/relay`.
 
 ## Protocol
 

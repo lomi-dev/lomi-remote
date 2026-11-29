@@ -331,6 +331,11 @@ impl TryFrom<String> for LocalRelayEndpoint {
     type Error = &'static str;
     fn try_from(value: String) -> Result<Self, Self::Error> {
         const INVALID: &str = "invalid canonical relay endpoint";
+        // KEEP: profiles written before the rename store `.../v2/relay`; read them as `.../relay`.
+        let value = match value.strip_suffix("/v2/relay") {
+            Some(base) => format!("{base}/relay"),
+            None => value,
+        };
         let authority = value
             .strip_prefix("wss://")
             .and_then(|v| v.strip_suffix("/relay"))

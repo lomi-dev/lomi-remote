@@ -15,4 +15,5 @@ commands. These strings keep a version on purpose.
 | `/v1/me`, `/v1/mobile-auth/*`, `/v1/account/*`, `/v1/desktop/*`, `/v1/remote-login/*`, `/v1/remote-logout` | Host probe, clients | Public identity APIs, not renamed on the server. |
 | `https://api.anthropic.com/v1/...`, `https://api.openai.com/v1/` | `lomi-chat` | Third-party APIs. |
 | `relay-frames.v1.json` in auth-app | `scripts/check-relay-vectors.sh`, `tests/vectors.rs` | External file; the local copy is `relay-frames.json`. |
+| `.../v2/relay` accepted when reading a stored relay endpoint | `lomi-remote-protocol/src/ipc.rs` (`LocalRelayEndpoint`) | Stored format: profiles written before the rename keep `/v2/relay` and must still load. It is read as `/relay`. |
 | `productTarget: "v1"` | `compatibility-manifest.json` | Product name, not an API version. |
