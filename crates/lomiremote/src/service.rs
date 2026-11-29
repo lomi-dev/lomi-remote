@@ -196,7 +196,8 @@ pub fn run(profile: &Path, args: &ArgMatches) -> u8 {
                     Error::Manager | Error::NotReady | Error::NotInstalled => 4,
                     Error::Unimplemented
                     | Error::CredentialsRequired
-                    | Error::PrivilegedAccount => 3,
+                    | Error::PrivilegedAccount
+                    | Error::AdministratorManaged => 3,
                 }
             }
         }

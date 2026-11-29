@@ -407,7 +407,7 @@ fn replace_executable(
                 let _ = fs::remove_file(staged);
                 return Err(error);
             }
-            sync_dir(root)
+            Ok(sync_dir(root)?)
         }
         None => remove_regular(root, executable_name),
     }

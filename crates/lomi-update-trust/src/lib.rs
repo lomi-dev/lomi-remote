@@ -282,6 +282,8 @@ struct VerifiedWindowsHostPair {
     primary_sha256: String,
     helper_sha256: String,
     signer: String,
+    primary_custom: serde_json::Value,
+    helper_custom: serde_json::Value,
 }
 
 #[cfg(all(windows, feature = "release-root"))]
@@ -308,6 +310,8 @@ fn load_active_windows_host_pair(
         primary_sha256,
         helper_sha256,
         signer,
+        primary_custom: pair.primary_custom,
+        helper_custom: pair.helper_custom,
     })
 }
 
@@ -2050,7 +2054,7 @@ fn stop_managed_release_service(
             )?;
         }
         if service_present {
-            lomi_platform::service_windows::run(profile_dir, &executable, &helper, "stop", None)
+            lomi_platform::service_windows::run(profile_dir, &executable, "stop", None, None)
                 .map_err(|_| {
                     invalid("profile-owned Windows service could not be stopped safely")
                 })?;
