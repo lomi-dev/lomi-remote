@@ -3,7 +3,7 @@ use lomi_remote_protocol::terminal_wire as w;
 
 use w::Screen;
 
-type Resolved = (
+pub(super) type Resolved = (
     Vec<Vec<(String, u8, w::Style, bool)>>,
     Vec<Vec<(String, u8, w::Style, bool)>>,
     w::State,
@@ -14,7 +14,7 @@ type Resolved = (
 );
 /// The screen with styles resolved: the interning order differs between a screen built from
 /// deltas and one built from a snapshot.
-fn resolved(s: &Screen) -> Resolved {
+pub(super) fn resolved(s: &Screen) -> Resolved {
     let lines = |l: &[w::Line]| {
         l.iter()
             .map(|l| {

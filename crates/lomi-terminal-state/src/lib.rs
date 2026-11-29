@@ -357,4 +357,6 @@ fn valid_hyperlink(id: &str, uri: &str) -> bool {
 }
 
 #[cfg(test)]
+mod compat;
+#[cfg(test)]
 mod tests;

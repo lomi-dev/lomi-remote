@@ -1,0 +1,41 @@
+[?2004h[?25l[?1004h[>1u]0;agent ✳ ready[2J[H[38;2;217;119;87m╭────────────────────────────────────────╮[0m
+[38;2;217;119;87m│[0m [1m✻ Welcome to Agent[0m                     [38;2;217;119;87m│[0m
+[38;2;217;119;87m╰────────────────────────────────────────╯[0m
+
+[2m/help for help, ]8;;https://example.com/docs\docs]8;;\[0m
+
+[1;36r[37;1H[38;5;240m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m[38;1H[38;5;75m>[0m [7m [0m[39;1H[2m? for shortcuts                                                                                context: 12%[0m[8;1H[1m> explain this repo ✨ 🚀[0m
+
+7[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠋[0m Thinking… (0s · ↓ 0 tokens · esc to interrupt)[?2026l8
+[38;5;114m●[0m Reading [1msrc/main.rs[0m (✓ 0 files) 你好 日本語 🧑‍💻 é ñ
+  [48;2;30;60;30m[38;2;120;220;120m+ added line 0[0m[K
+  [48;2;70;30;30m[38;2;230;120;120m- removed line 0[0m[K
+7[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠙[0m Thinking… (0s · ↓ 40 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠹[0m Thinking… (0s · ↓ 80 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠸[0m Thinking… (1s · ↓ 120 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠼[0m Thinking… (1s · ↓ 160 tokens · esc to interrupt)[?2026l8
+[38;5;114m●[0m Reading [1msrc/main.rs[0m (✓ 4 files) 你好 日本語 🧑‍💻 é ñ
+  [48;2;30;60;30m[38;2;120;220;120m+ added line 4[0m[K
+  [48;2;70;30;30m[38;2;230;120;120m- removed line 4[0m[K
+7[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠴[0m Thinking… (1s · ↓ 200 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠦[0m Thinking… (2s · ↓ 240 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠧[0m Thinking… (2s · ↓ 280 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠇[0m Thinking… (2s · ↓ 320 tokens · esc to interrupt)[?2026l8
+[38;5;114m●[0m Reading [1msrc/main.rs[0m (✓ 8 files) 你好 日本語 🧑‍💻 é ñ
+  [48;2;30;60;30m[38;2;120;220;120m+ added line 8[0m[K
+  [48;2;70;30;30m[38;2;230;120;120m- removed line 8[0m[K
+7[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠏[0m Thinking… (3s · ↓ 360 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠋[0m Thinking… (3s · ↓ 400 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠙[0m Thinking… (3s · ↓ 440 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠹[0m Thinking… (4s · ↓ 480 tokens · esc to interrupt)[?2026l8
+[38;5;114m●[0m Reading [1msrc/main.rs[0m (✓ 12 files) 你好 日本語 🧑‍💻 é ñ
+  [48;2;30;60;30m[38;2;120;220;120m+ added line 12[0m[K
+  [48;2;70;30;30m[38;2;230;120;120m- removed line 12[0m[K
+7[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠸[0m Thinking… (4s · ↓ 520 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠼[0m Thinking… (4s · ↓ 560 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠴[0m Thinking… (5s · ↓ 600 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠦[0m Thinking… (5s · ↓ 640 tokens · esc to interrupt)[?2026l8
+[38;5;114m●[0m Reading [1msrc/main.rs[0m (✓ 16 files) 你好 日本語 🧑‍💻 é ñ
+  [48;2;30;60;30m[38;2;120;220;120m+ added line 16[0m[K
+  [48;2;70;30;30m[38;2;230;120;120m- removed line 16[0m[K
+7[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠧[0m Thinking… (5s · ↓ 680 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠇[0m Thinking… (6s · ↓ 720 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠏[0m Thinking… (6s · ↓ 760 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠋[0m Thinking… (6s · ↓ 800 tokens · esc to interrupt)[?2026l8
+[38;5;114m●[0m Reading [1msrc/main.rs[0m (✓ 20 files) 你好 日本語 🧑‍💻 é ñ
+  [48;2;30;60;30m[38;2;120;220;120m+ added line 20[0m[K
+  [48;2;70;30;30m[38;2;230;120;120m- removed line 20[0m[K
+7[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠙[0m Thinking… (7s · ↓ 840 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠹[0m Thinking… (7s · ↓ 880 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠸[0m Thinking… (7s · ↓ 920 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠼[0m Thinking… (8s · ↓ 960 tokens · esc to interrupt)[?2026l8
+[38;5;114m●[0m Reading [1msrc/main.rs[0m (✓ 24 files) 你好 日本語 🧑‍💻 é ñ
+  [48;2;30;60;30m[38;2;120;220;120m+ added line 24[0m[K
+  [48;2;70;30;30m[38;2;230;120;120m- removed line 24[0m[K
+7[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠴[0m Thinking… (8s · ↓ 1000 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠦[0m Thinking… (8s · ↓ 1040 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠧[0m Thinking… (9s · ↓ 1080 tokens · esc to interrupt)[?2026l87[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠇[0m Thinking… (9s · ↓ 1120 tokens · esc to interrupt)[?2026l8
+[38;5;114m●[0m Reading [1msrc/main.rs[0m (✓ 28 files) 你好 日本語 🧑‍💻 é ñ
+  [48;2;30;60;30m[38;2;120;220;120m+ added line 28[0m[K
+  [48;2;70;30;30m[38;2;230;120;120m- removed line 28[0m[K
+7[?2026h[38;1H[2K[38;5;75m>[0m [7m [0m[39;1H[2K[38;2;217;119;87m⠏[0m Thinking… (9s · ↓ 1160 tokens · esc to interrupt)[?2026l8[10;5H[4L[48;5;236m Menu: 1. Yes  2. No  3. Always [0m[4M[?2004h[200~pasted text[201~[39;1H[2K[38;2;120;220;120m✓[0m Done[?25h[6 q[?2004l[r[40;1H
