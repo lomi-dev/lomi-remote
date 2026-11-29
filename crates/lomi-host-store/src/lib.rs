@@ -5521,17 +5521,29 @@ fn update_operation(
     Ok(())
 }
 fn ensure_capacity(
-    db: &Connection,
+    tx: &Transaction<'_>,
     limits: Limits,
     events: usize,
     new_operation: bool,
 ) -> Result<()> {
-    let used = count(db, "SELECT count(*) FROM events")?;
-    let reserved = count(db, "SELECT COALESCE(sum(reserved),0) FROM operations")?;
-    if used + reserved + events > limits.events
-        || (new_operation && count(db, "SELECT count(*) FROM operations")? >= limits.operations)
+    let reserved = count(tx, "SELECT COALESCE(sum(reserved),0) FROM operations")?;
+    if reserved + events > limits.events
+        || (new_operation && count(tx, "SELECT count(*) FROM operations")? >= limits.operations)
     {
         return Err(StoreError::ResourceExhausted);
+    }
+    // The journal has no durable consumer: a lagging reader resyncs from the
+    // low-watermark. Release the oldest rows instead of refusing the mutation;
+    // only capacity reserved by in-flight operations is a hard limit.
+    let used = count(tx, "SELECT count(*) FROM events")?;
+    if used + reserved + events > limits.events {
+        let excess = used + reserved + events - limits.events;
+        let cut: i64 = tx.query_row(
+            "SELECT sequence FROM events ORDER BY sequence LIMIT 1 OFFSET ?1",
+            [(excess - 1) as i64],
+            |r| r.get(0),
+        )?;
+        prune_events(tx, cut as u64)?;
     }
     Ok(())
 }
@@ -7262,6 +7274,36 @@ mod chat_level_tests {
         let id = project.state.context.workspace_id;
         store.share(id, 0).expect("share");
         id
+    }
+
+    #[test]
+    fn full_event_journal_prunes_oldest_and_lagging_readers_resync() {
+        let dir = Dir::new();
+        let root = Dir::new();
+        let limits = Limits {
+            events: 8,
+            ..Limits::default()
+        };
+        let mut store = HostStore::open(&dir.path().join("host.sqlite3"), limits).unwrap();
+        let id = shared_project(&mut store, root.path());
+        let mut name = "Chat".to_string();
+        for n in 0..40 {
+            let next = format!("n{n}");
+            store
+                .rename_project(
+                    id,
+                    &name.clone().try_into().unwrap(),
+                    &next.clone().try_into().unwrap(),
+                )
+                .expect("a full journal must prune, not refuse");
+            name = next;
+        }
+        let lagging = store.events_after(0).unwrap();
+        assert!(lagging.resync_required && lagging.low_watermark > 0);
+        assert!(lagging.events.len() <= 8);
+        let current = store.events_after(lagging.low_watermark).unwrap();
+        assert!(!current.resync_required);
+        assert_eq!(current.events.len(), lagging.events.len());
     }
 
     #[test]
