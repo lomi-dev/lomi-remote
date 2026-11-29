@@ -94,7 +94,7 @@ pub fn command() -> Command {
             .arg(Arg::new("approve-cmd").long("approve-cmd").value_name("SH").help("Shell command that approves control on the Host (env PROBE_FINGERPRINT)"))
             .arg(Arg::new("revoke-cmd").long("revoke-cmd").value_name("SH").help("Shell command that revokes the device on the Host (env PROBE_FINGERPRINT)"))
             .arg(Arg::new("keys").long("keys").value_parser(value_parser!(usize)).default_value("20"))
-            .arg(Arg::new("scenario").long("scenario").value_parser(["full", "revoke-server", "revoke-host", "after-revoke"]).default_value("full")))
+            .arg(Arg::new("scenario").long("scenario").value_parser(["full", "revoke-server", "revoke-host", "after-revoke", "git"]).default_value("full")))
         .subcommand(Command::new("devices").about("Manage devices that connect through the tunnel")
             .subcommand(Command::new("list").about("List devices and approvals waiting for you").arg(json_flag()))
             .subcommand(Command::new("approve").about("Approve a waiting device or control request")

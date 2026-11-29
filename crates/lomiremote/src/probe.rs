@@ -13,7 +13,9 @@ use lomi_host_http::{BudgetStop, RelayConnection, RelayTransport};
 use lomi_remote_core::bridge;
 use lomi_remote_crypto::{Identity, Role, SignedBundle};
 use lomi_remote_protocol::{
-    EnrollmentProof, EntryId, WorkspaceId, ipc::LocalRelayEndpoint, tunnel::DirectoryMessage,
+    EnrollmentProof, EntryId, WorkspaceId,
+    ipc::LocalRelayEndpoint,
+    tunnel::{DirectoryMessage, DirectoryWorkspace},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -143,15 +145,23 @@ pub fn records(mut b: &[u8]) -> R<Vec<Rec>> {
             2 => Rec::Send(body),
             3 => Rec::Close,
             4 => Rec::Ev(serde_json::from_slice(&body).map_err(|e| e.to_string())?),
-            5 if body.len() >= 4 => Rec::Msg(
-                u32::from_be_bytes(body[..4].try_into().unwrap()),
-                body[4..].to_vec(),
+            5 if body.len() >= 8 => Rec::Msg(
+                u32::from_be_bytes(body[4..8].try_into().unwrap()),
+                body[8..].to_vec(),
             ),
             t => return Err(format!("record tag {t}")),
         });
         b = &b[5 + n..];
     }
     Ok(out)
+}
+
+/// The `WorkspaceContext` rpc calls carry: the directory's workspace id and epoch plus its context.
+fn workspace_context(ws: &DirectoryWorkspace) -> Value {
+    let mut context = serde_json::to_value(&ws.context).unwrap_or_default();
+    context["workspaceId"] = json!(ws.id);
+    context["workspaceEpoch"] = json!(ws.epoch);
+    context
 }
 
 fn core(h: u32, op: &str, args: &Value, payload: &[u8]) -> R<Vec<u8>> {
@@ -814,11 +824,26 @@ fn scenario(o: &Opts) -> R<()> {
         .export_secret_seed_blob()
         .map_err(|e| e.to_string())?;
     let num = |v: &Value| v.as_str().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+    let dir_h: Value = serde_json::from_slice(&core(
+        0,
+        "directory.new",
+        &json!({"accountId": account, "deviceId": device_id}),
+        &[],
+    )?)
+    .map_err(|e| e.to_string())?;
+    let dir_h = dir_h["handle"].as_u64().ok_or("directory handle")?;
+    core(
+        dir_h as u32,
+        "directory.applySession",
+        &json!({}),
+        &serde_json::to_vec(&s).map_err(|e| e.to_string())?,
+    )?;
     let tun: Value = serde_json::from_slice(&core(
         0,
         "tunnel.new",
         &json!({
             "link": link,
+            "directory": dir_h,
             "deviceBundle": serde_json::to_value(identity.public_bundle()).unwrap(),
             "hostBundle": serde_json::to_value(&host_bundle).unwrap(),
             "hostFingerprint": hex(&host_fp),
@@ -994,7 +1019,34 @@ fn scenario(o: &Opts) -> R<()> {
         .ok_or("no snapshotMetadata")?;
     let terminal = meta["data"]["terminal"].clone();
     let sub = meta["data"]["subscriptionId"].clone();
-    let context = terminal["workspace"].clone();
+    let context = workspace_context(&ws);
+    if o.scenario == "git" {
+        // Local measurement only: first Git calls straight after the terminal snapshot.
+        let (repos, d) = c.request(
+            0,
+            None,
+            json!({"method": "git.repositories", "params": {"context": context}}),
+        )?;
+        println!(
+            "T git.repositories.duration {} ({})",
+            d.as_millis(),
+            repos["type"]
+        );
+        let repo = repos["result"]["params"]["repositories"][0]["repositoryId"].clone();
+        let (st, d) = c.request(0, None, json!({"method": "git.status", "params": {
+            "context": context, "repositoryId": repo, "stateToken": null, "cursor": null, "limit": 50}}))?;
+        println!("T git.status.duration {} ({})", d.as_millis(), st["type"]);
+        let (lg, d) = c.request(0, None, json!({"method": "git.log", "params": {
+            "context": context, "repositoryId": repo, "stateToken": st["result"]["params"]["stateToken"], "cursor": null, "limit": 20}}))?;
+        println!(
+            "T git.log.duration {} ({} {})",
+            d.as_millis(),
+            lg["type"],
+            lg.to_string().chars().take(150).collect::<String>()
+        );
+        c.op(c.tunnel, "tunnel.close", json!({}), &[])?;
+        return Ok(());
+    }
     let claim = json!({"method": "terminal.claim", "params": {
         "terminal": terminal, "subscriptionId": sub, "renderedThroughSeq": "0"}});
     let (refused, _) = c.request(ts, None, claim.clone())?;
@@ -1288,7 +1340,7 @@ mod tests {
     #[test]
     fn records_parse_and_reject_overruns() {
         let mut b = vec![1, 0, 0, 0, 0];
-        b.extend([5, 0, 0, 0, 6, 0, 0, 0, 2, b'h', b'i']);
+        b.extend([5, 0, 0, 0, 10, 0, 0, 0, 1, 0, 0, 0, 2, b'h', b'i']);
         b.extend([4, 0, 0, 0, 2, b'{', b'}']);
         let r = records(&b).unwrap();
         assert!(matches!(r[0], Rec::Connect));
@@ -1296,6 +1348,8 @@ mod tests {
         assert!(matches!(&r[2], Rec::Ev(v) if v.is_object()));
         assert!(records(&[2, 0, 0, 0, 9, 1]).is_err());
         assert!(records(&[9, 0, 0, 0, 0]).is_err());
+        // A stream message needs both the tunnel and the stream id.
+        assert!(records(&[5, 0, 0, 0, 4, 0, 0, 0, 1]).is_err());
     }
 
     #[test]
