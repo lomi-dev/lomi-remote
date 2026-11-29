@@ -2,14 +2,12 @@
 
 export type AccountId = string;
 export type AccountSessionId = string;
-export type ChannelId = string;
 export type ConsumerAuthorizationId = string;
 export type DecimalU64 = string;
 export type EnrollmentId = string;
 export type EntryId = string;
 export type EventCursor = string;
 export type FileRevision = string;
-export type GrantId = string;
 export type HostAuthorizationId = string;
 export type HostId = string;
 export type Method =
@@ -62,7 +60,6 @@ export type Method =
   | "operation.status"
   | "operation.cancel";
 export type OperationId = string;
-export type PairingId = string;
 export type PaneId = string;
 export type RepoStateToken = string;
 export type RepositoryId = string;
@@ -83,19 +80,16 @@ export type WorkspaceId = string;
 export interface FoundationTypes {
   account_id: AccountId;
   account_session_id: AccountSessionId;
-  channel_id: ChannelId;
   consumer_authorization_id: ConsumerAuthorizationId;
   decimal_u64: DecimalU64;
   enrollment_id: EnrollmentId;
   entry_id: EntryId;
   event_cursor: EventCursor;
   file_revision: FileRevision;
-  grant_id: GrantId;
   host_authorization_id: HostAuthorizationId;
   host_id: HostId;
   method: Method;
   operation_id: OperationId;
-  pairing_id: PairingId;
   pane_id: PaneId;
   repo_state_token: RepoStateToken;
   repository_id: RepositoryId;

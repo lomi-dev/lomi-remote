@@ -79,8 +79,7 @@ function uniqueKeys(json) {
 export function decodeShape(name, json) {
   try {
     if(typeof json !== 'string') throw failure();
-    const max = name === 'wss-admission-frame' ? 16*1024 : 1024*1024;
-    if(!utf8Fits(json,max)) throw failure();
+    if(!utf8Fits(json,1024*1024)) throw failure();
     uniqueKeys(json);
     const value = JSON.parse(json);
     if(!validateShape(name,value)) throw failure();

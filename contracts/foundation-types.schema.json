@@ -22,15 +22,6 @@
       "const": 2,
       "type": "integer"
     },
-    "ChannelId": {
-      "maxLength": 36,
-      "minLength": 36,
-      "not": {
-        "const": "00000000-0000-0000-0000-000000000000"
-      },
-      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-      "type": "string"
-    },
     "ConsumerAuthorizationId": {
       "maxLength": 36,
       "minLength": 36,
@@ -87,15 +78,6 @@
     "GrantContextVersion": {
       "const": 3,
       "type": "integer"
-    },
-    "GrantId": {
-      "maxLength": 36,
-      "minLength": 36,
-      "not": {
-        "const": "00000000-0000-0000-0000-000000000000"
-      },
-      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-      "type": "string"
     },
     "HostAuthorizationId": {
       "maxLength": 36,
@@ -192,15 +174,6 @@
       "type": "string"
     },
     "OperationId": {
-      "maxLength": 36,
-      "minLength": 36,
-      "not": {
-        "const": "00000000-0000-0000-0000-000000000000"
-      },
-      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-      "type": "string"
-    },
-    "PairingId": {
       "maxLength": 36,
       "minLength": 36,
       "not": {
@@ -355,9 +328,6 @@
     "account_session_id": {
       "$ref": "#/$defs/AccountSessionId"
     },
-    "channel_id": {
-      "$ref": "#/$defs/ChannelId"
-    },
     "consumer_authorization_id": {
       "$ref": "#/$defs/ConsumerAuthorizationId"
     },
@@ -376,9 +346,6 @@
     "file_revision": {
       "$ref": "#/$defs/FileRevision"
     },
-    "grant_id": {
-      "$ref": "#/$defs/GrantId"
-    },
     "host_authorization_id": {
       "$ref": "#/$defs/HostAuthorizationId"
     },
@@ -390,9 +357,6 @@
     },
     "operation_id": {
       "$ref": "#/$defs/OperationId"
-    },
-    "pairing_id": {
-      "$ref": "#/$defs/PairingId"
     },
     "pane_id": {
       "$ref": "#/$defs/PaneId"
@@ -437,19 +401,16 @@
     "host_authorization_id",
     "consumer_authorization_id",
     "window_identity_id",
-    "grant_id",
     "workspace_id",
     "workspace_epoch",
     "runtime_id",
     "operation_id",
-    "channel_id",
     "pane_id",
     "terminal_session_id",
     "session_epoch",
     "tab_id",
     "entry_id",
     "repository_id",
-    "pairing_id",
     "enrollment_id",
     "request_id",
     "account_session_id",
