@@ -1181,8 +1181,13 @@ fn connect_and_drive(
             _ => return false,
         }
     };
-    let Ok(ready) = parse_ready(&reply, binding) else {
-        return false;
+    let ready = match parse_ready(&reply, binding) {
+        Ok(ready) => ready,
+        Err(refusal) => {
+            // A pinned contract hash the relay does not serve (UpdateRequired) otherwise retries silently.
+            eprintln!("lomi-uplink: relay refused the link: {refusal:?}");
+            return false;
+        }
     };
     let now = Instant::now();
     {
