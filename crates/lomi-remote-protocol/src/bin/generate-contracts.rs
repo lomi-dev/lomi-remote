@@ -291,11 +291,7 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
         name.into(),
         json!(digest(&fs::read(root.join("..").join(name))?)),
     );
-    for package in [
-        "remote-contracts",
-        "protocol-codec-wasm",
-        "authority-crypto-wasm",
-    ] {
+    for package in ["remote-contracts"] {
         let package_generated = root.join(format!("../packages/{package}/generated"));
         let mut package_files = fs::read_dir(&package_generated)?
             .map(|entry| entry.map(|e| e.path()))

@@ -43,7 +43,7 @@ assertAdapted('mobile crypto vendor', cryptoSource, cryptoMobile, cryptoDiffs, c
 assertAdapted('mobile protocol vendor', protocolSource, protocolMobile, protocolDiffs);
 
 const webPackages = {};
-for (const name of ['remote-contracts', 'protocol-codec-wasm', 'authority-crypto-wasm', 'terminal-renderer', 'remote-core-wasm']) {
+for (const name of ['remote-contracts', 'terminal-renderer', 'remote-core-wasm']) {
   const path = `packages/${name}`;
   const canonical = await tree(root, path);
   const snapshot = await tree(web, path);
@@ -65,8 +65,6 @@ const manifest = {
     rustProtocol: protocolSource,
     schemas: await tree(root, 'contracts'),
     wasmPackages: {
-      protocolCodec: await tree(root, 'packages/protocol-codec-wasm'),
-      authorityCrypto: await tree(root, 'packages/authority-crypto-wasm'),
       remoteCore: await tree(root, 'packages/remote-core-wasm'),
     },
     rustRemoteCore: await tree(root, 'crates/lomi-remote-core'),
@@ -77,7 +75,6 @@ const manifest = {
     mobileProtocolVendor: protocolMobile,
     mobileHandwrittenRemoteSources: mobileManual,
     mobileModuleProvenanceSha256: sha(await readFile(join(mobile, 'modules/lomi-remote-crypto/PROVENANCE.json'))),
-    mobileProductInputs: mobileModuleManifest.mobileProductSha256,
     mobileBuildInputs: mobileModuleManifest.mobileBuildSha256,
     mobileRendererPackage: await tree(mobile, 'packages/terminal-renderer'),
     mobileContractPackage: await tree(mobile, 'packages/remote-contracts'),
@@ -90,9 +87,7 @@ const rendered = `${JSON.stringify(manifest, null, 2)}\n`;
 if (!write) {
   const checks = [
     ['remote contracts', process.execPath, [join(root, 'packages/remote-contracts/scripts/generate.mjs'), '--check'], root],
-    ['protocol codec WASM', process.execPath, [join(root, 'packages/protocol-codec-wasm/scripts/build.mjs'), '--check'], root],
     ['remote core WASM', process.execPath, [join(root, 'packages/remote-core-wasm/scripts/build.mjs'), '--check'], root],
-    ['authority crypto WASM', process.execPath, [join(root, 'packages/authority-crypto-wasm/scripts/build.mjs'), '--check'], root],
     ['remote-web package snapshots', process.execPath, [join(root, 'scripts/sync-remote-web-packages.mjs'), '--check'], root],
     ['mobile crypto provenance', 'python3', [join(mobile, 'scripts/check-crypto.py')], mobile],
   ];

@@ -20,14 +20,12 @@ From the repository root:
 npm --prefix packages/remote-contracts ci --ignore-scripts --no-audit --no-fund
 cargo run -p lomi-remote-protocol --bin generate-contracts
 npm --prefix packages/remote-contracts run generate
-node packages/protocol-codec-wasm/scripts/build.mjs
 cargo run -p lomi-remote-protocol --bin generate-contracts
 cargo run -p lomi-remote-protocol --bin generate-contracts -- --check
 npm --prefix packages/remote-contracts run check
 ```
 
 The final Rust generation refreshes hashes of generated client artifacts.
-The WASM build also refreshes provenance hashes of Rust sources.
 Client generation reads schemas, never the root manifest, so no manifest hashes
 itself or participates in a fixed point. `--check` compares exact generated
 bytes; it does not update files. The client manifest hashes source inputs,
@@ -49,19 +47,12 @@ hooks, accessors, custom prototypes, sparse arrays and non-JSON values before
 serialization or schema reads. A shape check alone does not establish the
 Rust validated wrapper's cross-field invariants.
 
-Initialize the canonical Rust WASM codec before checked decoding:
+Install a canonical codec adapter (the shared Rust core) before checked decoding:
 
 ```js
-import {
-  initializeProtocolCodec, protocolValidateWire, protocolValidateResponseFor,
-} from '../protocol-codec-wasm/src/index.mjs';
 import { initializeCanonicalCodec, decode, checkResponse } from './src/index.mjs';
 
-await initializeProtocolCodec(wasmBytesOrModule);
-initializeCanonicalCodec({
-  validateWire: protocolValidateWire,
-  validateResponseFor: protocolValidateResponseFor,
-});
+initializeCanonicalCodec({ validateWire, validateResponseFor });
 const request = decode('rpc-request', originalJson);
 if (!checkResponse(request, response)) throw new Error('Invalid remote response.');
 ```

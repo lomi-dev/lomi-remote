@@ -57,8 +57,6 @@ WASM packages, and consumer snapshots are checked against their canonical source
 ```sh
 cargo run --locked -p lomi-remote-protocol --bin generate-contracts -- --check
 npm run check --prefix packages/remote-contracts
-npm run check --prefix packages/protocol-codec-wasm
-npm run check --prefix packages/authority-crypto-wasm
 node scripts/check-cross-target-provenance.mjs
 ```
 
