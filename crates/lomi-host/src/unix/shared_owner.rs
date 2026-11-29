@@ -73,6 +73,17 @@ pub(super) struct AuthHistorySnapshot {
     pub(super) cloud_may_exist: Option<bool>,
 }
 
+/// The auth/cloud worker's remote reads are observations, not requests for
+/// authority: a Domain that is not Ready right now (fenced, mid-verify, a
+/// writer in flight) is a state the worker itself resolves on its next step.
+/// Denied would seal the worker for good, so report it as retryable Busy.
+fn worker_observation<T>(result: Result<T, Error>) -> Result<T, Error> {
+    match result {
+        Err(Error::Domain(domain::Error::Denied)) => Err(Error::Domain(domain::Error::Busy)),
+        other => other,
+    }
+}
+
 pub(super) struct SharedOwner {
     domain: Arc<OwnerDomain>,
     store: Arc<Mutex<HostStore>>,
@@ -99,7 +110,7 @@ impl SharedOwner {
         auth: &lomi_host_auth::HostAuth<'_, dyn lomi_platform::secrets::SecretStorage + '_>,
     ) -> Result<(), Error> {
         if auth.status() != lomi_host_auth::Status::Ready {
-            return Err(Error::Domain(domain::Error::Denied));
+            return Err(Error::Domain(domain::denied()));
         }
         let mut writer = self
             .domain
@@ -321,6 +332,13 @@ impl SharedOwner {
             .map_err(Error::Domain)
     }
     pub(super) fn remote_authorization(
+        &self,
+        operation: &Operation<'_>,
+    ) -> Result<AuthorizationState, Error> {
+        worker_observation(self.remote_authorization_checked(operation))
+    }
+
+    fn remote_authorization_checked(
         &self,
         operation: &Operation<'_>,
     ) -> Result<AuthorizationState, Error> {
@@ -5252,6 +5270,14 @@ impl SharedOwner {
         operation: &Operation<'_>,
         generation: u64,
     ) -> Result<Option<CloudWorkerSnapshot>, Error> {
+        worker_observation(self.cloud_worker_snapshot_checked(operation, generation))
+    }
+
+    fn cloud_worker_snapshot_checked(
+        &self,
+        operation: &Operation<'_>,
+        generation: u64,
+    ) -> Result<Option<CloudWorkerSnapshot>, Error> {
         let guard = self.domain.try_read(operation).map_err(Error::Domain)?;
         let store = self.try_store()?;
         let mut result = None;
@@ -7043,6 +7069,33 @@ mod worker_ready_retry_tests {
             );
             assert!(gate.load(std::sync::atomic::Ordering::Acquire));
         }
+    }
+
+    #[test]
+    fn worker_remote_reads_retry_instead_of_denying_a_not_ready_domain() {
+        // Seen live: the auth worker's cloud read met a terminal writer (or a
+        // fence) and Denied sealed it. Not Ready is the worker's own business.
+        let directory = TestDirectory::new();
+        let profile = directory.0.join("profile");
+        fs::create_dir(&profile).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let lock = super::super::platform::OwnerLock::acquire(&profile).unwrap();
+        let database = lock.prepare_database().unwrap();
+        let store = HostStore::open(&database, Limits::default()).unwrap();
+        let owner = SharedOwner::new(store).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let operation = Operation::new(Instant::now() + Duration::from_secs(30), &cancelled);
+        assert!(matches!(
+            owner.remote_authorization(&operation),
+            Err(Error::Domain(domain::Error::Busy))
+        ));
+        assert!(matches!(
+            owner.cloud_worker_snapshot(&operation, 0),
+            Err(Error::Domain(domain::Error::Busy))
+        ));
     }
 
     #[test]

@@ -18,6 +18,16 @@ pub(super) enum Error {
     Stale,
     Unfinished,
 }
+/// Every Denied is built here so a debug build logs the exact site.
+#[track_caller]
+pub(super) fn denied() -> Error {
+    #[cfg(debug_assertions)]
+    eprintln!(
+        "lomi-host: owner Denied at {}",
+        std::panic::Location::caller()
+    );
+    Error::Denied
+}
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum StepError<E> {
     Domain(Error),
@@ -622,7 +632,7 @@ impl<'d, 'o> WriterGuard<'_, 'd, 'o> {
                 return Err(StepError::Source(error));
             }
             Err(StoreFailure::Uncertain(error)) => {
-                self.writer.fail(Error::Denied);
+                self.writer.fail(denied());
                 return Err(StepError::Source(error));
             }
         };
@@ -649,7 +659,7 @@ impl<'d, 'o> WriterGuard<'_, 'd, 'o> {
             return Err(StepError::Domain(Error::Stale));
         }
         let view = StoreView::read(store).map_err(|error| {
-            self.writer.fail(Error::Denied);
+            self.writer.fail(denied());
             StepError::Source(error)
         })?;
         self.writer
@@ -715,7 +725,7 @@ impl<'d, 'o> WriterGuard<'_, 'd, 'o> {
         let observed = match post {
             Ok(view) => self.observe(view).map_err(StepError::Domain),
             Err(error) => {
-                self.writer.fail(Error::Denied);
+                self.writer.fail(denied());
                 Err(StepError::Source(error))
             }
         };
@@ -766,7 +776,7 @@ impl<'d, 'o> WriterGuard<'_, 'd, 'o> {
         outcome: Result<u64, lomi_host_store::StoreError>,
     ) -> Result<u64, lomi_host_store::StoreError> {
         if outcome.is_err() {
-            self.writer.fail(Error::Denied);
+            self.writer.fail(denied());
         }
         outcome
     }
@@ -781,7 +791,7 @@ impl<'d, 'o> WriterGuard<'_, 'd, 'o> {
         let observed = match post {
             Ok(view) => self.observe(view).map_err(StepError::Domain),
             Err(error) => {
-                self.writer.fail(Error::Denied);
+                self.writer.fail(denied());
                 Err(StepError::Source(error))
             }
         };
@@ -846,7 +856,7 @@ impl<'d, 'o> WriterGuard<'_, 'd, 'o> {
         self.state.ready = None;
         self.advance().map_err(StepError::Domain)?;
         let (value, view) = commit().map_err(|error| {
-            self.writer.fail(Error::Denied);
+            self.writer.fail(denied());
             StepError::Source(error)
         })?;
         self.observe(view).map_err(StepError::Domain)?;
@@ -859,7 +869,7 @@ impl<'d, 'o> WriterGuard<'_, 'd, 'o> {
             || scope.deny_epoch != domain.deny_epoch.load(SeqCst)
             || domain.failed_remote.load(SeqCst)
         {
-            return Err(StepError::Domain(self.writer.fail(Error::Denied)));
+            return Err(StepError::Domain(self.writer.fail(denied())));
         }
         self.state.ready = Some(Ready {
             generation: scope.generation,
@@ -1257,18 +1267,18 @@ impl<'d, 'o> WriterGuard<'_, 'd, 'o> {
             .map_err(StepError::Domain);
         if let Err(error) = plan.check_fresh(floor) {
             store.seal_authorization();
-            self.writer.fail(Error::Denied);
+            self.writer.fail(denied());
             if secondary.is_ok() {
                 secondary = Err(StepError::Source(error));
             }
         }
         if primary.is_some() && !expected {
-            self.writer.fail(Error::Denied);
+            self.writer.fail(denied());
         }
         let view = match post {
             Ok(view) => view,
             Err(error) => {
-                self.writer.fail(Error::Denied);
+                self.writer.fail(denied());
                 return Err(StepError::Source(
                     super::shared_owner::CloudGetError::UncertainStore(primary.unwrap_or(error)),
                 ));
@@ -1386,7 +1396,7 @@ impl<'d, 'o> WriterGuard<'_, 'd, 'o> {
                     if outcome.as_ref().err().is_some_and(|error| {
                         !super::shared_owner::CloudGetStoreAction::Invalidate.expected(*error)
                     }) {
-                        self.writer.fail(Error::Denied);
+                        self.writer.fail(denied());
                     }
                     let post = StoreView::read(store);
                     self.observe_cloud_get_action(
@@ -1409,7 +1419,7 @@ impl<'d, 'o> WriterGuard<'_, 'd, 'o> {
                         if outcome.as_ref().err().is_some_and(|error| {
                             !super::shared_owner::CloudGetStoreAction::RecoveredAck.expected(*error)
                         }) {
-                            self.writer.fail(Error::Denied);
+                            self.writer.fail(denied());
                         }
                         let post = StoreView::read(store);
                         current = Some(self.observe_cloud_get_action(
@@ -1459,7 +1469,7 @@ impl<'d, 'o> WriterGuard<'_, 'd, 'o> {
                     if outcome.as_ref().err().is_some_and(|error| {
                         !super::shared_owner::CloudGetStoreAction::Install.expected(*error)
                     }) {
-                        self.writer.fail(Error::Denied);
+                        self.writer.fail(denied());
                     }
                     let post = StoreView::read(store);
                     current = Some(self.observe_cloud_get_action(
@@ -1486,7 +1496,7 @@ impl<'d, 'o> WriterGuard<'_, 'd, 'o> {
         plan.check_fresh(floor).map_err(|error| {
             if *effect_started {
                 store.seal_authorization();
-                self.writer.fail(Error::Denied);
+                self.writer.fail(denied());
             }
             StepError::Source(error)
         })?;
@@ -1863,7 +1873,7 @@ impl OwnerDomain {
             .is_some_and(|error| PublicationAction::Prepare.expected(*error));
         if outcome.is_err() && !known_no_effect {
             store.seal_authorization();
-            guard.writer.fail(Error::Denied);
+            guard.writer.fail(denied());
         }
         let post = StoreView::read(&store); // Exactly once after either action outcome.
 
@@ -1976,7 +1986,7 @@ impl OwnerDomain {
             .is_some_and(|error| PublicationAction::Ack.expected(*error));
         if outcome.is_err() && !known_no_effect {
             store.seal_authorization();
-            guard.writer.fail(Error::Denied);
+            guard.writer.fail(denied());
         }
         let post = StoreView::read(&store); // Exactly once after either action outcome.
 
@@ -2057,7 +2067,7 @@ impl<'d, 'o> WriterGuard<'_, 'd, 'o> {
         if let Err(error) = plan.check_fresh(floor) {
             if !expected {
                 store.seal_authorization();
-                self.writer.fail(Error::Denied);
+                self.writer.fail(denied());
                 self.state.ready = None;
             }
             if secondary.is_ok() {
@@ -2067,7 +2077,7 @@ impl<'d, 'o> WriterGuard<'_, 'd, 'o> {
         let view = match post {
             Ok(view) => view,
             Err(error) => {
-                self.writer.fail(Error::Denied);
+                self.writer.fail(denied());
                 return Err(StepError::Source(
                     super::shared_owner::PublicationError::UncertainStore(primary.unwrap_or(error)),
                 ));
@@ -2083,7 +2093,9 @@ impl<'d, 'o> WriterGuard<'_, 'd, 'o> {
         }
         if secondary.is_err() {
             if !expected {
-                self.writer.fail(Error::Denied);
+                #[cfg(debug_assertions)]
+                eprintln!("lomi-host: publication settle failed: {secondary:?}");
+                self.writer.fail(denied());
             } else if view.locked
                 || view.pending_revoke
                 || view.generation != cap.original.generation
@@ -2163,7 +2175,7 @@ impl<'d, 'o> OwnerGuard<'d, 'o> {
     ) -> Result<Snapshot<'d, 'o>, StepError<E>> {
         self.operation.check().map_err(StepError::Domain)?;
         if self.domain.failed_remote.load(SeqCst) {
-            return Err(StepError::Domain(Error::Denied));
+            return Err(StepError::Domain(denied()));
         }
         let view = read().map_err(|error| {
             self.domain.fail_remote();
@@ -2196,18 +2208,28 @@ impl<'d, 'o> OwnerGuard<'d, 'o> {
             }
             return Ok(());
         }
-        let view = snapshot.view.ok_or(Error::Denied)?;
-        let ready = self.state.ready.ok_or(Error::Denied)?;
-        if self.domain.failed_remote.load(SeqCst)
-            || self.domain.pending.load(SeqCst) != 0
-            || ready.deny_epoch != self.domain.deny_epoch.load(SeqCst)
-            || view.generation != self.state.generation
-            || ready.generation != view.generation
-            || view.verified != Some(view.generation)
-            || view.locked
-            || view.pending_revoke
-        {
-            return Err(Error::Denied);
+        let view = snapshot.view.ok_or_else(denied)?;
+        let ready = self.state.ready.ok_or_else(denied)?;
+        let reason = if self.domain.failed_remote.load(SeqCst) {
+            Some("failed_remote")
+        } else if self.domain.pending.load(SeqCst) != 0 {
+            Some("pending writer")
+        } else if ready.deny_epoch != self.domain.deny_epoch.load(SeqCst) {
+            Some("deny_epoch")
+        } else if view.generation != self.state.generation || ready.generation != view.generation {
+            Some("generation")
+        } else if view.verified != Some(view.generation) {
+            Some("not verified")
+        } else if view.locked || view.pending_revoke {
+            Some("locked or pending revoke")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            #[cfg(debug_assertions)]
+            eprintln!("lomi-host: owner check denied: {reason}");
+            let _ = reason;
+            return Err(denied());
         }
         Ok(())
     }
