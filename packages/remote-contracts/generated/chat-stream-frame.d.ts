@@ -43,6 +43,14 @@ export type ChatMessageState =
   "committed" | "dispatching" | "streaming" | "completed" | "stopped" | "failed" | "interrupted";
 export type DecimalU64 = string;
 export type ChatStreamText = string;
+export type ChatAttachmentId = string;
+export type ChatAttachmentKind = "image" | "pdf" | "text";
+export type ChatName = string;
+export type ChatFileName = string;
+/**
+ * @maxItems 10
+ */
+export type BoundedList = ChatAttachment[];
 export type ChatMessageContent = string;
 export type DisplayText = string;
 export type ChatModelId = string;
@@ -68,6 +76,7 @@ export type ResyncReason =
   | "assembly_timeout";
 
 export interface ChatMessage {
+  attachments: BoundedList;
   content: ChatMessageContent;
   createdMs: DecimalU64;
   error?: DisplayText | null;
@@ -80,6 +89,13 @@ export interface ChatMessage {
   stopReason?: ChatStopReason | null;
   streamSeq: DecimalU64;
   truncated: boolean;
+}
+export interface ChatAttachment {
+  attachmentId: ChatAttachmentId;
+  kind: ChatAttachmentKind;
+  mime: ChatName;
+  name: ChatFileName;
+  size: DecimalU64;
 }
 export interface ChatThread {
   createdMs: DecimalU64;

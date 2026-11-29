@@ -1,10 +1,71 @@
 {
   "$defs": {
+    "BoundedList": {
+      "items": {
+        "$ref": "#/$defs/ChatAttachment"
+      },
+      "maxItems": 10,
+      "type": "array"
+    },
+    "ChatAttachment": {
+      "additionalProperties": false,
+      "properties": {
+        "attachmentId": {
+          "$ref": "#/$defs/ChatAttachmentId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ChatAttachmentKind"
+        },
+        "mime": {
+          "$ref": "#/$defs/ChatName"
+        },
+        "name": {
+          "$ref": "#/$defs/ChatFileName"
+        },
+        "size": {
+          "$ref": "#/$defs/DecimalU64"
+        }
+      },
+      "required": [
+        "attachmentId",
+        "name",
+        "mime",
+        "kind",
+        "size"
+      ],
+      "type": "object"
+    },
+    "ChatAttachmentId": {
+      "maxLength": 32,
+      "minLength": 32,
+      "not": {
+        "pattern": "[^0-9a-f]"
+      },
+      "pattern": "^[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "ChatAttachmentKind": {
+      "enum": [
+        "image",
+        "pdf",
+        "text"
+      ],
+      "type": "string"
+    },
     "ChatEffort": {
       "maxLength": 16,
       "minLength": 1,
       "pattern": "^[a-z]{1,16}$",
       "type": "string"
+    },
+    "ChatFileName": {
+      "maxLength": 512,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u0008\\u000B-\\u001F\\u007F-\\u009F]"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 512
     },
     "ChatKind": {
       "enum": [
@@ -16,6 +77,9 @@
     "ChatMessage": {
       "additionalProperties": false,
       "properties": {
+        "attachments": {
+          "$ref": "#/$defs/BoundedList"
+        },
         "content": {
           "$ref": "#/$defs/ChatMessageContent"
         },
@@ -77,7 +141,8 @@
         "providerId",
         "model",
         "streamSeq",
-        "createdMs"
+        "createdMs",
+        "attachments"
       ],
       "type": "object"
     },
@@ -114,6 +179,15 @@
         "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"
       },
       "type": "string"
+    },
+    "ChatName": {
+      "maxLength": 256,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u0008\\u000B-\\u001F\\u007F-\\u009F]"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 256
     },
     "ChatPermissions": {
       "enum": [

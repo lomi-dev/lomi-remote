@@ -57,6 +57,7 @@ export type Method =
   | "chat.thread.delete"
   | "chat.send"
   | "chat.stop"
+  | "chat.attachment.begin"
   | "operation.status"
   | "operation.cancel";
 export type OperationId = string;

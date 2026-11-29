@@ -74,6 +74,13 @@
       "maxItems": 50,
       "type": "array"
     },
+    "BoundedList19": {
+      "items": {
+        "$ref": "#/$defs/ChatAttachment"
+      },
+      "maxItems": 10,
+      "type": "array"
+    },
     "BoundedList2": {
       "items": {
         "$ref": "#/$defs/HostProfile"
@@ -158,6 +165,55 @@
       },
       "type": "array"
     },
+    "ChatAttachment": {
+      "additionalProperties": false,
+      "properties": {
+        "attachmentId": {
+          "$ref": "#/$defs/ChatAttachmentId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ChatAttachmentKind"
+        },
+        "mime": {
+          "$ref": "#/$defs/ChatName"
+        },
+        "name": {
+          "$ref": "#/$defs/ChatFileName"
+        },
+        "size": {
+          "$ref": "#/$defs/DecimalU64"
+        }
+      },
+      "required": [
+        "attachmentId",
+        "name",
+        "mime",
+        "kind",
+        "size"
+      ],
+      "type": "object"
+    },
+    "ChatAttachmentBeginResult": {
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "ChatAttachmentId": {
+      "maxLength": 32,
+      "minLength": 32,
+      "not": {
+        "pattern": "[^0-9a-f]"
+      },
+      "pattern": "^[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "ChatAttachmentKind": {
+      "enum": [
+        "image",
+        "pdf",
+        "text"
+      ],
+      "type": "string"
+    },
     "ChatCursor": {
       "maxLength": 256,
       "minLength": 1,
@@ -174,6 +230,15 @@
       "pattern": "^[a-z]{1,16}$",
       "type": "string"
     },
+    "ChatFileName": {
+      "maxLength": 512,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u0008\\u000B-\\u001F\\u007F-\\u009F]"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 512
+    },
     "ChatKind": {
       "enum": [
         "api",
@@ -184,6 +249,9 @@
     "ChatMessage": {
       "additionalProperties": false,
       "properties": {
+        "attachments": {
+          "$ref": "#/$defs/BoundedList19"
+        },
         "content": {
           "$ref": "#/$defs/ChatMessageContent"
         },
@@ -245,7 +313,8 @@
         "providerId",
         "model",
         "streamSeq",
-        "createdMs"
+        "createdMs",
+        "attachments"
       ],
       "type": "object"
     },
@@ -1343,6 +1412,7 @@
         "chat.thread.delete",
         "chat.send",
         "chat.stop",
+        "chat.attachment.begin",
         "operation.status",
         "operation.cancel"
       ],
@@ -2446,6 +2516,23 @@
             },
             "params": {
               "$ref": "#/$defs/ChatThreadResult"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.attachment.begin",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatAttachmentBeginResult"
             }
           },
           "required": [

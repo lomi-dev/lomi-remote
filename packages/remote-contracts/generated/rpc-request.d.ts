@@ -186,6 +186,10 @@ export type RpcCall =
       params: ChatStopParams;
     }
   | {
+      method: "chat.attachment.begin";
+      params: ChatAttachmentBeginParams;
+    }
+  | {
       method: "operation.status";
       params: OperationStatusParams;
     }
@@ -249,7 +253,13 @@ export type ChatPermissions = "read-only" | "edit" | "full";
 export type ChatProviderId = string;
 export type ChatTitle = string;
 export type ChatWorkspaceMode = "project" | "private";
+export type ChatAttachmentId = string;
+/**
+ * @maxItems 10
+ */
+export type BoundedList4 = ChatAttachmentId[];
 export type ChatText = string;
+export type ChatFileName = string;
 export type RequestId = string;
 export type TimeoutMs = number;
 export type RequestKind = "request";
@@ -542,12 +552,18 @@ export interface ChatThreadDeleteParams {
   threadId: ChatThreadId;
 }
 export interface ChatSendParams {
+  attachments: BoundedList4;
   expectedRevision: DecimalU64;
   operationId: OperationId;
   text: ChatText;
   threadId: ChatThreadId;
 }
 export interface ChatStopParams {
+  threadId: ChatThreadId;
+}
+export interface ChatAttachmentBeginParams {
+  name: ChatFileName;
+  size: DecimalU64;
   threadId: ChatThreadId;
 }
 export interface OperationStatusParams {

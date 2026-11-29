@@ -1,0 +1,148 @@
+{
+  "$defs": {
+    "ChatAttachment": {
+      "additionalProperties": false,
+      "properties": {
+        "attachmentId": {
+          "$ref": "#/$defs/ChatAttachmentId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ChatAttachmentKind"
+        },
+        "mime": {
+          "$ref": "#/$defs/ChatName"
+        },
+        "name": {
+          "$ref": "#/$defs/ChatFileName"
+        },
+        "size": {
+          "$ref": "#/$defs/DecimalU64"
+        }
+      },
+      "required": [
+        "attachmentId",
+        "name",
+        "mime",
+        "kind",
+        "size"
+      ],
+      "type": "object"
+    },
+    "ChatAttachmentId": {
+      "maxLength": 32,
+      "minLength": 32,
+      "not": {
+        "pattern": "[^0-9a-f]"
+      },
+      "pattern": "^[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "ChatAttachmentKind": {
+      "enum": [
+        "image",
+        "pdf",
+        "text"
+      ],
+      "type": "string"
+    },
+    "ChatFileName": {
+      "maxLength": 512,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u0008\\u000B-\\u001F\\u007F-\\u009F]"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 512
+    },
+    "ChatName": {
+      "maxLength": 256,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u0008\\u000B-\\u001F\\u007F-\\u009F]"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 256
+    },
+    "DecimalU64": {
+      "maxLength": 20,
+      "not": {
+        "pattern": "[^0-9]"
+      },
+      "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0}|18446744073709551615)$",
+      "type": "string"
+    },
+    "ErrorCode": {
+      "enum": [
+        "INVALID_ARGUMENT",
+        "AUTH_REQUIRED",
+        "SCOPE_DENIED",
+        "WORKSPACE_UNSHARED",
+        "REPOSITORY_EXECUTION_REQUIRED",
+        "PROTECTED_PATH",
+        "RESOURCE_NOT_FOUND",
+        "OPERATION_NOT_FOUND",
+        "STALE_EPOCH",
+        "REVISION_CONFLICT",
+        "FILE_CHANGED",
+        "IDEMPOTENCY_CONFLICT",
+        "HOST_BUSY",
+        "CHAT_BUSY",
+        "CONTROL_REQUIRED",
+        "CONTROL_REVOKED",
+        "SESSION_EXITED",
+        "RESYNC_REQUIRED",
+        "DIRECTORY_NOT_EMPTY",
+        "CREDENTIALS_REQUIRED",
+        "GIT_IDENTITY_REQUIRED",
+        "UNSUPPORTED_CAPABILITY",
+        "OUTCOME_UNKNOWN",
+        "OPERATION_EXPIRED",
+        "UPDATE_REQUIRED",
+        "RESOURCE_EXHAUSTED",
+        "FRESHNESS_REQUIRED",
+        "SERVICE_UNAVAILABLE",
+        "DEADLINE_EXCEEDED"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The only message the Host sends on an upload `transfer` stream, right before it closes it.",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "attachment": {
+          "$ref": "#/$defs/ChatAttachment"
+        },
+        "type": {
+          "const": "done",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "attachment"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "type": {
+          "const": "failed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "code"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "ChatUploadFrame"
+}

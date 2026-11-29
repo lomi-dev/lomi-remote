@@ -201,6 +201,10 @@ export type RpcResult =
       params: ChatThreadResult;
     }
   | {
+      method: "chat.attachment.begin";
+      params: ChatAttachmentBeginResult;
+    }
+  | {
       method: "operation.status";
       params: OperationReceipt;
     }
@@ -312,6 +316,7 @@ export type Method =
   | "chat.thread.delete"
   | "chat.send"
   | "chat.stop"
+  | "chat.attachment.begin"
   | "operation.status"
   | "operation.cancel";
 export type OperationParameterHash = string;
@@ -434,6 +439,13 @@ export type ChatWorkspaceMode = "project" | "private";
  * @maxItems 200
  */
 export type BoundedList17 = ChatThread[];
+export type ChatAttachmentId = string;
+export type ChatAttachmentKind = "image" | "pdf" | "text";
+export type ChatFileName = string;
+/**
+ * @maxItems 10
+ */
+export type BoundedList19 = ChatAttachment[];
 export type ChatMessageContent = string;
 export type ChatMessageId = string;
 export type ChatRole = "user" | "assistant";
@@ -735,6 +747,7 @@ export interface ChatThreadGetResult {
   thread: ChatThread;
 }
 export interface ChatMessage {
+  attachments: BoundedList19;
   content: ChatMessageContent;
   createdMs: DecimalU64;
   error?: DisplayText | null;
@@ -748,6 +761,13 @@ export interface ChatMessage {
   streamSeq: DecimalU64;
   truncated: boolean;
 }
+export interface ChatAttachment {
+  attachmentId: ChatAttachmentId;
+  kind: ChatAttachmentKind;
+  mime: ChatName;
+  name: ChatFileName;
+  size: DecimalU64;
+}
 export interface ChatSubscribeResult {
   subscriptionId: SubscriptionId;
 }
@@ -760,6 +780,7 @@ export interface ChatSendResult {
   thread: ChatThread;
   user: ChatMessage;
 }
+export interface ChatAttachmentBeginResult {}
 export interface RemoteError {
   code: ErrorCode;
   details: ErrorDetails;

@@ -63,6 +63,42 @@
       "maxItems": 200,
       "type": "array"
     },
+    "BoundedList9": {
+      "items": {
+        "$ref": "#/$defs/ChatAttachmentId"
+      },
+      "maxItems": 10,
+      "type": "array"
+    },
+    "ChatAttachmentBeginParams": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/ChatFileName"
+        },
+        "size": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ChatThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "name",
+        "size"
+      ],
+      "type": "object"
+    },
+    "ChatAttachmentId": {
+      "maxLength": 32,
+      "minLength": 32,
+      "not": {
+        "pattern": "[^0-9a-f]"
+      },
+      "pattern": "^[0-9a-f]{32}$",
+      "type": "string"
+    },
     "ChatCursor": {
       "maxLength": 256,
       "minLength": 1,
@@ -78,6 +114,15 @@
       "minLength": 1,
       "pattern": "^[a-z]{1,16}$",
       "type": "string"
+    },
+    "ChatFileName": {
+      "maxLength": 512,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u0008\\u000B-\\u001F\\u007F-\\u009F]"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 512
     },
     "ChatLevel": {
       "description": "Owner-granted Chat AI level of one workspace. `Off` is the default: nothing\nchat-related enters the ceiling or the publication.",
@@ -136,6 +181,9 @@
     "ChatSendParams": {
       "additionalProperties": false,
       "properties": {
+        "attachments": {
+          "$ref": "#/$defs/BoundedList9"
+        },
         "expectedRevision": {
           "$ref": "#/$defs/DecimalU64"
         },
@@ -153,7 +201,8 @@
         "operationId",
         "threadId",
         "expectedRevision",
-        "text"
+        "text",
+        "attachments"
       ],
       "type": "object"
     },
@@ -4393,6 +4442,23 @@
             },
             "params": {
               "$ref": "#/$defs/ChatStopParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.attachment.begin",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatAttachmentBeginParams"
             }
           },
           "required": [
