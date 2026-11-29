@@ -28,7 +28,6 @@ barrier, peer cutoff) is unchanged. It still calls the same four
 | `heartbeat` | HTTP | answered locally: same runtime, `lease_ms` = relay-confirmed lease left (at least 5 s, else HTTP), `freshness_ms` 5000 |
 | `runtime_get` | HTTP, always | HTTP, except `runtime_get_cached`, used only by the read right after a worker-unit rotation (see below) |
 | `publication` | HTTP | chunked `publication.put` CALLs, same single-attempt rule |
-| `pairing_pending`, `channel_pending` | HTTP | "nothing pending" without a request, unless a wake hint is set |
 
 Consequences:
 
@@ -57,7 +56,7 @@ confirmed. A heartbeat is answered from the link only if the last one is at most
 after the event was *received*; the relay sends the event when the feed was
 confirmed within its last 5 s, so measured from the relay's own confirmation the
 bound is up to 13 s, not 8 s (the plan's 8 s is the Host-side silence rule for
-tunnels, which P3 applies). A link that hears nothing for 15 s is closed and
+tunnels, `TUNNEL_FRESH_MAX`, which the tunnel engine applies). A link that hears nothing for 15 s is closed and
 reconnected (half-open). When the feed lapses or the link drops, the next
 heartbeat is a normal HTTP heartbeat with the server's own freshness.
 
@@ -74,9 +73,9 @@ heartbeat (its `lease_ms`). Heartbeats and runtime reads are synthesized only
 while at least 5 s of confirmed lease is left (the DTO needs
 `freshness_ms <= lease_ms`); otherwise they go to HTTP.
 
-Server contract needed (not yet emitted by the relay; until it is, a Host falls
-back to one HTTP heartbeat about every 25 s): the host-link `authority.fresh`
-EVENT data gains `leaseRemainingMs` (decimal string): milliseconds left on
+Server contract (emitted by the relay since `auth-app` `99e3105`; a relay that does not
+send it makes the Host fall back to one HTTP heartbeat about every 25 s): the host-link
+`authority.fresh` EVENT data carries `leaseRemainingMs` (decimal string): milliseconds left on
 `host_runtime.leaseExpiresAt` as of the relay's last *successful* batched
 presence write, computed at emission, and `"0"` (or absent) when no write
 succeeded within the last write interval plus retry (`presenceWriteMs + 3 s`).
@@ -95,29 +94,6 @@ knows. The sequence comes from READY, advances with our own acknowledged
 publications, and is cleared by any non-Ok link publication (including a caller
 giving up after the final chunk) and by every HTTP publication while a link
 exists; any real HTTP runtime read restores it.
-
-### Peer activity keeps heartbeats on HTTP (until P3)
-
-Pairing and channel routes (pending, get, decision, admission, ticket) still
-require the server's 5 s freshness, and the relay's batched availability write
-leaves gaps in it (it only covers 5 s of every `REMOTE_RELAY_PRESENCE_WRITE_MS`).
-So, from a wake hint or any peer-scope HTTP call until 30 s after the last one,
-heartbeats and runtime reads go to HTTP again, and a hinted pending read waits
-(its hint is kept) until an HTTP heartbeat has succeeded in the last 3 s. Cold
-latency therefore grows by up to one heartbeat period (measured: first channel
-admission 2.07 s against 1.33 s on HTTP; later ones 1.4 s). Every connect sets both wake hints, so the first pending read after each
-(re)connect opens a 30 s window of HTTP heartbeats; after that an idle Host is
-out of the mode, an active one behaves as before. Removing it is part
-of P3 (channels over the link).
-
-### Pending reads (wake hints)
-
-`channel.pending` / `pairing.pending` set a flag. The next pending read hits
-HTTP once (and again until the server answers an empty list, so a proposal that
-was fetched but not yet handled is never forgotten); with no flag the read
-returns an empty list locally. Both flags are set on every connect. The actor's
-own cadence (500 ms) is unchanged, so discovery latency is the same as today;
-only the requests are gone.
 
 ### Publication
 
@@ -234,21 +210,13 @@ check stays with desktop CI.
 
 ## Not changed / not covered
 
-- Channels, tickets and admission stay HTTP and relay data channels (P3).
-- `device.revoked`, `devices.changed` and `circuit.*` events are ignored. The
-  Host does not learn a device revocation from pending reads. It relies on what
-  it relies on today: the per-connection pairing refresh while a channel is
-  established (HTTP, so those calls also keep the peer window open), grant expiry,
-  and the server refusing new pairings/channels of a revoked device. A device
-  revoked while no channel exists is therefore noticed at its next attempt; P3
-  reconciles the full device list at every uplink connect. `host.revoked` closes
-  the link; the next heartbeat is HTTP and hits the existing revocation handling.
-- Legacy readers of the server's freshness (web inventory "online") see an
-  uplink Host as live for 5 s of every `REMOTE_RELAY_PRESENCE_WRITE_MS`; the local
-  stack was run with 5000 so the e2e does not hit a gap. Clients move to
-  `presence` events in P2.17-P2.19.
-- The actor's own wake-ups (heartbeat tick, 500 ms peer cadence) still run
-  locally; they no longer make requests.
+- The Host's HTTP `heartbeat`, `publication` and `runtime` routes remain as the fallback
+  whenever the uplink is off, down, stale or not matching the binding.
+- Revocations arrive as `device.revoked`, `devices.changed` and `host.revoked` events and are
+  applied by the tunnel engine and the consent roster (`uplink.rs`, `apply_device`); see
+  `docs/specs/identity-consent.md`. Channels, pairings and their wake hints no longer exist.
+- The actor's own wake-ups (heartbeat tick, 500 ms cadence) still run locally; they no longer
+  make requests.
 
 ## Token hygiene
 

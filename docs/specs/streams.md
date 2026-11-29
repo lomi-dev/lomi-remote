@@ -1,0 +1,139 @@
+# Streams
+
+Host service: `crates/lomi-host/src/unix/tunnel_service.rs`. Only `directory` and `terminal`
+are binary postcard; `rpc` (stream 0), `chat`, `files.watch` and the transfer announcements
+are JSON. Every rpc request, stream open and control message passes the one authorization
+check ([identity-consent.md](identity-consent.md)). A stream whose workspace is unshared, whose
+grant is revoked or whose session ended is reset (404/401).
+
+## rpc (stream 0)
+
+`RpcEnvelope {requestId, timeoutMs (1..120000 ms), workspaceId?, call}`; answers are `result`,
+`error` or a transfer answer. The method catalog (`lomi-remote-protocol/src/lib.rs:262-311`)
+covers terminal lifecycle (`terminal.create|split|rename|move|close|restart`), files
+(`list stat read searchNames create mkdir rename remove`), Git
+(`repositories status diff log show stage unstage commit fetch push pull`) and chat
+(`providers`, `threads.list`, `thread.get|create|update|setPermissions|delete`, `send`, `stop`,
+`attachment.begin`). Terminal input, resize and lease messages are not rpc; they are messages
+on the `terminal` stream. `operationId`, receipts and the error code set are unchanged; a
+request unanswered when the tunnel closes is `outcomeUnknown` and is never resent.
+Concurrency per tunnel and workspace: 4 reads and 1 mutation (`MAX_READS`); 16 calls per
+tunnel, 32 per device, 64 per Host.
+
+## directory
+
+Host opens it first (stream 2) after `Welcome`. Postcard `DirectoryMessage`
+(`lomi-remote-protocol/src/tunnel.rs:878-1000`): the first message is `Snapshot {seq, host,
+workspaces}`; each later one is `Change {seq, Workspace(w) | Removed(id)}` replacing or
+removing a whole workspace entry, so the device needs no diff logic. A `Snapshot` may repeat
+(it replaces everything and continues `seq`).
+
+- `host`: `name`, `platform`, `version`, `direct` (endpoints, [direct-path.md](direct-path.md)).
+- `DirectoryWorkspace`: `id`, `epoch`, `context` (`runtimeId`, `runtimeGeneration`,
+  `hostAccessEpoch`, `grantRevision`: what rpc calls carry), `name`, `capabilities` (this
+  device's, limited by the control confirmation), `tabs` (name and layout of panes/splits,
+  depth at most 16), `terminals`, `chats`.
+- `terminals[]`: `paneId`, `tabId`, `title`, `state`, `sessionEpoch` (none without a live
+  session), `lastActivityAt` (Unix ms of last input or output, rounded to 1 s, 0 without a
+  live session).
+- `chats[]`: `threadId`, `title`, `provider`, `model`, `mode`, `state` (`Idle|Generating|Error`;
+  `Error` = last reply failed), `lastActivityAt`. Most recently active first, at most 50 per
+  workspace (`DIRECTORY_CHATS`). So the session list renders without opening a stream.
+- Rebuilt at the 250 ms housekeeping tick when the Host projection revision or the chat
+  revision moved, otherwise every 2 s (`DIRECTORY_EVERY`). A device that does not read it
+  (8 queued messages) later receives the whole difference.
+
+**Core cache.** `directory.applyHostDirectory` stores the chats and terminals of each cached
+workspace (skipped if the workspace epoch differs); `directory.snapshot` returns them as
+`workspaces[].chats` and `.terminals`; the sealed blob keeps them (optional keys, no version
+bump). Metadata only, never content. Cached directories are shown before any tunnel exists.
+
+## terminal
+
+`OPEN {workspaceId, paneId, sessionEpoch, cols, rows, afterSeq?}` (device). Messages are
+postcard `TerminalHostMessage` / `TerminalClientMessage` (`terminal_wire.rs`), one per
+logical message.
+
+| Host to device | Meaning |
+| --- | --- |
+| `Snapshot` | dimensions, cursor/modes, style table, both buffers as runs (`Text`, `Fill`, `Cells`) |
+| `Delta` | `seq`, changed runs per buffer, scroll (`dropFront`), meta; self-contained style table |
+| `Exit`, `Control {version, controlled}` | process end; lease changed hands |
+| `Resync {reason}` | client fell behind or state invalid; a fresh `Snapshot` follows |
+| `Lease`, `Released`, `InputAck`, `ResizeAck`, `Error {code}` | replies, in order |
+
+Device to Host: `Input {inputSeq, bytes <= 16384}`, `Resize`, `Claim`, `Renew`, `Release`.
+There is no ack message: stream credit is the acknowledgement. `OPEN` and the first `Claim`
+may be sent back to back; the Host applies the OPEN size with the claim and holds the claim
+until the snapshot is out. A client cursor resumes only at the model's current `seq`.
+
+- **Model on the Host.** One terminal model per session; all clients see the same state
+  (`lomi-terminal-state`). Clients hold no palette state.
+- **Coalescing.** PTY bytes arriving within 4 ms of the previous delta wait for its end, so
+  a burst costs one delta per window; a quiet start flushes at once; a batch is at most 48 KiB
+  (`COALESCE`, `BATCH_MAX`, `lomi-terminal/src/lib.rs:465-470`).
+- **Cell budget.** The model keeps at most 32 768 cells over both buffers and history:
+  `(2 * rows + history) * cols <= 32768` with rows 2..256, cols 2..512, history at most 4096
+  (`lomi-terminal-state/src/lib.rs:26,189-200`). A large view keeps its size and loses
+  scrollback instead: `fit_history` trims history to `32768 / cols - 2 * rows` (a view with
+  `2 * rows * cols > 32768` is refused). Wire messages are validated against the same bound
+  (`MAX_CELLS`) and a 1 MiB message cap.
+- **Slow client.** The per-subscriber backlog is 1 MiB (`ATTACHMENT_BYTES`); beyond it the
+  subscriber gets `Resync {subscriber_overflow}` and a fresh snapshot. Resync reasons:
+  `gap`, `stale_cursor`, `workspace_epoch_changed`, `runtime_changed`, `session_epoch_changed`,
+  `profile_changed`, `subscriber_overflow`, `watch_overflow`, `snapshot_invalid`,
+  `assembly_timeout`.
+- **Lease.** One writer per terminal; a stream holds at most one lease; TTL 5 s
+  (`LEASE_TTL`), renewed by `Renew`. A lease needs the control level; without confirmation
+  the Host starts the D5 prompt.
+- **Decoding in clients.** `terminal.decode` in the core turns a Host message into flat
+  little-endian u32 words plus a UTF-8 blob (layout in `crates/lomi-remote-core/README.md`),
+  `terminal.encode` builds client messages. No JSON on the render path.
+
+## chat
+
+`OPEN {workspaceId, threadId, after?: {messageId, streamSeq}}`. Frames are JSON
+`ChatStreamFrame` (`lomi-remote-protocol/src/chat.rs`): `snapshot` (message parts, state,
+`streamSeq`), `delta`, `message`, `thread`, `threadDeleted`, `resync`. Resume sends a
+snapshot of the running message then deltas; the prompt is never resent. Backlog limit 128
+frames or 1 MiB (`QUEUE_FRAMES`, `QUEUE_BYTES`, `remote_chat.rs:46-47`), then `resync`.
+Text per frame at most 12 KiB, a `chat.send` text 64 KiB, a stored message copy 512 KiB.
+
+Actions are rpc with `operationId`: `chat.send`, `chat.stop`, create/update/delete.
+`chat.thread.setPermissions {operationId, threadId, expectedRevision, permissions}` sets the
+mode (`read-only|edit|full`) and every device gets a `thread` event. Raising needs the
+mode's `chat.permissions.*` right and the workspace ceiling (`SCOPE_DENIED`); lowering needs
+`chat.send`. A running reply gives `CHAT_BUSY`; an API thread stays `read-only`.
+`chat.thread.update` may change the model of a CLI thread between replies.
+
+**Providers.** `chat.providers` lists CLI providers and API providers (`ChatKind::Api|Cli`,
+OpenAI-compatible instances). API keys sit in the Host's secret storage; no method returns
+a key and errors are redacted. Execution stays on the Host. Rates: 20 sends per minute,
+30 thread creations per hour, 60 attachment announcements per minute.
+
+**Attachments** go over `transfer`, not rpc: `chat.attachment.begin {threadId, name, size}`
+(same checks as `chat.send`; `size` 1..8 MiB) returns a request id; the device opens
+`transfer {requestId}` within 60 s, sends exactly `size` bytes in messages of at most
+32 KiB (`TRANSFER_CHUNK`); the Host sniffs the type, stores the file and answers one
+`ChatUploadFrame` (`done {attachment}` or `failed {code}`) and closes. Type limits: image
+10 MB, PDF 20 MB, text 512 KB (`lomi-chat/src/attachments.rs`), at most 10 per message,
+4 uploads at once per tunnel, an idle upload is reset after 30 s (408), 2 GiB per profile
+(`RESOURCE_EXHAUSTED` past it). Unsent uploads are deleted after 24 h or with the thread.
+The CLI sees only a per-thread folder of hardlinks.
+
+**Push hook.** When a reply ends, the Host posts a content-free event (workspace id and an
+opaque dedupe key; never text, title or Host name) to `POST /v2/remote/hosts/{id}/push/events`
+(`lomi-host-http/src/push.rs`). Best effort: queue 16, 12 per minute, events older than
+60 s dropped, no retry, only while the actor offers a credential.
+
+## files.watch, files and Git
+
+`files.watch` is a JSON `FileWatchFrame` stream (`ack` first at `throughSeq` 0, `invalidated`,
+`resyncRequired`); the Host checks the watch on its own 1 s fingerprint timer. Files and Git
+methods are the rpc catalog, unchanged. Results of `files.read`, `git.diff`, `git.show` that
+serialize to at most 16 KiB (`TRANSFER_INLINE_MAX`) are an ordinary inline `result`. Larger
+ones answer with `RpcTransferResponse {transferStream, transferBytes, result}` whose bulk
+field is empty; the Host opens a `transfer` stream (OPEN carries the request id), sends the
+payload in messages of at most 32 KiB (JSON array of `GitDiffFile` for Git, raw bytes for
+files), then closes. A transfer carries at most 8 MiB (`TRANSFER_MAX`). Limits: file preview
+1 MiB, list page 200 entries, 4 parallel transfers.

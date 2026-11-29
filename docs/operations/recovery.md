@@ -29,10 +29,12 @@ Use `lomiremote login status --json` and `lomiremote doctor --json` for bounded
 diagnostics. Diagnostics must not be used as an alternate authorization path.
 
 For a lost host, revoke its host authorization from the account's device/host
-management interface. For a lost consumer, revoke that consumer window or its
-parent account session. A window revoke does not create another identity or
-restore its grants. If the account is compromised, use the account's global
-revocation control as well; local unshare alone cannot revoke other hosts.
+management interface. For a lost phone, browser profile or desktop install,
+revoke that device (`lomiremote devices revoke`, or `DELETE /remote/devices/{id}`
+on the account API). Revoking a device closes its tunnels and removes its grant
+on every Host of the account; it does not restore anything for another device.
+If the account is compromised, use the account's global revocation control as
+well; local unshare alone cannot revoke other hosts.
 
 During publication uncertainty, existing connections fail closed until Cloud
 acknowledges the current state. Do not change this to queued writes or automatic
