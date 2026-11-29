@@ -176,10 +176,10 @@
     "wasmPackages": {
       "remoteCore": {
         "README.md": "2cc409e5ea89aeaf139b167dff8f94d3c29215ba44f339623e6197b1ce512ff7",
-        "generated/provenance.json": "05f4408486c27b5549f66c3e7b100897962205de546838d5ddad3197791db9e1",
+        "generated/provenance.json": "60f33df503345045722521e6c2d6e15ed399915f7ca03da7e93980146bc6b426",
         "generated/remote_core.d.ts": "da12c1d8df8bfe993ef9d0e562202a157f53dd7b116608d457a15569cf473aa6",
         "generated/remote_core.js": "cde2538dfb90f60ec4f83050bec08fd2139477686a2b5734fcd2618b8af65393",
-        "generated/remote_core_bg.wasm": "47abe19d1546e7e4403509ce145ffc3edaa500c6d8c3188602d0bb4328de7054",
+        "generated/remote_core_bg.wasm": "1536e151bd4c45ec91fdb4d0369ef5e3bf98ae51257054dc62236aa370950a97",
         "generated/remote_core_bg.wasm.d.ts": "af3b384f6d97e08d9a15dfeeb1622562139ebedf4bc8ad110f673fe08f14f222",
         "package.json": "b9b621564ea100c46939361182edb8f2c5cd906e9aea5db097f59c33a4378a35",
         "scripts/build.mjs": "98694af14e183f25ec5a3ad254013a30700bae337581dd3cab984a7e4cf633d9",
@@ -190,11 +190,11 @@
     },
     "rustRemoteCore": {
       "Cargo.toml": "0a0bed1e6ff68d8f70be3f0943f98fb4c2c67876a24be73bb37d1a6b32089176",
-      "README.md": "c13a9eadbad8e01d8f0b0a541eb48e4198aa73a22653f7c26f7a899a92ff3d66",
+      "README.md": "6dace066ba40228c44f6e9a0f146c76c7b181249c08437527b06e28e62a664a9",
       "include/LomiRemoteCoreFFI.h": "08cf24b5ef55767b4ce9a27d2aee6b93d601fc26bcc821a575f49280c97a80c8",
       "include/module.modulemap": "b77a4c07bbc159f258448347cbe913b0f071e96722ec7ed3e1007619a04160ce",
-      "src/bridge.rs": "515717d15bc560e46a091d7b07c9264f0a86fa40fcca398eb340ae0945a5112d",
-      "src/directory.rs": "fed575f3a1d6d8f78c3756be7098bee01a0223718ad57ba0da4b7a9ea72cee88",
+      "src/bridge.rs": "ae1a2712655c9181d074386671fc8eca8f859cbcffbaff43ff77a6494fc3c57f",
+      "src/directory.rs": "4b152d97e9d05f89916225779bf0f486bea8ccb0b991fe07e9d21b72d41a1793",
       "src/ffi.rs": "a53f01793f0b9babb365e32531fcb1c93072cb2a29d3129e2b3b01832adc8b8c",
       "src/frame.rs": "b7ab63ee43b4bac59d284eefb3b122c73c44b113de4ba1121aa6a2471c2781c6",
       "src/json.rs": "5e56873f9cb4daecebfd874a34878d09c32911409614b9f40436194bbf678080",
@@ -204,11 +204,11 @@
       "src/terminal.rs": "fca1d611b158abdbdcc0a64b5ff856d1bec290be990d28134b3f1bbc81c75c3d",
       "src/tunnel.rs": "428c91a0b41ad701edcda9820483d4e1d9fc650a161517537d08152a5eb39324",
       "test-vectors/PROVENANCE.md": "d5caf451061b4c8fe64f135ea4f9eb582af554646b11764cf4c1ddc1d1783b93",
-      "test-vectors/core-scenarios.v1.json": "ff7f4da40ba901be33044c052f5ac164d8598175c8909467cff39aae4b0be976",
+      "test-vectors/core-scenarios.v1.json": "afbc109b97e0f75dbd016421a05ef595e6ea33dffab1feb1f818430d73357f0d",
       "test-vectors/relay-frames.v1.json": "cdb06aa8fdfb6833220263a8fe399c17a3c0dac022f991e8d7cf19b60b1f171a",
       "tests/device.rs": "42747ddb0208d3f40dc146774ad6cb0b507093940e04d4e00a7234017ad4bb38",
-      "tests/directory.rs": "922064c0f1e1e9f8b50df0d28d8f02016da4c792966b26a7dca71fe1a3a105f4",
-      "tests/directory_message.rs": "ff4e7974ec935dfcec3913ac247f96af625bfc46f3f56cb297ff4d375d165252",
+      "tests/directory.rs": "e1e1de0ce35d190e7a85eb9e5d45ab7b3341485b6cfc3ee4455176aa933f0ee8",
+      "tests/directory_message.rs": "fff38e917eb067ab31edf205ccb4a8d92325ece9fa4792c198ff089443f2f05d",
       "tests/link_scenarios.rs": "10ce2cd93057b83aae3e5707e32f5d178f2484a6a76e9ae23732a5b998f30c23",
       "tests/session_request.rs": "0d74dad42dd37546b998fbe0f723b3801537c57d94cee83aa9618d7ce52e5bfe",
       "tests/shared_vectors.rs": "3e7c4dd63eb514b0ad7054feb36a14917cbc152d9d860fe2ce02b4a742c2c298",
@@ -400,10 +400,10 @@
       "remote-core-wasm": {
         "canonical": {
           "README.md": "2cc409e5ea89aeaf139b167dff8f94d3c29215ba44f339623e6197b1ce512ff7",
-          "generated/provenance.json": "05f4408486c27b5549f66c3e7b100897962205de546838d5ddad3197791db9e1",
+          "generated/provenance.json": "60f33df503345045722521e6c2d6e15ed399915f7ca03da7e93980146bc6b426",
           "generated/remote_core.d.ts": "da12c1d8df8bfe993ef9d0e562202a157f53dd7b116608d457a15569cf473aa6",
           "generated/remote_core.js": "cde2538dfb90f60ec4f83050bec08fd2139477686a2b5734fcd2618b8af65393",
-          "generated/remote_core_bg.wasm": "47abe19d1546e7e4403509ce145ffc3edaa500c6d8c3188602d0bb4328de7054",
+          "generated/remote_core_bg.wasm": "1536e151bd4c45ec91fdb4d0369ef5e3bf98ae51257054dc62236aa370950a97",
           "generated/remote_core_bg.wasm.d.ts": "af3b384f6d97e08d9a15dfeeb1622562139ebedf4bc8ad110f673fe08f14f222",
           "package.json": "b9b621564ea100c46939361182edb8f2c5cd906e9aea5db097f59c33a4378a35",
           "scripts/build.mjs": "98694af14e183f25ec5a3ad254013a30700bae337581dd3cab984a7e4cf633d9",
@@ -414,10 +414,10 @@
         "snapshot": {
           "generated/remote_core.d.ts": "da12c1d8df8bfe993ef9d0e562202a157f53dd7b116608d457a15569cf473aa6",
           "generated/remote_core.js": "cde2538dfb90f60ec4f83050bec08fd2139477686a2b5734fcd2618b8af65393",
-          "generated/remote_core_bg.wasm": "47abe19d1546e7e4403509ce145ffc3edaa500c6d8c3188602d0bb4328de7054",
+          "generated/remote_core_bg.wasm": "1536e151bd4c45ec91fdb4d0369ef5e3bf98ae51257054dc62236aa370950a97",
           "generated/remote_core_bg.wasm.d.ts": "af3b384f6d97e08d9a15dfeeb1622562139ebedf4bc8ad110f673fe08f14f222",
           "package.json": "0c21ca9606c9333c8430a1aa5b3738d4b7a870fdaff50d912143a87fc4b22fde",
-          "snapshot-manifest.json": "92c858a20d7a1c4a5c4e7513624edafa209eb7b6f1da46907bbaa7c1eef361a2",
+          "snapshot-manifest.json": "a22b86ba1f3c9130b948abef5e7c3a185caca18dc9bf9e7db9d79f63ac85fede",
           "src/index.d.ts": "5f7833c579878553c93d2a50b272077b42af82c88fc465f5d4b0086e4dda0db9",
           "src/index.mjs": "23cdfdfef3761e46c1b5e78a4c6a091b59372f66ef6b3e59e3d676a25e62438c"
         }
