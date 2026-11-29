@@ -4,14 +4,15 @@ use super::{
     Coordinator,
     tunnel_consent::{Approval, Kind, Notice},
 };
+use lomi_host_http::uplink;
 use lomi_host_store::DeviceGrant;
 use lomi_remote_crypto::Permissions;
 use lomi_remote_protocol::{
     DecimalU64,
     ipc::{
         LocalCall, LocalDeviceApproval, LocalDeviceGrant, LocalDeviceLevel, LocalDeviceNotice,
-        LocalDeviceNoticeKind, LocalDeviceReason, LocalDeviceText, LocalDevices, LocalError,
-        LocalResult,
+        LocalDeviceNoticeKind, LocalDeviceReason, LocalDeviceText, LocalDevices, LocalDirectStatus,
+        LocalError, LocalResult,
     },
     rpc::BoundedList,
 };
@@ -102,6 +103,29 @@ impl Coordinator {
             pending: BoundedList(consent.pending().iter().map(approval).collect()),
         })
     }
+    /// `direct.status` and `direct.set`: the direct listener's switch (stored) and what it serves.
+    pub(super) fn direct_call(&self, call: LocalCall) -> Result<LocalResult, LocalError> {
+        let consent = self.consent()?;
+        if let LocalCall::DirectSet(s) = &call {
+            if !consent.set_direct_enabled(s.enabled) {
+                return Err(LocalError::Unavailable);
+            }
+            uplink::direct_set_enabled(s.enabled);
+        }
+        let live = uplink::direct_status();
+        Ok(LocalResult::Direct(LocalDirectStatus {
+            enabled: consent.direct_enabled(),
+            listening: live.as_ref().is_some_and(|s| s.port.is_some()),
+            port: live.as_ref().and_then(|s| s.port),
+            addresses: BoundedList(
+                live.as_ref()
+                    .map(|s| s.addresses.iter().map(ToString::to_string).collect())
+                    .unwrap_or_default(),
+            ),
+            connections: live.map_or(0, |s| s.connections as u16),
+        }))
+    }
+
     /// Only called for the `devices.*` variants.
     pub(super) fn devices_call(&self, call: LocalCall) -> Result<LocalResult, LocalError> {
         let consent = self.consent()?;

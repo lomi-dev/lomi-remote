@@ -1009,6 +1009,16 @@ pub enum LocalDeviceNoticeKind {
 dto!(LocalDeviceModeState {
     mode: LocalDeviceMode
 });
+dto!(LocalDirectState { enabled: bool });
+// `listening` is true while at least one listener is bound; `addresses` are the private and
+// Tailscale addresses it serves (owner-local only: they never go to the server).
+dto!(LocalDirectStatus {
+    enabled: bool,
+    listening: bool,
+    port: Option<u16>,
+    addresses: BoundedList<String, 8>,
+    connections: u16
+});
 // Hex of the device bundle fingerprint (64 chars).
 dto!(LocalDeviceRevoke {
     fingerprint: LocalDeviceText
@@ -1445,6 +1455,10 @@ pub enum LocalCall {
     DevicesModeSet(LocalDeviceModeState),
     #[serde(rename = "devices.notices")]
     DevicesNotices {},
+    #[serde(rename = "direct.status")]
+    DirectStatus {},
+    #[serde(rename = "direct.set")]
+    DirectSet(LocalDirectState),
     #[serde(rename = "rpc")]
     Rpc(Box<RpcRequest>),
     #[serde(rename = "stream.ack")]
@@ -1518,6 +1532,7 @@ pub enum LocalResult {
     Devices(LocalDevices),
     DeviceMode(LocalDeviceModeState),
     DeviceNotices(BoundedList<LocalDeviceNotice, 32>),
+    Direct(LocalDirectStatus),
     Rpc(Box<RpcResponse>),
     StreamAcknowledged(SubscriptionId),
     NativeLease(NativeLease),

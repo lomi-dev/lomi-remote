@@ -497,6 +497,9 @@ impl DeviceConsent {
     pub(super) fn direct_enabled(&self) -> bool {
         self.inner().store().direct_enabled().unwrap_or(true)
     }
+    pub(super) fn set_direct_enabled(&self, on: bool) -> bool {
+        self.inner().store().save_direct_enabled(on).is_ok()
+    }
     pub(super) fn grants(&self) -> Vec<DeviceGrant> {
         self.inner().store().list_grants().unwrap_or_default()
     }

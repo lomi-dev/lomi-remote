@@ -825,6 +825,7 @@ impl Coordinator {
             | LocalCall::DevicesModeGet {}
             | LocalCall::DevicesModeSet(_)
             | LocalCall::DevicesNotices {} => self.devices_call(call),
+            LocalCall::DirectStatus {} | LocalCall::DirectSet(_) => self.direct_call(call),
             LocalCall::ChatThreads(target) => {
                 let project = rpc::owner_call(operation, || {
                     self.owner.workspace(operation, target.workspace_id)

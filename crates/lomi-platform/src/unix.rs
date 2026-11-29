@@ -1517,6 +1517,8 @@ impl LocalClient {
             | (LocalCall::DevicesModeGet {}, R::DeviceMode(_))
             | (LocalCall::DevicesNotices {}, R::DeviceNotices(_)) => true,
             (LocalCall::DevicesModeSet(p), R::DeviceMode(s)) => p == s,
+            (LocalCall::DirectStatus {}, R::Direct(_)) => true,
+            (LocalCall::DirectSet(p), R::Direct(s)) => p.enabled == s.enabled,
             (LocalCall::WorkspaceAdd(p), R::Workspace(w)) => p.name == w.name,
             (LocalCall::WorkspaceImport(p), R::WorkspaceImported(receipt)) => {
                 p.workspace_id == receipt.import_id

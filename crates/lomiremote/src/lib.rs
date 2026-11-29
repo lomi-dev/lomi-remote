@@ -4,6 +4,7 @@ pub mod browser;
 pub mod cli;
 pub mod devices;
 pub mod diagnostics;
+pub mod direct;
 pub mod git_credentials;
 #[cfg(all(target_os = "linux", feature = "linux-setup-handoff"))]
 pub mod linux_selected_install;
