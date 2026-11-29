@@ -5527,10 +5527,19 @@ fn ensure_capacity(
     new_operation: bool,
 ) -> Result<()> {
     let reserved = count(tx, "SELECT COALESCE(sum(reserved),0) FROM operations")?;
-    if reserved + events > limits.events
-        || (new_operation && count(tx, "SELECT count(*) FROM operations")? >= limits.operations)
-    {
+    if reserved + events > limits.events {
         return Err(StoreError::ResourceExhausted);
+    }
+    if new_operation && count(tx, "SELECT count(*) FROM operations")? >= limits.operations {
+        // Receipts are idempotency records; drop the oldest settled ones. Rows
+        // still holding reserved event capacity are in flight and are kept.
+        tx.execute(
+            "DELETE FROM operations WHERE rowid IN (SELECT rowid FROM operations WHERE reserved=0 ORDER BY rowid LIMIT MAX(1, ?1))",
+            [(limits.operations / 4) as i64],
+        )?;
+        if count(tx, "SELECT count(*) FROM operations")? >= limits.operations {
+            return Err(StoreError::ResourceExhausted);
+        }
     }
     // The journal has no durable consumer: a lagging reader resyncs from the
     // low-watermark. Release the oldest rows instead of refusing the mutation;
@@ -7304,6 +7313,38 @@ mod chat_level_tests {
         let current = store.events_after(lagging.low_watermark).unwrap();
         assert!(!current.resync_required);
         assert_eq!(current.events.len(), lagging.events.len());
+    }
+
+    #[test]
+    fn full_operation_table_drops_the_oldest_settled_receipts() {
+        let dir = Dir::new();
+        let root = Dir::new();
+        let limits = Limits {
+            operations: 8,
+            ..Limits::default()
+        };
+        let mut store = HostStore::open(&dir.path().join("host.sqlite3"), limits).unwrap();
+        let id = shared_project(&mut store, root.path());
+        let tx = store.db.transaction().unwrap();
+        for n in 0..8 {
+            // Row 0 is in flight (reserved) and must survive.
+            tx.execute(
+                "INSERT INTO operations VALUES('a',?1,?2,'m','h','r','0','0',?3)",
+                params![key(id), n.to_string(), i64::from(n == 0)],
+            )
+            .unwrap();
+        }
+        ensure_capacity(&tx, limits, 1, true).unwrap();
+        let left: i64 = tx
+            .query_row("SELECT count(*) FROM operations", [], |r| r.get(0))
+            .unwrap();
+        assert!(left < 8);
+        let kept: i64 = tx
+            .query_row("SELECT count(*) FROM operations WHERE id='0'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(kept, 1);
     }
 
     #[test]
