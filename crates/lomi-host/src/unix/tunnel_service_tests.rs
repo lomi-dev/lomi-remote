@@ -534,6 +534,9 @@ fn seed_terminal(
         .admit_start_external(&binding, project.state.domain_revision)
         .unwrap();
     let permit = permit.expect("new terminal effect has its permit");
+    // Chat tests run tokio::process in this binary, which leaves a SIGCHLD
+    // handler behind; the in-process PTY spawn requires the default action.
+    lomi_platform::process::initialize_child_ownership().unwrap();
     service
         .spawn(
             session_id,
