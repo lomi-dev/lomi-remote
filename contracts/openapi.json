@@ -1260,11 +1260,20 @@
             "type": "object"
           },
           "DirectoryChatState": {
-            "enum": [
-              "Idle",
-              "Generating"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "Idle",
+                  "Generating"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "Error",
+                "description": "The last reply failed.",
+                "type": "string"
+              }
+            ]
           },
           "DirectoryContext": {
             "description": "`WorkspaceContext` without the workspace id and epoch. A plain struct: `WorkspaceContext` is\ndecoded as a map and cannot travel in postcard.",
@@ -1398,6 +1407,12 @@
           },
           "DirectoryTerminal": {
             "properties": {
+              "lastActivityAt": {
+                "description": "Unix milliseconds of the last output or input, rounded to 1 s; 0 while there is no live\nsession.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "paneId": {
                 "$ref": "#/components/schemas/DirectoryMessage/$defs/PaneId"
               },
@@ -1426,7 +1441,8 @@
               "paneId",
               "tabId",
               "title",
-              "state"
+              "state",
+              "lastActivityAt"
             ],
             "type": "object"
           },
@@ -1725,11 +1741,20 @@
             "type": "object"
           },
           "DirectoryChatState": {
-            "enum": [
-              "Idle",
-              "Generating"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "Idle",
+                  "Generating"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "Error",
+                "description": "The last reply failed.",
+                "type": "string"
+              }
+            ]
           },
           "DirectoryContext": {
             "description": "`WorkspaceContext` without the workspace id and epoch. A plain struct: `WorkspaceContext` is\ndecoded as a map and cannot travel in postcard.",
@@ -1839,6 +1864,12 @@
           },
           "DirectoryTerminal": {
             "properties": {
+              "lastActivityAt": {
+                "description": "Unix milliseconds of the last output or input, rounded to 1 s; 0 while there is no live\nsession.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "paneId": {
                 "$ref": "#/components/schemas/DirectorySnapshot/$defs/PaneId"
               },
@@ -1867,7 +1898,8 @@
               "paneId",
               "tabId",
               "title",
-              "state"
+              "state",
+              "lastActivityAt"
             ],
             "type": "object"
           },
@@ -2175,11 +2207,20 @@
             "type": "object"
           },
           "DirectoryChatState": {
-            "enum": [
-              "Idle",
-              "Generating"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "Idle",
+                  "Generating"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "Error",
+                "description": "The last reply failed.",
+                "type": "string"
+              }
+            ]
           },
           "DirectoryContext": {
             "description": "`WorkspaceContext` without the workspace id and epoch. A plain struct: `WorkspaceContext` is\ndecoded as a map and cannot travel in postcard.",
@@ -2270,6 +2311,12 @@
           },
           "DirectoryTerminal": {
             "properties": {
+              "lastActivityAt": {
+                "description": "Unix milliseconds of the last output or input, rounded to 1 s; 0 while there is no live\nsession.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "paneId": {
                 "$ref": "#/components/schemas/DirectoryUpdate/$defs/PaneId"
               },
@@ -2298,7 +2345,8 @@
               "paneId",
               "tabId",
               "title",
-              "state"
+              "state",
+              "lastActivityAt"
             ],
             "type": "object"
           },
@@ -3491,6 +3539,7 @@
               "chat.subscribe",
               "chat.thread.create",
               "chat.thread.update",
+              "chat.thread.setPermissions",
               "chat.thread.delete",
               "chat.send",
               "chat.stop",
@@ -6092,6 +6141,30 @@
             },
             "pattern": "^[0-9a-f]{32}$",
             "type": "string"
+          },
+          "ChatThreadSetPermissionsParams": {
+            "additionalProperties": false,
+            "properties": {
+              "expectedRevision": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/DecimalU64"
+              },
+              "operationId": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/OperationId"
+              },
+              "permissions": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/ChatPermissions"
+              },
+              "threadId": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/ChatThreadId"
+              }
+            },
+            "required": [
+              "operationId",
+              "threadId",
+              "expectedRevision",
+              "permissions"
+            ],
+            "type": "object"
           },
           "ChatThreadUpdateParams": {
             "additionalProperties": false,
@@ -10124,6 +10197,23 @@
                 "additionalProperties": false,
                 "properties": {
                   "method": {
+                    "const": "chat.thread.setPermissions",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/LocalRequest/$defs/ChatThreadSetPermissionsParams"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
                     "const": "chat.thread.delete",
                     "type": "string"
                   },
@@ -14061,6 +14151,7 @@
               "chat.subscribe",
               "chat.thread.create",
               "chat.thread.update",
+              "chat.thread.setPermissions",
               "chat.thread.delete",
               "chat.send",
               "chat.stop",
@@ -15281,6 +15372,23 @@
                 "additionalProperties": false,
                 "properties": {
                   "method": {
+                    "const": "chat.thread.setPermissions",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/LocalResponse/$defs/ChatThreadResult"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
                     "const": "chat.thread.delete",
                     "type": "string"
                   },
@@ -16366,6 +16474,7 @@
               "chat.subscribe",
               "chat.thread.create",
               "chat.thread.update",
+              "chat.thread.setPermissions",
               "chat.thread.delete",
               "chat.send",
               "chat.stop",
@@ -18154,6 +18263,7 @@
               "chat.subscribe",
               "chat.thread.create",
               "chat.thread.update",
+              "chat.thread.setPermissions",
               "chat.thread.delete",
               "chat.send",
               "chat.stop",
@@ -18465,6 +18575,7 @@
               "chat.subscribe",
               "chat.thread.create",
               "chat.thread.update",
+              "chat.thread.setPermissions",
               "chat.thread.delete",
               "chat.send",
               "chat.stop",
@@ -19268,6 +19379,30 @@
             },
             "pattern": "^[0-9a-f]{32}$",
             "type": "string"
+          },
+          "ChatThreadSetPermissionsParams": {
+            "additionalProperties": false,
+            "properties": {
+              "expectedRevision": {
+                "$ref": "#/components/schemas/RpcEnvelope/$defs/DecimalU64"
+              },
+              "operationId": {
+                "$ref": "#/components/schemas/RpcEnvelope/$defs/OperationId"
+              },
+              "permissions": {
+                "$ref": "#/components/schemas/RpcEnvelope/$defs/ChatPermissions"
+              },
+              "threadId": {
+                "$ref": "#/components/schemas/RpcEnvelope/$defs/ChatThreadId"
+              }
+            },
+            "required": [
+              "operationId",
+              "threadId",
+              "expectedRevision",
+              "permissions"
+            ],
+            "type": "object"
           },
           "ChatThreadUpdateParams": {
             "additionalProperties": false,
@@ -20989,6 +21124,23 @@
                 "additionalProperties": false,
                 "properties": {
                   "method": {
+                    "const": "chat.thread.setPermissions",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcEnvelope/$defs/ChatThreadSetPermissionsParams"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
                     "const": "chat.thread.delete",
                     "type": "string"
                   },
@@ -21919,6 +22071,30 @@
             },
             "pattern": "^[0-9a-f]{32}$",
             "type": "string"
+          },
+          "ChatThreadSetPermissionsParams": {
+            "additionalProperties": false,
+            "properties": {
+              "expectedRevision": {
+                "$ref": "#/components/schemas/RpcRequest/$defs/DecimalU64"
+              },
+              "operationId": {
+                "$ref": "#/components/schemas/RpcRequest/$defs/OperationId"
+              },
+              "permissions": {
+                "$ref": "#/components/schemas/RpcRequest/$defs/ChatPermissions"
+              },
+              "threadId": {
+                "$ref": "#/components/schemas/RpcRequest/$defs/ChatThreadId"
+              }
+            },
+            "required": [
+              "operationId",
+              "threadId",
+              "expectedRevision",
+              "permissions"
+            ],
+            "type": "object"
           },
           "ChatThreadUpdateParams": {
             "additionalProperties": false,
@@ -23634,6 +23810,23 @@
                   },
                   "params": {
                     "$ref": "#/components/schemas/RpcRequest/$defs/ChatThreadUpdateParams"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.thread.setPermissions",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcRequest/$defs/ChatThreadSetPermissionsParams"
                   }
                 },
                 "required": [
@@ -25657,6 +25850,7 @@
               "chat.subscribe",
               "chat.thread.create",
               "chat.thread.update",
+              "chat.thread.setPermissions",
               "chat.thread.delete",
               "chat.send",
               "chat.stop",
@@ -26709,6 +26903,23 @@
                 "properties": {
                   "method": {
                     "const": "chat.thread.update",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcResponse/$defs/ChatThreadResult"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.thread.setPermissions",
                     "type": "string"
                   },
                   "params": {
@@ -28719,6 +28930,7 @@
               "chat.subscribe",
               "chat.thread.create",
               "chat.thread.update",
+              "chat.thread.setPermissions",
               "chat.thread.delete",
               "chat.send",
               "chat.stop",
@@ -29700,6 +29912,23 @@
                 "properties": {
                   "method": {
                     "const": "chat.thread.update",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatThreadResult"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.thread.setPermissions",
                     "type": "string"
                   },
                   "params": {
@@ -32545,6 +32774,7 @@
               "chat.subscribe",
               "chat.thread.create",
               "chat.thread.update",
+              "chat.thread.setPermissions",
               "chat.thread.delete",
               "chat.send",
               "chat.stop",

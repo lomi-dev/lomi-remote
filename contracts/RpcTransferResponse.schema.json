@@ -1361,6 +1361,7 @@
         "chat.subscribe",
         "chat.thread.create",
         "chat.thread.update",
+        "chat.thread.setPermissions",
         "chat.thread.delete",
         "chat.send",
         "chat.stop",
@@ -2342,6 +2343,23 @@
           "properties": {
             "method": {
               "const": "chat.thread.update",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatThreadResult"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.thread.setPermissions",
               "type": "string"
             },
             "params": {

@@ -174,6 +174,10 @@ export type RpcCall =
       params: ChatThreadUpdateParams;
     }
   | {
+      method: "chat.thread.setPermissions";
+      params: ChatThreadSetPermissionsParams;
+    }
+  | {
       method: "chat.thread.delete";
       params: ChatThreadDeleteParams;
     }
@@ -545,6 +549,12 @@ export interface ChatThreadUpdateParams {
   operationId: OperationId;
   threadId: ChatThreadId;
   title?: ChatTitle | null;
+}
+export interface ChatThreadSetPermissionsParams {
+  expectedRevision: DecimalU64;
+  operationId: OperationId;
+  permissions: ChatPermissions;
+  threadId: ChatThreadId;
 }
 export interface ChatThreadDeleteParams {
   expectedRevision: DecimalU64;

@@ -29,7 +29,7 @@ export type CapabilitySet = Capability[];
 export type ChatPermissions = "read-only" | "edit" | "full";
 export type ChatModelId = string;
 export type ChatProviderId = string;
-export type DirectoryChatState = "Idle" | "Generating";
+export type DirectoryChatState = ("Idle" | "Generating") | "Error";
 export type ChatThreadId = string;
 export type ChatTitle = string;
 export type DecimalU64 = string;
@@ -96,6 +96,11 @@ export interface DirectoryTab {
   tabId: TabId;
 }
 export interface DirectoryTerminal {
+  /**
+   * Unix milliseconds of the last output or input, rounded to 1 s; 0 while there is no live
+   * session.
+   */
+  lastActivityAt: number;
   paneId: PaneId;
   /**
    * `None` while the pane has no live session.

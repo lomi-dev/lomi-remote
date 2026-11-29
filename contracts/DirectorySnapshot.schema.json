@@ -115,11 +115,20 @@
       "type": "object"
     },
     "DirectoryChatState": {
-      "enum": [
-        "Idle",
-        "Generating"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "Idle",
+            "Generating"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "Error",
+          "description": "The last reply failed.",
+          "type": "string"
+        }
+      ]
     },
     "DirectoryContext": {
       "description": "`WorkspaceContext` without the workspace id and epoch. A plain struct: `WorkspaceContext` is\ndecoded as a map and cannot travel in postcard.",
@@ -229,6 +238,12 @@
     },
     "DirectoryTerminal": {
       "properties": {
+        "lastActivityAt": {
+          "description": "Unix milliseconds of the last output or input, rounded to 1 s; 0 while there is no live\nsession.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "paneId": {
           "$ref": "#/$defs/PaneId"
         },
@@ -257,7 +272,8 @@
         "paneId",
         "tabId",
         "title",
-        "state"
+        "state",
+        "lastActivityAt"
       ],
       "type": "object"
     },

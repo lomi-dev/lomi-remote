@@ -189,6 +189,10 @@ export type RpcResult =
       params: ChatThreadResult;
     }
   | {
+      method: "chat.thread.setPermissions";
+      params: ChatThreadResult;
+    }
+  | {
       method: "chat.thread.delete";
       params: ChatThreadDeleteResult;
     }
@@ -313,6 +317,7 @@ export type Method =
   | "chat.subscribe"
   | "chat.thread.create"
   | "chat.thread.update"
+  | "chat.thread.setPermissions"
   | "chat.thread.delete"
   | "chat.send"
   | "chat.stop"

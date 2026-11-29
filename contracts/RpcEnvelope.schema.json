@@ -323,6 +323,30 @@
       "pattern": "^[0-9a-f]{32}$",
       "type": "string"
     },
+    "ChatThreadSetPermissionsParams": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedRevision": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "operationId": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "permissions": {
+          "$ref": "#/$defs/ChatPermissions"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ChatThreadId"
+        }
+      },
+      "required": [
+        "operationId",
+        "threadId",
+        "expectedRevision",
+        "permissions"
+      ],
+      "type": "object"
+    },
     "ChatThreadUpdateParams": {
       "additionalProperties": false,
       "description": "Omitted fields stay unchanged; `effort: null` clears it back to the provider default.",
@@ -2031,6 +2055,23 @@
             },
             "params": {
               "$ref": "#/$defs/ChatThreadUpdateParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.thread.setPermissions",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatThreadSetPermissionsParams"
             }
           },
           "required": [

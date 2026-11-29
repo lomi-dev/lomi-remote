@@ -33,11 +33,11 @@
     "packages/remote-core-wasm/src/index.mjs": "23cdfdfef3761e46c1b5e78a4c6a091b59372f66ef6b3e59e3d676a25e62438c",
     "rust-toolchain.toml": "c910997cb152c6dc8ed13b1fdf9fa28a4ed30d6776123e27dd6170e5c66067a0"
   },
-  "inputWasmSha256": "e65f8d72b46da557f45a0a17434c9d313aa5c594b82ddab3aa2ba789c3842065",
+  "inputWasmSha256": "2b53c21ec5f481c48af817a55212fdc983449b93afd92f4acbf204bb65583498",
   "generatedSha256": {
     "remote_core.d.ts": "da12c1d8df8bfe993ef9d0e562202a157f53dd7b116608d457a15569cf473aa6",
     "remote_core.js": "cde2538dfb90f60ec4f83050bec08fd2139477686a2b5734fcd2618b8af65393",
-    "remote_core_bg.wasm": "299f1c64cfb23e5617d00020437f1fea4acd2b19d923a649123c9374cabfd457",
+    "remote_core_bg.wasm": "6b4cdf4d8589562eaba767dda14a87d7e938f8648536fe1855f6e9a93ee4bda3",
     "remote_core_bg.wasm.d.ts": "af3b384f6d97e08d9a15dfeeb1622562139ebedf4bc8ad110f673fe08f14f222"
   },
   "scope": "Sans-I/O client core: relay link frames, link state machine, session request/response and the sealed directory. No sockets, clocks, randomness or key storage; the platform supplies time, seed, keys and nonces.",
