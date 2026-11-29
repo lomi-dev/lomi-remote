@@ -265,9 +265,7 @@ impl TerminalState {
         Ok(true)
     }
     pub fn resize(&mut self, rows: usize, cols: usize) -> Result<(), Error> {
-        if self.faulted {
-            return Err(Error::SnapshotTooLarge);
-        }
+        // Allowed while faulted: a resize that makes the state fit again clears the fault.
         // A large view keeps less history instead of being refused: the cell
         // budget covers both screens plus history, and the screen wins.
         let history = fit_history(rows, cols, self.history);
@@ -289,8 +287,8 @@ impl TerminalState {
         r.rows = rows as u16;
         r.cols = cols as u16;
         drop(r);
-        if self.check_budget().is_err() {
-            self.faulted = true;
+        self.faulted = self.check_budget().is_err();
+        if self.faulted {
             return Err(Error::SnapshotTooLarge);
         }
         Ok(())
@@ -307,14 +305,26 @@ impl TerminalState {
         let (normal, alternate) = self.term.checkpoint_grids();
         let mut size = 0usize;
         for grid in [normal, alternate] {
+            // A link is one style entry however many cells share it (as in `wire.rs`).
+            let mut link: Option<(String, String)> = None;
             for line in -(grid.history_size() as i32)..grid.screen_lines() as i32 {
                 for col in 0..grid.columns() {
                     let c = &grid[Line(line)][Column(col)];
-                    size = size.saturating_add(
-                        256 + c.zerowidth().map_or(0, |v| v.len() * 6)
-                            + c.hyperlink()
-                                .map_or(0, |h| (h.id().len() + h.uri().len()) * 6),
-                    );
+                    let mut extra = 0;
+                    match c.hyperlink() {
+                        Some(h)
+                            if link
+                                .as_ref()
+                                .is_none_or(|(i, u)| i != h.id() || u != h.uri()) =>
+                        {
+                            extra = (h.id().len() + h.uri().len()) * 6;
+                            link = Some((h.id().to_owned(), h.uri().to_owned()));
+                        }
+                        Some(_) => {}
+                        None => link = None,
+                    }
+                    size =
+                        size.saturating_add(256 + c.zerowidth().map_or(0, |v| v.len() * 6) + extra);
                     if size > MAX_SNAPSHOT_BYTES {
                         return Err(Error::SnapshotTooLarge);
                     }

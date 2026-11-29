@@ -27,7 +27,9 @@ const MAX_CHILD_WATCHES: usize = 256;
 #[cfg(target_os = "macos")]
 const MAX_CHILD_WATCHES: usize = 64;
 #[cfg(target_os = "macos")]
-const WATCH_RESERVED_DESCRIPTORS: libc::rlim_t = 16;
+// 16 for the Host's own use, and a kqueue plus a directory descriptor for each of the Host's
+// (at most 48) other watches, which are not open yet when this one counts its children.
+const WATCH_RESERVED_DESCRIPTORS: libc::rlim_t = 16 + 2 * 48;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Ident {

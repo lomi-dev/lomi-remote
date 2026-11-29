@@ -26,6 +26,10 @@ pub mod shell;
 /// What a subscriber may have queued before it is told to resync (spec 03, section 12).
 pub const ATTACHMENT_BYTES: usize = 1024 * 1024;
 pub const MAX_ATTACHMENTS: usize = 64;
+/// Attachments one connection / one device (over its connections) may hold on a session, so
+/// one read-only device cannot take the shared `MAX_ATTACHMENTS`.
+pub const MAX_ATTACHMENTS_PER_CONNECTION: usize = 8;
+pub const MAX_ATTACHMENTS_PER_ACTOR: usize = 16;
 pub const MAX_SESSIONS: usize = 32;
 pub const INPUT_LIMIT: usize = 16384;
 pub const RECEIPT_LIMIT: usize = 128;
@@ -1148,6 +1152,15 @@ impl TerminalService {
         }
         core.check_read(epoch)?;
         if core.subscribers.len() >= MAX_ATTACHMENTS {
+            return Err(Error::ResourceExhausted);
+        }
+        let (mine, actors) = core.subscribers.values().fold((0, 0), |(m, a), s| {
+            (
+                m + usize::from(s.connection.id == connection.id),
+                a + usize::from(s.connection.actor == connection.actor),
+            )
+        });
+        if mine >= MAX_ATTACHMENTS_PER_CONNECTION || actors >= MAX_ATTACHMENTS_PER_ACTOR {
             return Err(Error::ResourceExhausted);
         }
         let attachment = Uuid::new_v4();

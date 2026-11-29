@@ -1229,6 +1229,10 @@ fn control_is_refused_at_read_until_the_owner_approves_the_code() {
             .control_confirmed_at
             .is_some()
     }));
+    // Refused actions force an owner read once a second: one right after is still refused.
+    let early = rig.request(0, "early", Some(&ws), create("b"));
+    assert_eq!(early["type"], "error", "{early}");
+    std::thread::sleep(PROMPT_EVERY);
     let allowed = rig.request(0, "after", Some(&ws), create("b"));
     assert_eq!(allowed["type"], "result", "{allowed}");
 }
@@ -1256,6 +1260,40 @@ fn files_watch_stream_reports_an_invalidation() {
     fx.store(|st| st.unshare(fx.ws()).unwrap());
     ctl.wait("reset after unshare", |r| r.reset_code(s).is_some());
     assert_eq!(ctl.reset_code(s), Some(u64::from(RESET_UNSHARED)));
+}
+
+#[test]
+fn files_watch_streams_are_limited_per_tunnel() {
+    let mut fx = Fx::new(false);
+    let mut ctl = fx.controller();
+    let root = String::from(EntryId::from_bytes(fx.ws().to_bytes()).unwrap());
+    let params = json!({"workspaceId": String::from(fx.ws()), "path": root});
+    let streams: Vec<u32> = (0..=MAX_WATCHES_PER_TUNNEL)
+        .map(|_| ctl.open("files.watch", params.clone()))
+        .collect();
+    let last = streams[MAX_WATCHES_PER_TUNNEL];
+    ctl.wait("refusal", |r| r.reset_code(last).is_some());
+    assert_eq!(ctl.reset_code(last), Some(u64::from(RESET_BUSY)));
+    assert!(
+        streams[..MAX_WATCHES_PER_TUNNEL]
+            .iter()
+            .all(|s| ctl.reset_code(*s).is_none())
+    );
+}
+
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "requires Linux native PTY")]
+fn terminal_attachments_are_limited_per_connection() {
+    let mut fx = Fx::new(true);
+    let open = fx.terminal_open();
+    let mut observer = fx.observer();
+    let streams: Vec<u32> = (0..=lomi_terminal::MAX_ATTACHMENTS_PER_CONNECTION)
+        .map(|_| observer.open("terminal", open.clone()))
+        .collect();
+    let last = *streams.last().unwrap();
+    observer.wait("refusal", |r| r.reset_code(last).is_some());
+    assert!(observer.reset_code(last).is_some());
+    assert!(observer.reset_code(streams[0]).is_none());
 }
 
 #[test]
@@ -2218,6 +2256,7 @@ fn recheck_without_streams_forgets_a_stale_blind_window() {
         transfers: AtomicUsize::new(0),
         uploads: Mutex::new(HashMap::new()),
         uploading: Arc::new(AtomicUsize::new(0)),
+        refreshed: Mutex::new(None),
     });
     let wake = Arc::new(Wake {
         pending: AtomicBool::new(false),

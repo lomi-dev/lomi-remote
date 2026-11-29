@@ -255,3 +255,19 @@ fn a_changed_spacer_or_wide_cell_brings_its_other_half() {
         ],
     );
 }
+#[test]
+fn a_link_counts_once_per_run_and_a_fault_clears_on_resize() {
+    let mut term = TerminalState::new(100, 100, 50).unwrap();
+    let line = format!(
+        "\x1b]8;;https://example.com/{}\x1b\\{}\x1b]8;;\x1b\\\r\n",
+        "a".repeat(40),
+        "x".repeat(99)
+    );
+    for _ in 0..150 {
+        term.feed(line.as_bytes()).expect("one link per line fits");
+    }
+    term.faulted = true;
+    assert!(term.feed(b"x").is_err());
+    term.resize(100, 100).expect("a state that fits recovers");
+    term.feed(b"x").expect("fed again");
+}

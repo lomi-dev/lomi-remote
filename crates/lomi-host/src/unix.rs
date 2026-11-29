@@ -2090,6 +2090,17 @@ fn run_with_managed_callbacks_using_auth_bound(
     )
 }
 
+/// File watches, tunnels and PTYs share the Host's descriptors, and macOS starts at 256: raise
+/// the soft limit towards the hard one (best effort; children inherit it).
+fn raise_fd_limit() {
+    const WANTED: libc::rlim_t = 4096;
+    let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 && limit.rlim_cur < WANTED {
+        limit.rlim_cur = WANTED.min(limit.rlim_max);
+        let _ = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+    }
+}
+
 fn run_with_managed_callbacks_using_auth_bound_mode(
     profile: &Path,
     ready: impl FnOnce(lomi_remote_protocol::RuntimeId) -> Result<(), HostError>,
@@ -2104,6 +2115,7 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
     expected_profile_id: Option<IpcProfileId>,
     existing_profile: bool,
 ) -> Result<(), HostError> {
+    raise_fd_limit();
     require_host_account()?;
     lomi_platform::installation::check_current_executable().map_err(|_| HostError::Unavailable)?;
     #[cfg(unix)]

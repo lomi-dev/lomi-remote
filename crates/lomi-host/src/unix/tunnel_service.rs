@@ -195,6 +195,8 @@ struct Ctx {
     uploads: Mutex<HashMap<String, Upload>>,
     /// Uploads announced or running; a slot is given back when its `Upload` is dropped.
     uploading: Arc<AtomicUsize>,
+    /// When a refused control action last forced an owner read.
+    refreshed: Mutex<Option<Instant>>,
 }
 /// An upload the device announced with `chat.attachment.begin`.
 struct Upload {
@@ -204,6 +206,7 @@ struct Upload {
     size: u64,
     at: Instant,
     _slot: UploadSlot,
+    _device: Slot,
 }
 struct UploadSlot(Arc<AtomicUsize>);
 impl Drop for UploadSlot {
@@ -245,6 +248,74 @@ fn release_call(device: &[u8; 32]) {
             calls.1.remove(device);
         }
     }
+}
+/// What a device (and the whole Host) may hold open at once of one kind, over all its tunnels.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Watch,
+    Transfer,
+    Upload,
+    Chat,
+}
+const PROMPT_EVERY: Duration = Duration::from_secs(1);
+const MAX_WATCHES_PER_TUNNEL: usize = 8;
+const MAX_WATCHES_PER_DEVICE: usize = 16;
+// Each watch holds an inotify instance (128 per user) or a kqueue and up to 64 file descriptors.
+const MAX_WATCHES_PER_HOST: usize = 48;
+const MAX_TRANSFERS_PER_DEVICE: usize = 8;
+const MAX_UPLOADS_PER_DEVICE: usize = 8;
+const MAX_CHATS_PER_DEVICE: usize = 16;
+const MAX_CHATS_PER_HOST: usize = 128;
+/// Terminal opens per device and window: each one takes a full snapshot under the session lock.
+const ATTACH_RATE: (usize, Duration) = (60, Duration::from_secs(10));
+static SLOTS: Mutex<BTreeMap<(Kind, [u8; 32]), usize>> = Mutex::new(BTreeMap::new());
+fn claim_slot(kind: Kind, device: &[u8; 32], per_device: usize, per_host: usize) -> bool {
+    let mut slots = SLOTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let total: usize = slots
+        .iter()
+        .filter(|((k, _), _)| *k == kind)
+        .map(|(_, n)| n)
+        .sum();
+    let mine = slots.entry((kind, *device)).or_insert(0);
+    if total >= per_host || *mine >= per_device {
+        if *mine == 0 {
+            slots.remove(&(kind, *device));
+        }
+        return false;
+    }
+    *mine += 1;
+    true
+}
+fn release_slot(kind: Kind, device: &[u8; 32]) {
+    let mut slots = SLOTS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(n) = slots.get_mut(&(kind, *device)) {
+        *n -= 1;
+        if *n == 0 {
+            slots.remove(&(kind, *device));
+        }
+    }
+}
+/// A claimed device slot, given back on drop.
+struct Slot(Kind, [u8; 32]);
+impl Slot {
+    fn take(kind: Kind, device: &[u8; 32], per_device: usize, per_host: usize) -> Option<Self> {
+        claim_slot(kind, device, per_device, per_host).then(|| Self(kind, *device))
+    }
+}
+impl Drop for Slot {
+    fn drop(&mut self) {
+        release_slot(self.0, &self.1);
+    }
+}
+/// Fixed-window rate limit per device (`ATTACH_RATE`).
+static RATES: Mutex<BTreeMap<[u8; 32], (Instant, usize)>> = Mutex::new(BTreeMap::new());
+fn attach_allowed(device: &[u8; 32]) -> bool {
+    let mut rates = RATES.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    rates.retain(|_, (at, _)| now.duration_since(*at) < ATTACH_RATE.1);
+    let (_, n) = rates.entry(*device).or_insert((now, 0));
+    *n += 1;
+    *n <= ATTACH_RATE.0
 }
 impl Permit {
     fn take(ctx: &Arc<Ctx>, workspace: WorkspaceId, mutation: bool) -> Option<Self> {
@@ -372,7 +443,9 @@ impl Ctx {
     /// asked, and shows its own copy of the code. The owner types that code on the Host.
     fn check(&self, view: &mut Arc<View>, target: &Target<'_>) -> Result<Granted, Denied> {
         let mut r = authorize(&view.access, target, now_ms());
-        if r == Err(Denied::ControlNotConfirmed) {
+        // One owner read and one prompt request per second and tunnel: a device that keeps
+        // sending refused actions must not keep the owner actor busy.
+        if r == Err(Denied::ControlNotConfirmed) && self.prompt_due() {
             if let Ok(fresh) = self.view(true) {
                 *view = fresh;
                 r = authorize(&view.access, target, now_ms());
@@ -396,6 +469,35 @@ impl Ctx {
         }
         r
     }
+    fn prompt_due(&self) -> bool {
+        let mut at = self
+            .refreshed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if at.is_some_and(|t| t.elapsed() < PROMPT_EVERY) {
+            return false;
+        }
+        *at = Some(Instant::now());
+        true
+    }
+    fn take_transfer(&self) -> bool {
+        if self.transfers.fetch_add(1, Ordering::AcqRel) >= MAX_TRANSFERS
+            || !claim_slot(
+                Kind::Transfer,
+                &self.device.fingerprint,
+                MAX_TRANSFERS_PER_DEVICE,
+                usize::MAX,
+            )
+        {
+            self.transfers.fetch_sub(1, Ordering::AcqRel);
+            return false;
+        }
+        true
+    }
+    fn give_transfer(&self) {
+        self.transfers.fetch_sub(1, Ordering::AcqRel);
+        release_slot(Kind::Transfer, &self.device.fingerprint);
+    }
     fn chat_grant(&self, view: &View, workspace: &WorkspaceId) -> Result<Grant, RemoteError> {
         Ok(Grant {
             capabilities: view
@@ -418,6 +520,13 @@ impl Ctx {
         let mut uploads = self.uploads.lock().unwrap_or_else(PoisonError::into_inner);
         // An announcement nobody followed gives its slot back.
         uploads.retain(|_, u| u.at.elapsed() < UPLOAD_WAIT);
+        let device = Slot::take(
+            Kind::Upload,
+            &self.device.fingerprint,
+            MAX_UPLOADS_PER_DEVICE,
+            usize::MAX,
+        )
+        .ok_or_else(|| fault(ErrorCode::ResourceExhausted))?;
         if self.uploading.fetch_add(1, Ordering::AcqRel) >= MAX_UPLOADS {
             self.uploading.fetch_sub(1, Ordering::AcqRel);
             return Err(fault(ErrorCode::ResourceExhausted));
@@ -431,6 +540,7 @@ impl Ctx {
                 size: p.size.0,
                 at: Instant::now(),
                 _slot: UploadSlot(self.uploading.clone()),
+                _device: device,
             },
         );
         Ok(())
@@ -676,14 +786,13 @@ fn deliver(
     if payload.len() > TRANSFER_MAX {
         return failed(ErrorCode::ResourceExhausted);
     }
-    if ctx.transfers.fetch_add(1, Ordering::AcqRel) >= MAX_TRANSFERS {
-        ctx.transfers.fetch_sub(1, Ordering::AcqRel);
+    if !ctx.take_transfer() {
         return failed(ErrorCode::HostBusy);
     }
     let stream = match ctx.open_transfer(id) {
         Ok(stream) => stream,
         Err(_) => {
-            ctx.transfers.fetch_sub(1, Ordering::AcqRel);
+            ctx.give_transfer();
             return failed(ErrorCode::HostBusy);
         }
     };
@@ -697,7 +806,7 @@ fn deliver(
     };
     let job = Job::Transfer(stream, id.clone(), workspace, payload);
     if ctx.jobs.send(job).is_err() {
-        ctx.transfers.fetch_sub(1, Ordering::AcqRel);
+        ctx.give_transfer();
         return None;
     }
     serde_json::to_vec(&head).ok()
@@ -894,10 +1003,12 @@ struct Term {
 struct Chat {
     open: OpenParams,
     sub: ChatSub,
+    _slot: Slot,
 }
 struct Watch {
     open: OpenParams,
     watch: RemoteWatch,
+    _slot: Slot,
     /// The first message: an `Ack` at seq 0 that names the subscription (and the start cursor).
     first: Option<FileWatchFrame>,
 }
@@ -1086,7 +1197,7 @@ impl Hub {
                 // the slot it took is free.
                 if let Some(i) = self.gone.iter().position(|g| *g == stream) {
                     self.gone.remove(i);
-                    self.ctx.transfers.fetch_sub(1, Ordering::AcqRel);
+                    self.ctx.give_transfer();
                     return;
                 }
                 let open = OpenParams::Transfer(TransferOpen { request_id });
@@ -1108,7 +1219,7 @@ impl Hub {
     /// A stream with a transfer ended, one way or another.
     fn finished(&mut self, stream: u32) {
         if matches!(self.subs.get(&stream), Some(Sub::Transfer(_))) {
-            self.ctx.transfers.fetch_sub(1, Ordering::AcqRel);
+            self.ctx.give_transfer();
         }
     }
 
@@ -1230,6 +1341,9 @@ impl Hub {
         {
             return Err(RESET_BUSY);
         }
+        if !attach_allowed(&self.ctx.device.fingerprint) {
+            return Err(RESET_BUSY);
+        }
         let project = view.project(&p.workspace_id).ok_or(RESET_UNSHARED)?;
         let terminal =
             find_session(&project.state, &p.pane_id, &p.session_epoch).ok_or(RESET_GONE)?;
@@ -1269,6 +1383,13 @@ impl Hub {
     }
 
     fn open_chat(&mut self, view: &View, p: &ChatOpen, open: &OpenParams) -> Result<Sub, u16> {
+        let slot = Slot::take(
+            Kind::Chat,
+            &self.ctx.device.fingerprint,
+            MAX_CHATS_PER_DEVICE,
+            MAX_CHATS_PER_HOST,
+        )
+        .ok_or(RESET_BUSY)?;
         let project = view.project(&p.workspace_id).ok_or(RESET_UNSHARED)?;
         let coordinator = self.ctx.coordinator().map_err(|_| RESET_UNAVAILABLE)?;
         let call = RpcCall::ChatSubscribe(ChatSubscribeParams {
@@ -1304,6 +1425,7 @@ impl Hub {
         Ok(Sub::Chat(Chat {
             open: open.clone(),
             sub,
+            _slot: slot,
         }))
     }
 
@@ -1387,6 +1509,22 @@ impl Hub {
         p: &FilesWatchOpen,
         open: &OpenParams,
     ) -> Result<Sub, u16> {
+        if self
+            .subs
+            .values()
+            .filter(|s| matches!(s, Sub::Watch(_)))
+            .count()
+            >= MAX_WATCHES_PER_TUNNEL
+        {
+            return Err(RESET_BUSY);
+        }
+        let slot = Slot::take(
+            Kind::Watch,
+            &self.ctx.device.fingerprint,
+            MAX_WATCHES_PER_DEVICE,
+            MAX_WATCHES_PER_HOST,
+        )
+        .ok_or(RESET_BUSY)?;
         let project = view.project(&p.workspace_id).ok_or(RESET_UNSHARED)?;
         let state = &project.state.context;
         let coordinator = self.ctx.coordinator().map_err(|_| RESET_UNAVAILABLE)?;
@@ -1411,6 +1549,7 @@ impl Hub {
         Ok(Sub::Watch(Watch {
             open: open.clone(),
             watch,
+            _slot: slot,
             first: Some(first),
         }))
     }
@@ -2207,6 +2346,7 @@ impl TunnelService for HostService {
             transfers: AtomicUsize::new(0),
             uploads: Mutex::new(HashMap::new()),
             uploading: Arc::new(AtomicUsize::new(0)),
+            refreshed: Mutex::new(None),
         });
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             std::thread::Builder::new()
@@ -2373,6 +2513,36 @@ mod call_limits {
         for _ in 0..MAX_CALLS_PER_DEVICE {
             release_call(&key);
         }
+    }
+
+    #[test]
+    fn device_slots_are_limited_per_device_and_per_host() {
+        let (a, b) = ([0xe1; 32], [0xe2; 32]);
+        let mine: Vec<_> = (0..4).map(|_| Slot::take(Kind::Chat, &a, 4, 5)).collect();
+        assert!(mine.iter().all(Option::is_some));
+        assert!(Slot::take(Kind::Chat, &a, 4, 5).is_none(), "device share");
+        let other = Slot::take(Kind::Chat, &b, 4, 5);
+        assert!(other.is_some());
+        assert!(Slot::take(Kind::Chat, &b, 4, 5).is_none(), "host total");
+        assert!(
+            Slot::take(Kind::Watch, &b, 4, 5).is_some(),
+            "kinds are separate"
+        );
+        drop(mine);
+        assert!(
+            Slot::take(Kind::Chat, &b, 4, 5).is_some(),
+            "given back on drop"
+        );
+    }
+
+    #[test]
+    fn terminal_opens_are_rate_limited_per_device() {
+        let key = [0xe3; 32];
+        let allowed = (0..ATTACH_RATE.0 + 5)
+            .filter(|_| attach_allowed(&key))
+            .count();
+        assert_eq!(allowed, ATTACH_RATE.0);
+        assert!(attach_allowed(&[0xe4; 32]));
     }
 }
 

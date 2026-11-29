@@ -36,7 +36,7 @@ use lomi_remote_protocol::{
     tunnel::{DeviceKind, Hello, StaleEpoch},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -45,6 +45,8 @@ use std::{
 pub(super) const MAX_PENDING: usize = 3;
 /// Approval prompts per account and hour (the code has only 20 bits).
 pub(super) const MAX_PROMPTS_PER_HOUR: usize = 10;
+/// Of those, what one device may use up, so it cannot block the others' prompts.
+pub(super) const MAX_PROMPTS_PER_DEVICE_HOUR: usize = 3;
 const HOUR_MS: u64 = 3_600_000;
 const MAX_NOTICES: usize = 32;
 /// Wrong codes typed in `approve` within `WRONG_WINDOW_MS` lock `approve` for `LOCKOUT_MS` and
@@ -140,6 +142,7 @@ struct Inner {
     /// Welcomed tunnels: device and the code both sides display.
     live: BTreeMap<CircuitId, (Key, String)>,
     prompts: VecDeque<u64>,
+    device_prompts: HashMap<Key, VecDeque<u64>>,
     /// Times of wrong codes in `approve`, and until when `approve` is refused.
     wrong: VecDeque<u64>,
     locked_until: u64,
@@ -165,13 +168,25 @@ impl Inner {
     fn allow_prompt(&mut self, device: &Key, now: u64) -> bool {
         self.expire(now);
         self.prompts.retain(|t| now.saturating_sub(*t) < HOUR_MS);
-        if self.pending.len() >= MAX_PENDING
+        self.device_prompts.retain(|_, v| {
+            v.retain(|t| now.saturating_sub(*t) < HOUR_MS);
+            !v.is_empty()
+        });
+        if self
+            .device_prompts
+            .get(device)
+            .is_some_and(|v| v.len() >= MAX_PROMPTS_PER_DEVICE_HOUR)
+            || self.pending.len() >= MAX_PENDING
             || self.prompts.len() >= MAX_PROMPTS_PER_HOUR
             || self.pending.iter().any(|p| p.grant.device_key == *device)
         {
             return false;
         }
         self.prompts.push_back(now);
+        self.device_prompts
+            .entry(*device)
+            .or_default()
+            .push_back(now);
         true
     }
     fn revoke_where(&mut self, pick: impl Fn(&DeviceGrant) -> bool) {
@@ -460,6 +475,7 @@ impl DeviceConsent {
             pending: Vec::new(),
             live: BTreeMap::new(),
             prompts: VecDeque::new(),
+            device_prompts: HashMap::new(),
             wrong: VecDeque::new(),
             locked_until: 0,
             notices: VecDeque::new(),
@@ -1159,6 +1175,26 @@ mod tests {
         // a new connection of a listed device long past 24 h is admitted, not refused
         r.clock.store(T0 + 3 * day, Ordering::SeqCst);
         assert!(matches!(admit_late(&r, 2), Admission::Welcome { .. }));
+    }
+
+    #[test]
+    fn one_device_cannot_use_up_the_account_prompts() {
+        let mut r = rig(Mode::Confirm);
+        r.ready(Some((1..=3).map(entry).collect()));
+        for i in 0..MAX_PROMPTS_PER_DEVICE_HOUR as u8 {
+            assert_eq!(admit(&r, 1, 1 + i), Admission::Pending);
+            r.c.closed([1 + i; 16]);
+        }
+        assert_eq!(
+            admit(&r, 1, 9),
+            Admission::Refuse,
+            "the device's own budget"
+        );
+        assert_eq!(
+            admit(&r, 2, 10),
+            Admission::Pending,
+            "another device still asks"
+        );
     }
 
     #[test]
