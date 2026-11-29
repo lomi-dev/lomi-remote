@@ -25,7 +25,7 @@
     "crates/lomi-remote-core/src/link.rs": "7578b7d7c157bdd9cbe74c8563f94f941deef0c45ce9b9b16a807829ac61cca3",
     "crates/lomi-remote-core/src/session.rs": "44702c7c96260ed4a481e6e392d80e34e070bc4c86465338c40d93bb6c87d98f",
     "crates/lomi-remote-core/src/terminal.rs": "fca1d611b158abdbdcc0a64b5ff856d1bec290be990d28134b3f1bbc81c75c3d",
-    "crates/lomi-remote-core/src/tunnel.rs": "75af2c56aa3c5a74563a497d625262f4440065a722d3b059e428f31422f7df3f",
+    "crates/lomi-remote-core/src/tunnel.rs": "428c91a0b41ad701edcda9820483d4e1d9fc650a161517537d08152a5eb39324",
     "packages/remote-core-wasm/README.md": "2cc409e5ea89aeaf139b167dff8f94d3c29215ba44f339623e6197b1ce512ff7",
     "packages/remote-core-wasm/package.json": "b9b621564ea100c46939361182edb8f2c5cd906e9aea5db097f59c33a4378a35",
     "packages/remote-core-wasm/scripts/build.mjs": "98694af14e183f25ec5a3ad254013a30700bae337581dd3cab984a7e4cf633d9",
@@ -33,11 +33,11 @@
     "packages/remote-core-wasm/src/index.mjs": "23cdfdfef3761e46c1b5e78a4c6a091b59372f66ef6b3e59e3d676a25e62438c",
     "rust-toolchain.toml": "c910997cb152c6dc8ed13b1fdf9fa28a4ed30d6776123e27dd6170e5c66067a0"
   },
-  "inputWasmSha256": "219529b65c57b98f0e5806c7af9685a3a53638e0cd7531566d05f821471293f1",
+  "inputWasmSha256": "b320e49b208bd0197bcbc5e3c150af29d2979f05d79ec308fd7649cba6b1db3c",
   "generatedSha256": {
     "remote_core.d.ts": "da12c1d8df8bfe993ef9d0e562202a157f53dd7b116608d457a15569cf473aa6",
     "remote_core.js": "cde2538dfb90f60ec4f83050bec08fd2139477686a2b5734fcd2618b8af65393",
-    "remote_core_bg.wasm": "1ab49a84d91c0b335b7db77451702e673c2de4cfacb7cc451abfc08812a828d9",
+    "remote_core_bg.wasm": "47abe19d1546e7e4403509ce145ffc3edaa500c6d8c3188602d0bb4328de7054",
     "remote_core_bg.wasm.d.ts": "af3b384f6d97e08d9a15dfeeb1622562139ebedf4bc8ad110f673fe08f14f222"
   },
   "scope": "Sans-I/O client core: relay link frames, link state machine, session request/response and the sealed directory. No sockets, clocks, randomness or key storage; the platform supplies time, seed, keys and nonces.",
