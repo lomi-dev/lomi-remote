@@ -281,7 +281,12 @@ impl Tunnel {
                     circuit: self.circuit,
                     nonce,
                     host_id: self.host_id,
-                    selector: direct::selector(&nonce, &self.host_id, &self.device_fp),
+                    selector: direct::selector(
+                        &self.circuit,
+                        &nonce,
+                        &self.host_id,
+                        &self.device_fp,
+                    ),
                     message1: m1,
                 }
                 .encode(),

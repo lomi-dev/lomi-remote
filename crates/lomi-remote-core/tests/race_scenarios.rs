@@ -193,6 +193,7 @@ impl FakeHost {
         assert_eq!(
             first.selector,
             direct::selector(
+                &first.circuit,
                 &first.nonce,
                 &HOST_ID,
                 &device.bundle.fingerprint().unwrap()
@@ -228,7 +229,10 @@ impl FakeHost {
     }
 
     fn welcome(&mut self) -> Vec<u8> {
-        let g = HostGreeting::Welcome(Welcome { directory: false });
+        self.greet(HostGreeting::Welcome(Welcome { directory: false }))
+    }
+
+    fn greet(&mut self, g: HostGreeting) -> Vec<u8> {
         let ct = self
             .noise
             .as_mut()
@@ -634,7 +638,8 @@ fn a_direct_tunnel_that_drops_reports_the_path_and_the_next_race_goes_to_the_rel
 #[test]
 fn the_remembered_path_orders_the_start() {
     let mut rig = Rig::new(&["192.168.1.2"]);
-    // a relay success on this network: the direct attempt waits 2 s, the relay does not
+    // a relay success on this network does not hold direct back: one failure must not pin the
+    // client to the relay
     call(
         rig.dir,
         "directory.rememberPath",
@@ -645,12 +650,6 @@ fn the_remembered_path_orders_the_start() {
     rig.new_race();
     let r = rig.start();
     assert_eq!(relay_sent(&r).0[0].1, "circuit.open");
-    assert!(evs(&r, "directConnect").is_empty());
-    assert!(rig.deadline().is_some_and(|d| d <= 2_000));
-    rig.now = 1_999;
-    assert!(evs(&rig.tick(), "directConnect").is_empty());
-    rig.now = 2_000;
-    let r = rig.tick();
     assert_eq!(evs(&r, "directConnect").len(), 1);
 
     // after a direct success it is the other way round
@@ -836,4 +835,59 @@ fn the_listing_and_the_remembered_path_survive_sealing() {
     .unwrap();
     assert_eq!(v["path"], "direct");
     bridge::free(reopened);
+}
+
+#[test]
+fn a_direct_win_after_a_relay_win_puts_direct_back_in_the_memory() {
+    let mut rig = Rig::new(&["192.168.1.2"]);
+    // one forged reset: the relay wins and is remembered
+    rig.new_race();
+    let r = rig.start();
+    let (mut host, _) = rig.relay_handshake(&r);
+    rig.tun(
+        rig.directs[0],
+        "tunnel.directClosed",
+        json!({"reason": "socketClosed"}),
+        &[],
+    );
+    rig.relay_in(&host.welcome());
+    assert_eq!(rig.memory().as_deref(), Some("relay"));
+    // the next race still dials direct at once, and a direct win restores it
+    rig.now = 5_000;
+    rig.new_race();
+    let r = rig.start();
+    assert_eq!(evs(&r, "directConnect").len(), 1);
+    let (mut dhost, _) = rig.direct_handshake(rig.directs[0]);
+    let r = rig.tun(
+        rig.directs[0],
+        "tunnel.directData",
+        json!({}),
+        &dhost.welcome(),
+    );
+    assert_eq!(race_states(&r), ["won:direct"]);
+    assert_eq!(rig.memory().as_deref(), Some("direct"));
+}
+
+#[test]
+fn a_direct_members_stale_epoch_is_not_shown_before_there_is_a_winner() {
+    let mut rig = Rig::new(&["192.168.1.2"]);
+    rig.new_race();
+    let r = rig.start();
+    let (mut rhost, _) = rig.relay_handshake(&r);
+    let (mut dhost, _) = rig.direct_handshake(rig.directs[0]);
+    let stale = HostGreeting::StaleEpoch(lomi_remote_protocol::tunnel::StaleEpoch {
+        auth_epoch: 9,
+        host_access_epoch: 9,
+        runtime_generation: 9,
+    });
+    let r = rig.tun(
+        rig.directs[0],
+        "tunnel.directData",
+        json!({}),
+        &dhost.greet(stale),
+    );
+    assert!(evs(&r, "staleEpoch").is_empty(), "{r:?}");
+    assert_eq!(evs(&r, "pathFailed")[0]["reason"], "staleEpoch");
+    let r = rig.relay_in(&rhost.welcome());
+    assert_eq!(race_states(&r), ["won:relay"]);
 }

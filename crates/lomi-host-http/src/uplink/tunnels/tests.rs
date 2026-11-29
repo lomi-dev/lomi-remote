@@ -816,3 +816,38 @@ fn a_direct_tunnel_is_refused_while_authority_is_stale_and_closed_with_the_link(
     assert!(w.e.on_direct_open([4; 16], [4; 16], attested(&d), 0));
     assert_eq!(w.e.take_out(), [Out::DirectClose { circuit: [4; 16] }]);
 }
+
+#[test]
+fn direct_handshakes_never_use_up_the_relays_slots() {
+    let mut w = world();
+    let d = device(1);
+    // the direct path has its own, smaller per-device and total budgets
+    for n in 0..MAX_DIRECT_HANDSHAKES_PER_DEVICE as u8 {
+        assert!(w.e.on_direct_open([n + 1; 16], [n + 1; 16], attested(&d), 0));
+    }
+    assert!(w.e.take_out().is_empty());
+    assert!(w.e.on_direct_open([9; 16], [9; 16], attested(&d), 0));
+    assert_eq!(w.e.take_out(), [Out::DirectClose { circuit: [9; 16] }]);
+    // other devices fill the direct total, not the relay's
+    for n in 2..=(MAX_DIRECT_HANDSHAKES / MAX_DIRECT_HANDSHAKES_PER_DEVICE) as u8 {
+        let other = device(n);
+        for k in 0..MAX_DIRECT_HANDSHAKES_PER_DEVICE as u8 {
+            assert!(w.e.on_direct_open([n * 16 + k; 16], [1; 16], attested(&other), 0));
+        }
+    }
+    assert!(w.e.take_out().is_empty());
+    // the relay still takes a full set of handshakes for the same device and for a new one
+    for n in 0..MAX_HANDSHAKES_PER_DEVICE as u8 {
+        w.e.on_circuit_open(&event([100 + n; 16], &d, 1), 0);
+    }
+    w.e.on_circuit_open(&event([200; 16], &device(20), 1), 0);
+    assert!(w.e.take_out().is_empty(), "no relay circuit was refused");
+    // and a full relay does not stop the direct side of a known device either
+    w.e.close_where("t", |_| true);
+    w.e.take_out();
+    for n in 0..MAX_HANDSHAKES_PER_DEVICE as u8 {
+        w.e.on_circuit_open(&event([100 + n; 16], &d, 1), 0);
+    }
+    assert!(w.e.on_direct_open([50; 16], [50; 16], attested(&d), 0));
+    assert!(w.e.take_out().is_empty());
+}

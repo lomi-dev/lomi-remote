@@ -9,8 +9,9 @@
 //! Messages arrive in relay order (event, then DATA on the same socket) and are handled at once,
 //! so no DATA is buffered for a circuit that has no state: it was closed or never admitted.
 //!
-//! The service runs on the uplink thread inside the callbacks below. A blocking service (terminal,
-//! files) keeps its own threads and pushes output through [`Handle`], which wakes the uplink.
+//! The service runs inside the callbacks below, under the engine's lock, on the uplink thread or, for
+//! direct tunnels, on a listener connection's thread. A blocking service (terminal, files) keeps
+//! its own threads and pushes output through [`Handle`], which wakes the uplink.
 use lomi_remote_core::{json::Object, tunnel::unhex};
 use lomi_remote_crypto::{
     Identity, MAX_TUNNEL_PLAINTEXT, SignedBundle, Tunnel as Noise, TunnelHandshake, TunnelPath,
@@ -36,6 +37,12 @@ pub const MAX_TUNNELS_PER_DEVICE: usize = 8;
 pub const MAX_HANDSHAKES: usize = 16;
 /// Of those, what one device may hold (two devices cannot lock everyone else out).
 pub const MAX_HANDSHAKES_PER_DEVICE: usize = 4;
+/// The direct path has budgets of its own: anyone who can reach the listener (a replayed first
+/// frame, a device gone wrong) can fill them, but never the relay's. Handshakes not yet live,
+/// over all devices and per device, and live tunnels per device.
+pub const MAX_DIRECT_HANDSHAKES: usize = 8;
+pub const MAX_DIRECT_HANDSHAKES_PER_DEVICE: usize = 2;
+pub const MAX_DIRECT_TUNNELS_PER_DEVICE: usize = 4;
 /// Bytes a service may leave in the [`Handle`] queue before `push` refuses.
 const MAX_INBOX_BYTES: usize = 8 << 20;
 
@@ -179,7 +186,8 @@ impl Policy for AutoRead {
     }
 }
 
-/// The real terminal, chat, files and RPC (P3a.9). All callbacks run on the uplink thread and must
+/// The real terminal, chat, files and RPC (P3a.9). All callbacks run under the engine lock, on the
+/// uplink thread or a direct connection's thread, and must
 /// not block; `s` addresses the tunnel the call is about.
 pub trait TunnelService: Send {
     fn on_tunnel_open(&mut self, _s: &mut Streams<'_>, _device: &AttestedDevice) {}
@@ -707,24 +715,43 @@ impl Engine {
         if !self.fresh {
             return refuse(self);
         }
+        // Each path counts only its own tunnels (a device and all devices alike), so neither can
+        // use up the other's slots.
         let devices: BTreeSet<Id> = self.tunnels.values().map(|t| t.device.device_id).collect();
-        let same = self
+        let own = |me: &Self, c: &CircuitId| me.direct.contains(c) == (path == TunnelPath::Direct);
+        let mine: Vec<&Tunnel> = self
             .tunnels
-            .values()
+            .iter()
+            .filter(|(c, _)| own(self, c))
+            .map(|(_, t)| t)
+            .collect();
+        let same = mine
+            .iter()
             .filter(|t| t.device.device_id == device.device_id)
             .count();
-        let starting = self
-            .tunnels
-            .values()
+        let starting = mine
+            .iter()
             .filter(|t| !matches!(t.phase, Phase::Live(_)))
             .count();
-        let starting_same = self
-            .tunnels
-            .values()
+        let starting_same = mine
+            .iter()
             .filter(|t| {
                 t.device.device_id == device.device_id && !matches!(t.phase, Phase::Live(_))
             })
             .count();
+        let known = devices.contains(&device.device_id);
+        let (max_same, max_starting, max_starting_same) = match path {
+            TunnelPath::Relay => (
+                MAX_TUNNELS_PER_DEVICE,
+                MAX_HANDSHAKES,
+                MAX_HANDSHAKES_PER_DEVICE,
+            ),
+            TunnelPath::Direct => (
+                MAX_DIRECT_TUNNELS_PER_DEVICE,
+                MAX_DIRECT_HANDSHAKES,
+                MAX_DIRECT_HANDSHAKES_PER_DEVICE,
+            ),
+        };
         let prologue = TunnelPrologue {
             contract_hash: self.contract_hash,
             path,
@@ -738,10 +765,10 @@ impl Engine {
         let hs = TunnelHandshake::host(&self.identity, &prologue).ok();
         match hs {
             Some(hs)
-                if same < MAX_TUNNELS_PER_DEVICE
-                    && (same > 0 || devices.len() < MAX_DEVICES)
-                    && starting < MAX_HANDSHAKES
-                    && starting_same < MAX_HANDSHAKES_PER_DEVICE =>
+                if same < max_same
+                    && (known || devices.len() < MAX_DEVICES)
+                    && starting < max_starting
+                    && starting_same < max_starting_same =>
             {
                 self.tunnels.insert(
                     circuit,

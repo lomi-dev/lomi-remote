@@ -72,10 +72,18 @@ pub fn listener_id(host_id: &[u8; 16], host_fingerprint: &[u8; 32]) -> [u8; 16] 
 }
 
 /// What the first frame shows of the device instead of its fingerprint, which the prologue needs
-/// but a bystander on the LAN should not read. The Host tries it against its device list.
-pub fn selector(nonce: &[u8; 16], host_id: &[u8; 16], device_fingerprint: &[u8; 32]) -> [u8; 32] {
+/// but a bystander on the LAN should not read. The Host tries it against its device list. It
+/// covers the circuit id and the nonce, so a captured first frame is good for exactly that
+/// circuit and nonce (the Host also refuses a nonce it saw recently).
+pub fn selector(
+    circuit: &[u8; 16],
+    nonce: &[u8; 16],
+    host_id: &[u8; 16],
+    device_fingerprint: &[u8; 32],
+) -> [u8; 32] {
     Sha256::new()
         .chain_update(b"lomi-remote/direct-selector")
+        .chain_update(circuit)
         .chain_update(nonce)
         .chain_update(host_id)
         .chain_update(device_fingerprint)
@@ -287,9 +295,18 @@ mod tests {
         let l = listener_id(&[1; 16], &[2; 32]);
         assert_ne!(l, listener_id(&[9; 16], &[2; 32]));
         assert_ne!(l, listener_id(&[1; 16], &[9; 32]));
-        let s = selector(&[1; 16], &[2; 16], &[3; 32]);
-        assert_ne!(s, selector(&[9; 16], &[2; 16], &[3; 32]), "nonce");
-        assert_ne!(s, selector(&[1; 16], &[9; 16], &[3; 32]), "host");
-        assert_ne!(s, selector(&[1; 16], &[2; 16], &[9; 32]), "device");
+        let s = selector(&[4; 16], &[1; 16], &[2; 16], &[3; 32]);
+        assert_ne!(
+            s,
+            selector(&[9; 16], &[1; 16], &[2; 16], &[3; 32]),
+            "circuit"
+        );
+        assert_ne!(s, selector(&[4; 16], &[9; 16], &[2; 16], &[3; 32]), "nonce");
+        assert_ne!(s, selector(&[4; 16], &[1; 16], &[9; 16], &[3; 32]), "host");
+        assert_ne!(
+            s,
+            selector(&[4; 16], &[1; 16], &[2; 16], &[9; 32]),
+            "device"
+        );
     }
 }

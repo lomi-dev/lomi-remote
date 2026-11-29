@@ -9,9 +9,11 @@
 //!
 //! Memory: the path that last completed a tunnel on this network decides the order. After a direct
 //! success both start at once but the relay waits [`RELAY_STAGGER_MS`], so a working LAN never
-//! touches the relay. After a relay success (direct failed or was never there) the relay starts at
-//! once and the direct attempts wait [`DIRECT_RETRY_MS`], so a blocked port costs nothing visible.
-//! If every member that has started dies, the ones still waiting start immediately.
+//! touches the relay. Otherwise everything starts at once: a blocked port costs nothing visible
+//! because the relay is already running, and a direct attempt is never held back, so one failure
+//! (or one forged reset) cannot pin a client to the relay: the next race tries direct again and
+//! a success puts `direct` back in the memory. If every member that has started dies, the ones
+//! still waiting start immediately.
 //!
 //! The race owns no streams. When the winner closes, the race says so (`pathLost`) and the platform
 //! reconnects exactly as it does after a relay loss: a new race, `hello.resume` from the cursors.
@@ -19,7 +21,6 @@ use crate::direct::Path;
 use crate::tunnel::Event;
 use serde_json::{Value, json};
 
-pub const DIRECT_RETRY_MS: u64 = 2_000;
 pub const RELAY_STAGGER_MS: u64 = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,7 +114,6 @@ impl Race {
         for m in &mut self.members {
             let wait = match (m.path, self.memory) {
                 (Path::Relay, Some(Path::Direct)) if has_direct => RELAY_STAGGER_MS,
-                (Path::Direct, Some(Path::Relay)) => DIRECT_RETRY_MS,
                 _ => 0,
             };
             m.due = Some(now + wait);
@@ -249,7 +249,10 @@ impl Race {
                 (Verdict::Swallow, out)
             }
             Event::State(_) => (Verdict::Swallow, out),
-            // `updateRequired`, `staleEpoch`: about the Host or the account, same on every path.
+            // A member's epochs are its own business until there is a winner: showing them would
+            // let the platform start a second race while this one still runs.
+            Event::StaleEpoch(_) => (Verdict::Swallow, out),
+            // `updateRequired`: about the Host or the app, the same on every path, and final.
             _ => (Verdict::Pass, out),
         }
     }

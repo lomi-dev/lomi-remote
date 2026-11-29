@@ -155,7 +155,7 @@ fd7a:115c:a1e0::/48 are dropped, and refused again when dialled).
   `directClose {tunnel}` means close it. **Record order is part of the protocol** for tag 7 as for tag 2: write the
   records of a tunnel in the order the core produced them, and queue the records of a nested call behind the list
   being executed. A direct tunnel ignores the relay link: link loss does not close it, `StaleEpoch` closes it
-  (the Host ends the connection) after the event `staleEpoch`.
+  (the Host ends the connection); inside a race a member's `staleEpoch` is not shown before there is a winner.
 * Race events (`race` = handle): `raceState {state: racing|won|failed, path?, tunnel?}`, `pathFailed {path: "direct",
   tunnel, reason}` (informational; also what a blocked port looks like), `pathRemembered {host, network, path}`
   (reseal the directory) and `pathLost {path, tunnel, reason, cursors}` when the winner closed after winning for any
@@ -164,8 +164,9 @@ fd7a:115c:a1e0::/48 are dropped, and refused again when dialled).
 * Memory: the directory keeps the path that last completed a tunnel per `(Host, network)` (`directory.pathMemory
   {hostId, network}` -> `{path: "relay"|"direct"|null}`; `directory.rememberPath {hostId, network, path}` restores a
   stored one; sealed with the directory, at most 64). After `direct` both start at once but the relay waits 300 ms,
-  so a working LAN never touches the relay; after `relay` (or nothing) the relay starts at once and direct attempts
-  wait 2 s. When every member that runs has died, those still waiting start at once: a blocked port or a vanished LAN
+  so a working LAN never touches the relay; otherwise everything starts at once, so a failed or forged-reset direct
+  attempt never pins the client to the relay (the next race tries direct again, and a direct win restores `direct`).
+  When every member that runs has died, those still waiting start at once: a blocked port or a vanished LAN
   costs the user nothing visible.
 * Fallback keeps no stream state. The race owns no streams: when the winner closes (`pathLost`), reconnect exactly
   as after a relay loss, a new `race.new` with `hello.resume` built from the `cursors` of the event, and reopen the

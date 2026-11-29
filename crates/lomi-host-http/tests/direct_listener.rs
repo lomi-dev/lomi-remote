@@ -205,7 +205,7 @@ impl Raw {
             circuit,
             nonce,
             host_id: HOST_ID,
-            selector: proto::selector(&nonce, &HOST_ID, &fp),
+            selector: proto::selector(&circuit, &nonce, &HOST_ID, &fp),
             message1: m1,
         };
         (proto::frame(&first.encode()), hs)
@@ -574,7 +574,12 @@ fn an_uplink_that_goes_stale_closes_live_direct_tunnels() {
     c.pump_until(port, |c| {
         c.state_seen("closed") || c.events.iter().any(|e| e["type"] == "pathLost")
     });
-    assert_eq!(t.world.log().last().unwrap(), "close staleAuthority");
+    // whichever sees it first: the engine, or the connection when the next frame arrives
+    let last = t.world.log().last().cloned().unwrap();
+    assert!(
+        last == "close staleAuthority" || last == "close socketClosed",
+        "{last}"
+    );
 }
 
 #[test]
@@ -690,3 +695,56 @@ fn per_address_and_rate_limits_hold() {
 
 #[allow(dead_code)]
 fn unused(_: IpAddr, _: SocketAddr) {}
+
+#[test]
+fn a_replayed_first_frame_is_refused_and_takes_no_slot() {
+    let t = Setup::new();
+    let raw = t.raw();
+    let (frame, _hs) = raw.first_frame(TunnelPath::Direct, [1; 16], [2; 16]);
+    let mut first = t.world.connect();
+    first.write_all(&frame).unwrap();
+    assert!(read_frame(&mut first).is_some(), "the original is answered");
+    // the same bytes again, as an attacker who captured them would send them
+    let mut replay = t.world.connect();
+    replay.write_all(&frame).unwrap();
+    assert!(wait_closed(&mut replay, 3), "refused unanswered");
+    // the in-flight circuit is not stolen: the original still gets its message 2 slot, and the
+    // engine holds exactly one tunnel
+    assert_eq!(t.world.engine.lock().unwrap().len(), 1);
+    // a frame for another circuit id with the old selector does not pass either
+    let mut bent = frame.clone();
+    bent[4] ^= 1; // the circuit id is the first field after the length
+    let mut s = t.world.connect();
+    s.write_all(&bent).unwrap();
+    assert!(wait_closed(&mut s, 3), "the selector covers the circuit id");
+    assert!(!closed(&mut first));
+}
+
+#[test]
+fn a_stuck_uplink_thread_does_not_keep_a_direct_tunnel_past_the_freshness_limit() {
+    let t = Setup::new();
+    let port = t.world.port();
+    let mut c = t.client();
+    let r = recs(&call(
+        c.race,
+        "race.start",
+        c.at(json!({"random": hex(&[5; 32])})),
+        &[],
+    ));
+    c.exec(r, port);
+    c.pump_until(port, |c| c.state_seen("open"));
+    // the uplink thread (the pump here) is stuck, and the relay's confirmation lapses
+    t.world.stop.store(true, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(50));
+    t.world.fresh.store(false, Ordering::Release);
+    let rpc = br#"{"requestId":"r2","timeoutMs":1000,"call":{"method":"x"}}"#;
+    let r = recs(&call(
+        c.tunnel,
+        "tunnel.send",
+        c.at(json!({"stream": 0})),
+        rpc,
+    ));
+    c.exec(r, port);
+    c.pump_until(port, |c| c.events.iter().any(|e| e["type"] == "pathLost"));
+    assert!(t.world.log().iter().any(|l| l.starts_with("close")));
+}
