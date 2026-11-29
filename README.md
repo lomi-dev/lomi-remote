@@ -5,7 +5,8 @@ implementation for Lomi Remote. It provides local host management, authenticated
 remote workspaces, terminal and file access, Git operations, and platform service
 lifecycle support.
 
-The canonical product requirements are in [`docs/specs/remote-server`](docs/specs/remote-server/README.md).
+The current specification (architecture, identity and consent, relay, tunnel, streams,
+direct path, limits, security) is in [`docs/specs`](docs/specs/README.md).
 Operator recovery and credential procedures are in
 [`docs/operations/recovery.md`](docs/operations/recovery.md). Release installation,
 update, and uninstall procedures are in [`release/README.md`](release/README.md).
