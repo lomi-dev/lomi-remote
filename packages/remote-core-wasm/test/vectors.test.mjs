@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { _guard, initializeRemoteCore, coreCall, coreJson, coreFree, decodeRecords, CoreError } from '../src/index.mjs';
 
 const dir = new URL('../../../crates/lomi-remote-core/test-vectors/', import.meta.url);
-const relay = JSON.parse(readFileSync(new URL('relay-frames.v1.json', dir), 'utf8'));
-const scenarios = JSON.parse(readFileSync(new URL('core-scenarios.v1.json', dir), 'utf8'));
+const relay = JSON.parse(readFileSync(new URL('relay-frames.json', dir), 'utf8'));
+const scenarios = JSON.parse(readFileSync(new URL('core-scenarios.json', dir), 'utf8'));
 initializeRemoteCore(readFileSync(fileURLToPath(new URL('../generated/remote_core_bg.wasm', import.meta.url))));
 
 const hex = s => Uint8Array.from(s.match(/../g) ?? [], b => parseInt(b, 16));

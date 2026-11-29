@@ -316,8 +316,8 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
         }
     }
     artifacts.push(("compatibility-manifest.json".into(), pretty(&json!({
-        "status":"draft-e0", "productTarget":"v1", "remoteApiMajor":2,
-        "remoteApiPrefix":REMOTE_HTTP_PREFIX, "applicationMajor":2, "grantContextVersion":3,
+        "status":"draft-e0", "productTarget":"v1",
+        "remoteApiPrefix":REMOTE_HTTP_PREFIX, "applicationMajor":2,
         "localIpc":{"major":1,"minor":0,"independentVersionAxis":true,"negotiation":"equal major; minimum supported minor","framing":"4-byte big-endian payload length, then JSON; maximum 1 MiB","authentication":"OS peer identity plus endpoint owner/ACL; profile/host/runtime/nonce binding, not caller JSON"},
         "terminalProfile":{"id":"lomi-rust-grid-v1-experimental","qualified":false,"path":"contracts/terminal-profile-experimental.json"},
         "artifacts":hashes,"pathBase":"repository","hashAlgorithm":"sha256","manifestSelfHash":false,

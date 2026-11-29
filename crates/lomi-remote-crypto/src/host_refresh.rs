@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const HOST_REFRESH_PROOF_DOMAIN: &str = "lomi-remote-host-refresh-proof-v1";
+// KEEP: signed bytes and audiences keep the pre-rename `/v2/remote` paths; auth-app verifies them.
 const HOST_SELF_RETIREMENT_CONTEXT: &[u8] =
     b"lomi-host-self-retirement-context-v1\0POST /v2/remote/hosts/{hostId}/retire\0";
 const HOST_SELF_RETIREMENT_AUDIENCE: &str = "lomi-host-self-retirement-v1:";

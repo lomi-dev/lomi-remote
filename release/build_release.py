@@ -451,9 +451,9 @@ def require_public_https_origin(value: str, field: str) -> str:
 
 def require_public_relay_endpoint(value: str) -> str:
     prefix = "wss://"
-    suffix = "/v2/relay"
-    if not value.startswith(prefix) or not value.endswith(suffix) or len(value) > 189:
-        fail("LOMI_HOST_RELAY_ENDPOINT must be a canonical WSS /v2/relay endpoint")
+    suffix = "/relay"
+    if not value.startswith(prefix) or not value.endswith(suffix) or len(value) > 186:
+        fail("LOMI_HOST_RELAY_ENDPOINT must be a canonical WSS /relay endpoint")
     authority = value[len(prefix) : -len(suffix)]
     require_public_host_authority(authority, "LOMI_HOST_RELAY_ENDPOINT")
     return value

@@ -1,9 +1,9 @@
-//! Every shared vector (auth-app `relay-frames.v1.json`) through the Rust codec.
+//! Every shared vector (auth-app `relay-frames.json`) through the Rust codec.
 
 use lomi_remote_core::frame::*;
 use serde_json::{Value, json};
 
-const VECTORS: &str = include_str!("../test-vectors/relay-frames.v1.json");
+const VECTORS: &str = include_str!("../test-vectors/relay-frames.json");
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())

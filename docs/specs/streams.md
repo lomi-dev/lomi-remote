@@ -122,7 +122,7 @@ a key and errors are redacted. Execution stays on the Host. Rates: 20 sends per 
 The CLI sees only a per-thread folder of hardlinks.
 
 **Push hook.** When a reply ends, the Host posts a content-free event (workspace id and an
-opaque dedupe key; never text, title or Host name) to `POST /v2/remote/hosts/{id}/push/events`
+opaque dedupe key; never text, title or Host name) to `POST /remote/hosts/{id}/push/events`
 (`lomi-host-http/src/push.rs`). Best effort: queue 16, 12 per minute, events older than
 60 s dropped, no retry, only while the actor offers a credential.
 

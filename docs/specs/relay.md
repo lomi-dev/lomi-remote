@@ -7,9 +7,7 @@ The relay is part of `auth-app` (Bun), not of this repository. This file is read
 metrics route; each feature is behind a flag (below). The client codec is
 `crates/lomi-remote-core/src/frame.rs`, `link.rs`.
 
-The relay does not look into tunnel bytes. It also keeps serving the old `/v2/relay`
-endpoint (ticket protocol) until the server-side removal branch is merged; nothing in this
-repository connects to it.
+The relay does not look into tunnel bytes. The old ticket-protocol endpoint is gone.
 
 ## Link: `wss://<relay>/relay`
 
@@ -77,7 +75,7 @@ See [limits.md](limits.md) for numbers (`circuits.ts:29-41`, `config.ts`).
 
 ## Metrics
 
-`GET /_internal/relay/v1/metrics`, Prometheus text, bearer `REMOTE_RELAY_SERVICE_SECRET`
+`GET /_internal/relay/metrics`, Prometheus text, bearer `REMOTE_RELAY_SERVICE_SECRET`
 (constant-time compare; anything else is a plain 404). No content: closed label sets only.
 Series: `lomi_relay_links{role}`, `lomi_relay_link_auth_total{role,outcome}`, `lomi_relay_link_auth_seconds{role}`,
 `lomi_relay_circuits`, `lomi_relay_circuit_open_total{outcome}`, `lomi_relay_circuit_open_seconds`,
@@ -89,6 +87,5 @@ Route: `server.ts:283`, series: `metrics.ts` and its callers.
 
 `crates/lomi-host-http/src/uplink.rs` (docs: `docs/implementation/host-uplink.md`). One thread,
 blocking `tungstenite` over the Host's rustls client, reconnect 0.5 s doubling to 30 s with
-jitter. The relay URL is the configured relay endpoint with `/v2/relay` replaced by `/relay`
-(`relay.rs:102`). The uplink exists only in debug builds with `LOMI_REMOTE_UPLINK=<hash>`;
+jitter. The relay URL is the configured relay endpoint (`relay.rs:102`). The uplink exists only in debug builds with `LOMI_REMOTE_UPLINK=<hash>`;
 release builds never create it (`uplink.rs:287-300`, see differences).

@@ -26,7 +26,7 @@ BIN=target/debug/lomiremote
 "$BIN" --profile-dir "$PROFILE" auth configure --confirm \
   --origin https://localhost:8443 \
   --remote-api-origin https://localhost:8444 \
-  --relay-endpoint wss://localhost:8445/v2/relay \
+  --relay-endpoint wss://localhost:8445/relay \
   --client-id <public-client-id> \
   --provider protected-file --ack-os-permissions-only
 

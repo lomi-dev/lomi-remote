@@ -3,7 +3,7 @@
 # AUTH_APP_DIR defaults to ../auth-app next to the repo checkout parent (override for worktrees).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-LOCAL="$ROOT/crates/lomi-remote-core/test-vectors/relay-frames.v1.json"
+LOCAL="$ROOT/crates/lomi-remote-core/test-vectors/relay-frames.json"
 ORIG="${AUTH_APP_DIR:-$ROOT/../auth-app}/test-vectors/relay-frames.v1.json"
 sum() { shasum -a 256 "$1" | cut -d' ' -f1; }
 want="$(grep -o 'SHA-256: `[0-9a-f]*`' "$ROOT/crates/lomi-remote-core/test-vectors/PROVENANCE.md" | grep -o '[0-9a-f]\{64\}')"

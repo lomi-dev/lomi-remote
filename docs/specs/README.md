@@ -7,7 +7,7 @@ Where this set and `plan-1.0` (sibling `remote-server/plan-1.0/`) disagree,
 this set follows the code; see [differences-from-plan-1.0.md](differences-from-plan-1.0.md).
 
 The October 2026 specification (channels, pairings, grants, consumer windows,
-LMF2, `/v2/relay`, per-channel relay connections) is removed. It is in git
+LMF2, the old ticket relay endpoint, per-channel relay connections) is removed. It is in git
 history at `792a84d:docs/specs/remote-server/`.
 
 | File | Covers |
@@ -32,7 +32,7 @@ history at `792a84d:docs/specs/remote-server/`.
 | `docs/implementation/host-key-enrollment.md` | current | account-independent Host key commitment; code in `lomi-remote-crypto/src/host_key_enrollment.rs` |
 | `docs/implementation/host-uplink.md` | outdated, trimmed | pending-poll, wake-hint and peer-activity sections removed (no code left); rest verified |
 | `docs/operations/recovery.md` | outdated, one paragraph fixed | "consumer window" revoke replaced by device revoke |
-| `docs/operations/local-dev-tls.md` | current | `--relay-endpoint .../v2/relay` is still the configuration form (the Host derives `/relay`) |
+| `docs/operations/local-dev-tls.md` | current | `--relay-endpoint .../relay` is the configuration form |
 
 Crate READMEs are not part of this set. Known stale ones:
 `crates/lomi-remote-protocol/README.md` ("E0", grant/context 3),

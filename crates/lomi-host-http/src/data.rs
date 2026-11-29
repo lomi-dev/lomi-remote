@@ -163,7 +163,7 @@ impl DataTransport {
         access: &HostAccessCredential,
     ) -> Result<HostRuntimeGetResult> {
         let result: HostRuntimeGetResult = self.data_get(
-            &format!("/v2/remote/hosts/{}/runtime", String::from(host)),
+            &format!("/remote/hosts/{}/runtime", String::from(host)),
             access,
             RESPONSE_LIMIT,
         )?;
@@ -189,7 +189,7 @@ impl DataTransport {
     ) -> Result<RuntimeClaimResult> {
         self.data_mutate(
             "POST",
-            &format!("/v2/remote/hosts/{}/runtime/claim", String::from(host)),
+            &format!("/remote/hosts/{}/runtime/claim", String::from(host)),
             request,
             access,
             LARGE,
@@ -210,7 +210,7 @@ impl DataTransport {
         let started = std::time::Instant::now();
         let result: Result<HeartbeatResult> = self.data_mutate(
             "POST",
-            &format!("/v2/remote/hosts/{}/heartbeat", String::from(host)),
+            &format!("/remote/hosts/{}/heartbeat", String::from(host)),
             request,
             access,
             LARGE,
@@ -234,7 +234,7 @@ impl DataTransport {
         }
         let result = self.data_mutate(
             "PUT",
-            &format!("/v2/remote/hosts/{}/publication", String::from(host)),
+            &format!("/remote/hosts/{}/publication", String::from(host)),
             request,
             access,
             LARGE,
@@ -253,7 +253,7 @@ impl DataTransport {
     ) -> Result<()> {
         let _: serde::de::IgnoredAny = self.data_mutate(
             "POST",
-            &format!("/v2/remote/hosts/{}/push/events", String::from(host)),
+            &format!("/remote/hosts/{}/push/events", String::from(host)),
             request,
             access,
             REQUEST_LIMIT,

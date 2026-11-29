@@ -2763,10 +2763,6 @@
             "pattern": "^[A-Za-z0-9_-]+$",
             "type": "string"
           },
-          "GrantContextVersion": {
-            "const": 3,
-            "type": "integer"
-          },
           "LocalIpcMajor": {
             "const": 1,
             "type": "integer"
@@ -2827,10 +2823,6 @@
             },
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "type": "string"
-          },
-          "RemoteApiMajor": {
-            "const": 2,
-            "type": "integer"
           },
           "RuntimeId": {
             "maxLength": 36,
@@ -2915,23 +2907,15 @@
               "applicationMajor": {
                 "$ref": "#/components/schemas/DraftContract/$defs/ApplicationMajor"
               },
-              "grantContextVersion": {
-                "$ref": "#/components/schemas/DraftContract/$defs/GrantContextVersion"
-              },
               "localIpc": {
                 "$ref": "#/components/schemas/DraftContract/$defs/LocalIpcVersion"
-              },
-              "remoteApiMajor": {
-                "$ref": "#/components/schemas/DraftContract/$defs/RemoteApiMajor"
               },
               "terminalProfile": {
                 "$ref": "#/components/schemas/DraftContract/$defs/TerminalProfile"
               }
             },
             "required": [
-              "remoteApiMajor",
               "applicationMajor",
-              "grantContextVersion",
               "localIpc",
               "terminalProfile"
             ],
@@ -3549,10 +3533,6 @@
             "pattern": "^[A-Za-z0-9_-]+$",
             "type": "string"
           },
-          "GrantContextVersion": {
-            "const": 3,
-            "type": "integer"
-          },
           "HostAuthorizationId": {
             "maxLength": 36,
             "minLength": 36,
@@ -3667,10 +3647,6 @@
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "type": "string"
           },
-          "RemoteApiMajor": {
-            "const": 2,
-            "type": "integer"
-          },
           "RepoStateToken": {
             "maxLength": 256,
             "minLength": 1,
@@ -3746,23 +3722,15 @@
               "applicationMajor": {
                 "$ref": "#/components/schemas/FoundationTypes/$defs/ApplicationMajor"
               },
-              "grantContextVersion": {
-                "$ref": "#/components/schemas/FoundationTypes/$defs/GrantContextVersion"
-              },
               "localIpc": {
                 "$ref": "#/components/schemas/FoundationTypes/$defs/LocalIpcVersion"
-              },
-              "remoteApiMajor": {
-                "$ref": "#/components/schemas/FoundationTypes/$defs/RemoteApiMajor"
               },
               "terminalProfile": {
                 "$ref": "#/components/schemas/FoundationTypes/$defs/TerminalProfile"
               }
             },
             "required": [
-              "remoteApiMajor",
               "applicationMajor",
-              "grantContextVersion",
               "localIpc",
               "terminalProfile"
             ],
@@ -8988,26 +8956,26 @@
           },
           "LocalRelayEndpoint": {
             "if": {
-              "pattern": "^wss://(?:[a-z0-9-]+\\.)*(?:[0-9]+|0x[0-9a-f]*)(?::[0-9]+)?/v2/relay$"
+              "pattern": "^wss://(?:[a-z0-9-]+\\.)*(?:[0-9]+|0x[0-9a-f]*)(?::[0-9]+)?/relay$"
             },
-            "maxLength": 189,
+            "maxLength": 186,
             "minLength": 16,
             "not": {
               "anyOf": [
                 {
-                  "pattern": ":443/v2/relay$"
+                  "pattern": ":443/relay$"
                 },
                 {
                   "pattern": "[^\\u0021-\\u007e]"
                 }
               ]
             },
-            "pattern": "^wss://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?/v2/relay$",
+            "pattern": "^wss://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?/relay$",
             "then": {
-              "pattern": "^wss://(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])(?:\\.(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])){3}(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?/v2/relay$"
+              "pattern": "^wss://(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])(?:\\.(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])){3}(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?/relay$"
             },
             "type": "string",
-            "x-lomi-maxUtf8Bytes": 189
+            "x-lomi-maxUtf8Bytes": 186
           },
           "LocalRootPath": {
             "maxLength": 4096,
@@ -33858,7 +33826,7 @@
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",
   "paths": {
-    "/v2/remote/consumer-authorizations": {
+    "/remote/consumer-authorizations": {
       "post": {
         "description": "Draft E0 logical route. H/C/E class and ownership come from trusted server storage, independent of credential transport. Credentials use body, header or cookie; never URL/query/fragment. Authentication, atomic admission and ownership checks are external obligations.",
         "operationId": "ConsumerAuthorizationIssue",
@@ -33987,7 +33955,7 @@
         "x-lomi-server-owned-class": "OrdinarySession"
       }
     },
-    "/v2/remote/consumer-authorizations/{consumerAuthorizationId}/revoke": {
+    "/remote/consumer-authorizations/{consumerAuthorizationId}/revoke": {
       "post": {
         "description": "Draft E0 logical route. H/C/E class and ownership come from trusted server storage, independent of credential transport. Credentials use body, header or cookie; never URL/query/fragment. Authentication, atomic admission and ownership checks are external obligations.",
         "operationId": "ConsumerAuthorizationRevoke",
@@ -34132,7 +34100,7 @@
         "x-lomi-server-owned-class": "ConsumerManagement"
       }
     },
-    "/v2/remote/consumer-windows/challenge": {
+    "/remote/consumer-windows/challenge": {
       "post": {
         "description": "Draft E0 logical route. H/C/E class and ownership come from trusted server storage, independent of credential transport. Credentials use body, header or cookie; never URL/query/fragment. Authentication, atomic admission and ownership checks are external obligations.",
         "operationId": "ConsumerWindowChallenge",
@@ -34261,7 +34229,7 @@
         "x-lomi-server-owned-class": "ConsumerIdentity"
       }
     },
-    "/v2/remote/consumer-windows/register": {
+    "/remote/consumer-windows/register": {
       "post": {
         "description": "Draft E0 logical route. H/C/E class and ownership come from trusted server storage, independent of credential transport. Credentials use body, header or cookie; never URL/query/fragment. Authentication, atomic admission and ownership checks are external obligations.",
         "operationId": "ConsumerWindowRegister",
@@ -34390,7 +34358,7 @@
         "x-lomi-server-owned-class": "ConsumerIdentity"
       }
     },
-    "/v2/remote/consumer-windows/{windowIdentityId}": {
+    "/remote/consumer-windows/{windowIdentityId}": {
       "get": {
         "description": "Draft E0 logical route. H/C/E class and ownership come from trusted server storage, independent of credential transport. Credentials use body, header or cookie; never URL/query/fragment. Authentication, atomic admission and ownership checks are external obligations.",
         "operationId": "ConsumerWindowGet",
@@ -34509,7 +34477,7 @@
         "x-lomi-server-owned-class": "ConsumerIdentity"
       }
     },
-    "/v2/remote/consumer-windows/{windowIdentityId}/revoke": {
+    "/remote/consumer-windows/{windowIdentityId}/revoke": {
       "post": {
         "description": "Draft E0 logical route. H/C/E class and ownership come from trusted server storage, independent of credential transport. Credentials use body, header or cookie; never URL/query/fragment. Authentication, atomic admission and ownership checks are external obligations.",
         "operationId": "ConsumerWindowRevoke",
@@ -34628,7 +34596,7 @@
         "x-lomi-server-owned-class": "ConsumerIdentity"
       }
     },
-    "/v2/remote/enrollments": {
+    "/remote/enrollments": {
       "post": {
         "description": "Draft E0 logical route. H/C/E class and ownership come from trusted server storage, independent of credential transport. Credentials use body, header or cookie; never URL/query/fragment. Authentication, atomic admission and ownership checks are external obligations.",
         "operationId": "EnrollmentInitiate",
@@ -34757,7 +34725,7 @@
         "x-lomi-server-owned-class": "PublicEnrollment"
       }
     },
-    "/v2/remote/host-authorizations/exchange": {
+    "/remote/host-authorizations/exchange": {
       "post": {
         "description": "Draft E0 logical route. H/C/E class and ownership come from trusted server storage, independent of credential transport. Credentials use body, header or cookie; never URL/query/fragment. Authentication, atomic admission and ownership checks are external obligations.",
         "operationId": "HostAuthorizationExchange",
@@ -34886,7 +34854,7 @@
         "x-lomi-server-owned-class": "EnrollmentBootstrap"
       }
     },
-    "/v2/remote/host-authorizations/refresh": {
+    "/remote/host-authorizations/refresh": {
       "post": {
         "description": "Draft E0 logical route. H/C/E class and ownership come from trusted server storage, independent of credential transport. Credentials use body, header or cookie; never URL/query/fragment. Authentication, atomic admission and ownership checks are external obligations.",
         "operationId": "HostAuthorizationRefresh",
@@ -35015,7 +34983,7 @@
         "x-lomi-server-owned-class": "HostRefresh"
       }
     },
-    "/v2/remote/hosts/register": {
+    "/remote/hosts/register": {
       "post": {
         "description": "Draft E0 logical route. H/C/E class and ownership come from trusted server storage, independent of credential transport. Credentials use body, header or cookie; never URL/query/fragment. Authentication, atomic admission and ownership checks are external obligations.",
         "operationId": "HostRegister",
@@ -35144,7 +35112,7 @@
         "x-lomi-server-owned-class": "HostAccess"
       }
     },
-    "/v2/remote/hosts/{hostId}/enrollment-revocation-ack": {
+    "/remote/hosts/{hostId}/enrollment-revocation-ack": {
       "post": {
         "description": "Proof-only acknowledgement for one exact historical enrollment. The trusted adapter verifies the submitted proof against that enrollment's retained key commitment and DB challenge, and binds the path host, enrollment, operation and account. Current enrollment TTL does not grant authority. A revoked-family outcome is returned only for that enrollment's exact already-revoked family with matching host/account and valid monotonic epochs; exchange consumption or enrollment revocation is not required for this outcome. A no-family outcome requires an approved, revoked, unconsumed enrollment and an exhaustive no-family lookup for that enrollment; a family for a newer enrollment does not change that outcome. Missing, wrong, live or inconsistent proofs are denied. This route performs no authority DML and returns no reusable authority.",
         "operationId": "HostEnrollmentRevocationAck",
@@ -35289,7 +35257,7 @@
         "x-lomi-server-owned-class": "HostEnrollmentRevocationProof"
       }
     },
-    "/v2/remote/hosts/{hostId}/heartbeat": {
+    "/remote/hosts/{hostId}/heartbeat": {
       "post": {
         "description": "Draft E0 logical route. H/C/E class and ownership come from trusted server storage, independent of credential transport. Credentials use body, header or cookie; never URL/query/fragment. Authentication, atomic admission and ownership checks are external obligations.",
         "operationId": "Heartbeat",
@@ -35434,7 +35402,7 @@
         "x-lomi-server-owned-class": "HostAccess"
       }
     },
-    "/v2/remote/hosts/{hostId}/publication": {
+    "/remote/hosts/{hostId}/publication": {
       "put": {
         "description": "Draft E0 logical route. H/C/E class and ownership come from trusted server storage, independent of credential transport. Credentials use body, header or cookie; never URL/query/fragment. Authentication, atomic admission and ownership checks are external obligations.",
         "operationId": "Publication",
@@ -35579,7 +35547,7 @@
         "x-lomi-server-owned-class": "HostAccess"
       }
     },
-    "/v2/remote/hosts/{hostId}/retire": {
+    "/remote/hosts/{hostId}/retire": {
       "post": {
         "description": "Proof-only self-retirement of one exact confirmed host authorization family. The fresh host-key proof binds the path host, account, family, key fingerprint, expected current epoch, origin, operation and immutable five-minute deadline. Historical retained refresh hashes are accepted only with a valid fresh signature. The operation revokes only the matching family and advances the host epoch atomically; an already-revoked family returns its terminal HostRevokeResult without authority writes. It returns no reusable credentials.",
         "operationId": "HostSelfRetirement",
@@ -35724,7 +35692,7 @@
         "x-lomi-server-owned-class": "HostRevocationProof"
       }
     },
-    "/v2/remote/hosts/{hostId}/revocation-ack": {
+    "/remote/hosts/{hostId}/revocation-ack": {
       "post": {
         "description": "Proof-only acknowledgement for one already-revoked host authorization family. The submitted refresh secret must match a retained secret hash for the requested family, and the path host, family host/account binding, family epoch and current host epoch must match the trusted snapshot. Retained expired or consumed refresh secrets are accepted only for an already-revoked family; wrong, missing or live-family proofs are denied. This route performs no authority DML and returns only HostRevokeResult; it grants no reusable authority.",
         "operationId": "HostRevocationAck",
@@ -35869,7 +35837,7 @@
         "x-lomi-server-owned-class": "HostRevocationProof"
       }
     },
-    "/v2/remote/hosts/{hostId}/revoke": {
+    "/remote/hosts/{hostId}/revoke": {
       "post": {
         "description": "Draft E0 logical route. H/C/E class and ownership come from trusted server storage, independent of credential transport. Credentials use body, header or cookie; never URL/query/fragment. Authentication, atomic admission and ownership checks are external obligations.",
         "operationId": "HostRevoke",
@@ -36014,7 +35982,7 @@
         "x-lomi-server-owned-class": "SelfHostOrOwnerAccount"
       }
     },
-    "/v2/remote/hosts/{hostId}/runtime": {
+    "/remote/hosts/{hostId}/runtime": {
       "get": {
         "description": "Host-only current-runtime lookup for the exact authenticated host; no request body. Unclaimed generation zero has runtime null and no fabricated UUID. Retain the current monotonic runtimeGeneration for CAS even if its previous binding is unusable; hostAccessEpoch independently reports the current host epoch. runtime is present only for the current host epoch and current credential family. An expired lease may retain that binding for CAS, with leaseMs and freshnessMs zero. Revoked or stale-epoch bindings yield runtime null and zero effective publicationSeq, leaseMs and freshnessMs. Remaining durations are server assertions, never client authority. The DTO validates wire structure only; the server enforces these state rules.",
         "operationId": "RuntimeGet",
@@ -36149,7 +36117,7 @@
         "x-lomi-server-owned-class": "HostAccess"
       }
     },
-    "/v2/remote/hosts/{hostId}/runtime/claim": {
+    "/remote/hosts/{hostId}/runtime/claim": {
       "post": {
         "description": "Draft E0 logical route. H/C/E class and ownership come from trusted server storage, independent of credential transport. Credentials use body, header or cookie; never URL/query/fragment. Authentication, atomic admission and ownership checks are external obligations.",
         "operationId": "RuntimeClaim",
@@ -36294,7 +36262,7 @@
         "x-lomi-server-owned-class": "HostAccess"
       }
     },
-    "/v2/remote/inventory": {
+    "/remote/inventory": {
       "get": {
         "description": "Draft E0 logical route. H/C/E class and ownership come from trusted server storage, independent of credential transport. Credentials use body, header or cookie; never URL/query/fragment. Authentication, atomic admission and ownership checks are external obligations.",
         "operationId": "Inventory",

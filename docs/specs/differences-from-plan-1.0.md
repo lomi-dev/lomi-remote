@@ -15,7 +15,7 @@ Where the code at `792a84d` (and, for the relay, `auth-app` `13ff7d3`) differs f
    the metrics route (`13ff7d3`), host push (`feat/p5-host-push`) and legacy route removal
    (`feat/p3e1-server-removal`) live on branches and behind flags
    (`REMOTE_RELAY_LINK_ENABLED`, `..._DEVICE_LINK_ENABLED`, `..._DEVICES_ENABLED`,
-   `REMOTE_DEVICES_ENABLED`). The relay still serves `/v2/relay` next to `/relay`.
+   `REMOTE_DEVICES_ENABLED`).
 3. **Plan status row P6 says "not started".** The Host listener, the core race, path memory and
    `lomiremote direct` are on `main` with the review fixes. Client socket adapters (mobile,
    desktop, P6.5-P6.7) and P6.9 (network change measurement) are not in this repository and were
@@ -32,19 +32,18 @@ Where the code at `792a84d` (and, for the relay, `auth-app` `13ff7d3`) differs f
    of the generated schemas. The code only passes a 64-hex string configured in each party
    ([architecture.md](architecture.md)). `contracts/compatibility-manifest.json` hashes files
    individually and states `"status": "draft-e0"`.
-7. **Version axes remain.** `RemoteApiMajor` (2), `ApplicationMajor`, `GrantContextVersion` (3)
-   still exist in `lomi-remote-protocol/src/lib.rs:52-54,416-418` and in the manifest, although
-   plan 03 says they disappear. The old `Handshake::new` prologue is gone.
+7. **Version axes.** `RemoteApiMajor` and `GrantContextVersion` (unused outside the manifest
+   schema) were removed in P3e.3. `ApplicationMajor` stays: it is the wire `v` field. The old
+   `Handshake::new` prologue is gone.
 8. **Dead contract surface.** `http.rs:48-53` still lists `consumer-authorizations` and
    `consumer-windows` routes, with schemas in `contracts/`, `contracts/openapi.json` and
    `packages/remote-contracts/generated/`. No Host code calls them. Crate READMEs (protocol,
    host-http, host-store, crypto) still describe E0, grants and windows.
-9. **HTTP prefix.** Plan: `/remote` without a version. Client routes `/remote/session` and
-   `/remote/devices` follow it. Host routes keep `/v2/remote` (`http.rs:7`), including the push
-   hook `/v2/remote/hosts/{id}/push/events` (plan: rename in P3e.3).
-10. **Relay endpoint setting.** The configured relay endpoint keeps the form
-    `wss://host/v2/relay` (`ipc.rs:336,397`); the Host derives `/relay` from it
-    (`relay.rs:102`). Plan: the address is `wss://relay.lomi.dev/relay`.
+9. **HTTP prefix.** `/remote` without a version, for client and Host routes (P3e.3, `http.rs:7`).
+   The signed audiences and the self-retirement context keep their old `/v2/remote` strings,
+   see [versioned-names.md](versioned-names.md).
+10. **Relay endpoint setting.** The configured relay endpoint is `wss://host/relay`
+    (`ipc.rs:336`), used as is. Older stored `/v2/relay` values are rejected.
 
 ## Protocol
 

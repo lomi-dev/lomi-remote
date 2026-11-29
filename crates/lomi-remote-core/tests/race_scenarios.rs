@@ -12,7 +12,7 @@ use lomi_remote_protocol::tunnel::{
 };
 use serde_json::{Value, json};
 
-const VECTORS: &str = include_str!("../test-vectors/relay-frames.v1.json");
+const VECTORS: &str = include_str!("../test-vectors/relay-frames.json");
 const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const WALL0: u64 = 1_794_999_000_000;
 const ACCOUNT: [u8; 16] = [0xa1; 16];

@@ -71,9 +71,7 @@ export type SessionEpoch = string;
 export type TabId = string;
 export type TerminalSessionId = string;
 export type ApplicationMajor = 2;
-export type GrantContextVersion = 3;
 export type LocalIpcMajor = 1;
-export type RemoteApiMajor = 2;
 export type TerminalProfile = "lomi-rust-grid-v1-experimental";
 export type WindowIdentityId = string;
 export type WorkspaceEpoch = string;
@@ -107,9 +105,7 @@ export interface FoundationTypes {
 }
 export interface VersionAxes {
   applicationMajor: ApplicationMajor;
-  grantContextVersion: GrantContextVersion;
   localIpc: LocalIpcVersion;
-  remoteApiMajor: RemoteApiMajor;
   terminalProfile: TerminalProfile;
 }
 export interface LocalIpcVersion {

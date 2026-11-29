@@ -88,11 +88,11 @@ fn canonical_release_origin(value: &str) -> bool {
 fn canonical_relay_endpoint(value: &str) -> bool {
     let Some(authority) = value
         .strip_prefix("wss://")
-        .and_then(|rest| rest.strip_suffix("/v2/relay"))
+        .and_then(|rest| rest.strip_suffix("/relay"))
     else {
         return false;
     };
-    value.len() <= 189
+    value.len() <= 186
         && !authority.is_empty()
         && canonical_authority(authority)
         && !authority.contains(['/', '?', '#', '@', '\\'])

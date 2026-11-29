@@ -7,7 +7,7 @@ use lomi_remote_core::link::*;
 use lomi_remote_core::session::RelayToken;
 use serde_json::Value;
 
-const VECTORS: &str = include_str!("../test-vectors/relay-frames.v1.json");
+const VECTORS: &str = include_str!("../test-vectors/relay-frames.json");
 const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const WALL0: u64 = 1_794_999_000_000; // READY vectors expire at 1_795_000_000_000 (1000 s later)
 

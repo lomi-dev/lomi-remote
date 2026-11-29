@@ -58,8 +58,8 @@ class E2EReadinessTests(unittest.TestCase):
             (e2e.RELAY_ENDPOINT_DEFAULT, "https://relay.lomi.dev"),
         )
         self.assertEqual(
-            e2e.validate_relay_endpoint("wss://relay.example.test:9443/v2/relay"),
-            ("wss://relay.example.test:9443/v2/relay", "https://relay.example.test:9443"),
+            e2e.validate_relay_endpoint("wss://relay.example.test:9443/relay"),
+            ("wss://relay.example.test:9443/relay", "https://relay.example.test:9443"),
         )
 
     def test_target_validation_rejects_credentials_paths_and_noncanonical_forms(self):
@@ -77,11 +77,11 @@ class E2EReadinessTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertIsNone(e2e.validate_https_origin(value))
         for value in (
-            "https://relay.example.test/v2/relay",
-            "wss://user:secret@relay.example.test/v2/relay",
-            "wss://relay.example.test/v2/relay?ticket=secret",
+            "https://relay.example.test/relay",
+            "wss://user:secret@relay.example.test/relay",
+            "wss://relay.example.test/relay?ticket=secret",
             "wss://relay.example.test/v1/relay",
-            "wss://RELAY.example.test/v2/relay",
+            "wss://RELAY.example.test/relay",
         ):
             with self.subTest(value=value):
                 self.assertIsNone(e2e.validate_relay_endpoint(value))
@@ -112,10 +112,10 @@ class E2EReadinessTests(unittest.TestCase):
         self.assertEqual(result["relay_route"]["state"], "present")
         expected = [
             ("GET", "https://auth.lomi.dev/health/ready"),
-            ("POST", "https://auth.lomi.dev/v2/remote/enrollments"),
-            ("GET", "https://remote.lomi.dev/v2/remote/inventory"),
+            ("POST", "https://auth.lomi.dev/remote/enrollments"),
+            ("GET", "https://remote.lomi.dev/remote/inventory"),
             ("GET", "https://relay.lomi.dev/readyz"),
-            ("GET", "https://relay.lomi.dev/v2/relay"),
+            ("GET", "https://relay.lomi.dev/relay"),
         ]
         self.assertEqual(
             [(request.get_method(), request.full_url) for request, _ in opener.calls],
@@ -156,7 +156,7 @@ class E2EReadinessTests(unittest.TestCase):
                 self.assertEqual(result, {"state": "unknown", "code": "TLS_TRUST_UNAVAILABLE"})
                 self.assertNotIn("private certificate detail", json.dumps(result))
 
-    def test_missing_v2_enrollment_route_blocks_overall_readiness(self):
+    def test_missing_enrollment_route_blocks_overall_readiness(self):
         cli = {
             "version": {"state": "available"},
             "status": {"state": "available"},

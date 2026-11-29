@@ -50,7 +50,7 @@ core affects every client; the answers are core-level tests and fuzzing.
 - **Fuzzing**: targets in `fuzz/fuzz_targets` (`bridge_call`, `noise`, `payloads`, `relay_frame`,
   `stream_table`, `tunnel_frames`). Per the plan, 6 targets for 631 s each without a crash;
   the 1 h per target run (P8.1) is open.
-- **Vectors**: `crates/lomi-remote-crypto/test-vectors/tunnel.v1.json`,
+- **Vectors**: `crates/lomi-remote-crypto/test-vectors/tunnel.json`,
   `crates/lomi-remote-core/test-vectors/`, run natively and in WASM
   (`scripts/test-remote-core-targets.sh`).
 - Tests of negative cases: `crates/lomi-host-http/tests/tunnel_engine.rs`,

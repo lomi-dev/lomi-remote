@@ -30,7 +30,7 @@ mod wire;
 pub use enrollment::{EnrollmentChallenge, SignedEnrollmentProof, ENROLLMENT_PROOF_DOMAIN};
 pub use identity::{device_registration_message, Identity, PublicBundle, SignedBundle};
 pub use permissions::Permissions;
-pub const REMOTE_V2_PRODUCTION_QUALIFIED: bool = false;
+pub const REMOTE_PRODUCTION_QUALIFIED: bool = false;
 pub use mailbox::{Envelope, EnvelopeMetadata, MailboxPolicy};
 pub use wire::Role;
 pub type Result<T> = std::result::Result<T, String>;

@@ -360,7 +360,7 @@ fn workspace_epoch_is_identity_not_order() {
     assert_eq!(d.host("h1").unwrap().workspaces[0].epoch, EP1);
 }
 
-const VECTORS: &str = include_str!("../test-vectors/relay-frames.v1.json");
+const VECTORS: &str = include_str!("../test-vectors/relay-frames.json");
 
 /// (event name, data) of a vendored relay vector: type byte 0x03 then the JSON object.
 fn vector_event(name: &str) -> (String, lomi_remote_core::json::Object) {

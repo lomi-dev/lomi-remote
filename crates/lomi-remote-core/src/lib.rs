@@ -1,6 +1,6 @@
 //! Shared Lomi Remote client core. Pure logic only: no sockets, threads or clocks.
 //!
-//! * [`frame`]: relay link frame codec, pinned by `test-vectors/relay-frames.v1.json`.
+//! * [`frame`]: relay link frame codec, pinned by `test-vectors/relay-frames.json`.
 //! * [`link`]: link client state machine for role `device` (sans-I/O).
 //! * [`session`]: the `POST /remote/session` startup request and response.
 //! * [`bridge`]: the one handle-based byte/JSON boundary every platform binds (WASM, C ABI in

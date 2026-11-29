@@ -166,19 +166,19 @@ impl Transport {
         if request.client_id.expose_wire() != self.client {
             return Err(Error::Request);
         }
-        self.post("/v2/remote/enrollments", request, None)
+        self.post("/remote/enrollments", request, None)
     }
     pub fn exchange(
         &self,
         request: &HostAuthorizationExchangeParams,
     ) -> Result<HostAuthorizationResult> {
-        self.post("/v2/remote/host-authorizations/exchange", request, None)
+        self.post("/remote/host-authorizations/exchange", request, None)
     }
     pub fn refresh(
         &self,
         request: &HostAuthorizationRefreshParams,
     ) -> Result<HostAuthorizationResult> {
-        self.post("/v2/remote/host-authorizations/refresh", request, None)
+        self.post("/remote/host-authorizations/refresh", request, None)
     }
     /// Only the credential returned alongside HostAuth::registration_request.
     pub fn register(
@@ -187,7 +187,7 @@ impl Transport {
         unconfirmed_access: &HostAccessCredential,
     ) -> Result<HostRegisterResult> {
         self.post(
-            "/v2/remote/hosts/register",
+            "/remote/hosts/register",
             request,
             Some(unconfirmed_access),
         )
@@ -201,7 +201,7 @@ impl Transport {
         access: &HostAccessCredential,
     ) -> Result<HostRevokeResult> {
         self.post(
-            &format!("/v2/remote/hosts/{}/revoke", String::from(host_id)),
+            &format!("/remote/hosts/{}/revoke", String::from(host_id)),
             request,
             Some(access),
         )
@@ -215,7 +215,7 @@ impl Transport {
         request: &HostRevocationAckParams,
     ) -> Result<HostRevokeResult> {
         self.post(
-            &format!("/v2/remote/hosts/{}/revocation-ack", String::from(host_id)),
+            &format!("/remote/hosts/{}/revocation-ack", String::from(host_id)),
             request,
             None,
         )
@@ -231,7 +231,7 @@ impl Transport {
             return Err(Error::Request);
         }
         self.post(
-            &format!("/v2/remote/hosts/{}/retire", String::from(host_id)),
+            &format!("/remote/hosts/{}/retire", String::from(host_id)),
             request,
             None,
         )
@@ -246,7 +246,7 @@ impl Transport {
     ) -> Result<HostEnrollmentRevocationAckResult> {
         self.post(
             &format!(
-                "/v2/remote/hosts/{}/enrollment-revocation-ack",
+                "/remote/hosts/{}/enrollment-revocation-ack",
                 String::from(host_id)
             ),
             request,
@@ -803,7 +803,7 @@ mod gateway_response_tests {
         let headers = request.split_once("\r\n\r\n").unwrap().0;
         assert!(
             headers.starts_with(
-                "POST /v2/remote/hosts/11111111-1111-4111-8111-111111111111/retire HTTP/1.1\r\n"
+                "POST /remote/hosts/11111111-1111-4111-8111-111111111111/retire HTTP/1.1\r\n"
             ),
             "unexpected request: {headers:?}"
         );

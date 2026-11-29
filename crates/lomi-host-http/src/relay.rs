@@ -96,12 +96,7 @@ impl RelayTransport {
         original_deadline: Instant,
         check: &(dyn Fn() -> std::result::Result<(), BudgetStop> + Sync),
     ) -> Result<RelayConnection> {
-        let url = self
-            .endpoint
-            .as_str()
-            .strip_suffix("/v2/relay")
-            .map(|base| format!("{base}/relay"))
-            .ok_or(Error::InvalidConfig)?;
+        let url = self.endpoint.as_str().to_owned();
         budget::run(original_deadline, check, |state| {
             state.check()?;
             let mut socket = self.open(&url, &state)?;
@@ -365,7 +360,7 @@ mod tests {
     #[test]
     fn loopback_relay_endpoints_with_explicit_ports_are_canonical() {
         for host in ["localhost", "127.0.0.1"] {
-            let endpoint = format!("wss://{host}:8445/v2/relay");
+            let endpoint = format!("wss://{host}:8445/relay");
             assert!(super::LocalRelayEndpoint::try_from(endpoint).is_ok());
         }
     }

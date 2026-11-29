@@ -318,7 +318,7 @@ macro_rules! auth_dto {
 }
 local_text!(LocalAuthOrigin, 180);
 /// Separately trusted relay pin: a canonical WSS origin (at most180bytes)
-/// followed by the fixed9byte path. No runtime transport or discovery is implied.
+/// followed by the fixed6byte path. No runtime transport or discovery is implied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct LocalRelayEndpoint(String);
@@ -333,7 +333,7 @@ impl TryFrom<String> for LocalRelayEndpoint {
         const INVALID: &str = "invalid canonical relay endpoint";
         let authority = value
             .strip_prefix("wss://")
-            .and_then(|v| v.strip_suffix("/v2/relay"))
+            .and_then(|v| v.strip_suffix("/relay"))
             .ok_or(INVALID)?;
         let (hostname, port) = authority
             .split_once(':')
@@ -341,7 +341,7 @@ impl TryFrom<String> for LocalRelayEndpoint {
         // Same narrow authority policy as Host HTTP's Remote API origin. Kept
         // local to this protocol type to avoid a protocol->HTTP dependency and
         // changing the independently qualified HTTP origin implementation.
-        if value.len() > 189
+        if value.len() > 186
             || hostname.is_empty()
             || hostname.len() > 253
             || hostname.starts_with('.')
@@ -393,11 +393,11 @@ impl JsonSchema for LocalRelayEndpoint {
         let label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
         let port = "(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])";
         let octet = "(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])";
-        json_schema!({"type":"string","minLength":16,"maxLength":189,"x-lomi-maxUtf8Bytes":189,
-            "pattern":format!("^wss://{label}(?:\\.{label})*(?::{port})?/v2/relay$"),
-            "not":{"anyOf":[{"pattern":":443/v2/relay$"},{"pattern":r"[^\u0021-\u007e]"}]},
-            "if":{"pattern":"^wss://(?:[a-z0-9-]+\\.)*(?:[0-9]+|0x[0-9a-f]*)(?::[0-9]+)?/v2/relay$"},
-            "then":{"pattern":format!("^wss://{octet}(?:\\.{octet}){{3}}(?::{port})?/v2/relay$")}
+        json_schema!({"type":"string","minLength":16,"maxLength":186,"x-lomi-maxUtf8Bytes":186,
+            "pattern":format!("^wss://{label}(?:\\.{label})*(?::{port})?/relay$"),
+            "not":{"anyOf":[{"pattern":":443/relay$"},{"pattern":r"[^\u0021-\u007e]"}]},
+            "if":{"pattern":"^wss://(?:[a-z0-9-]+\\.)*(?:[0-9]+|0x[0-9a-f]*)(?::[0-9]+)?/relay$"},
+            "then":{"pattern":format!("^wss://{octet}(?:\\.{octet}){{3}}(?::{port})?/relay$")}
         })
     }
 }

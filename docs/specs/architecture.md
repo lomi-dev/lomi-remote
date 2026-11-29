@@ -20,10 +20,10 @@ Host-side uplink: `crates/lomi-host-http/src/uplink.rs` (link, token, freshness)
 for the streams: `crates/lomi-host/src/unix/tunnel_service.rs`; consent:
 `tunnel_consent.rs`; authorization: `tunnel_authz.rs`.
 
-Host HTTP that remains (prefix `/v2/remote`, `crates/lomi-remote-protocol/src/http.rs:7`):
+Host HTTP that remains (prefix `/remote`, `crates/lomi-remote-protocol/src/http.rs:7`):
 enrollment and credential exchange/refresh, `runtime` get and claim,
 `heartbeat`, `publication`, revoke and acknowledgement routes, and the chat push
-hook (`lomi-host-http/src/data.rs:248`, `POST /v2/remote/hosts/{id}/push/events`).
+hook (`lomi-host-http/src/data.rs:248`, `POST /remote/hosts/{id}/push/events`).
 
 ## The core and its bridge
 
@@ -83,6 +83,6 @@ and contracts to the same sources (`scripts/check-cross-target-provenance.mjs`).
 
 `lomiremote probe` (`crates/lomiremote/src/probe.rs`) is a headless device on
 the core. Shared vectors: `crates/lomi-remote-core/test-vectors/`,
-`crates/lomi-remote-crypto/test-vectors/tunnel.v1.json`. Fuzz targets in
+`crates/lomi-remote-crypto/test-vectors/tunnel.json`. Fuzz targets in
 `fuzz/fuzz_targets`: `bridge_call`, `noise`, `payloads`, `relay_frame`,
 `stream_table`, `tunnel_frames`.

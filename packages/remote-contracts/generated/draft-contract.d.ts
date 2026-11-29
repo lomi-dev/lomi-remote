@@ -42,9 +42,7 @@ export type TerminalProfile = "lomi-rust-grid-v1-experimental";
 export type SessionEpoch = string;
 export type TerminalSessionId = string;
 export type ApplicationMajor = 2;
-export type GrantContextVersion = 3;
 export type LocalIpcMajor = 1;
-export type RemoteApiMajor = 2;
 
 export interface DraftContract {
   capabilities: CapabilitySet;
@@ -91,9 +89,7 @@ export interface TerminalContext {
 }
 export interface VersionAxes {
   applicationMajor: ApplicationMajor;
-  grantContextVersion: GrantContextVersion;
   localIpc: LocalIpcVersion;
-  remoteApiMajor: RemoteApiMajor;
   terminalProfile: TerminalProfile;
 }
 export interface LocalIpcVersion {

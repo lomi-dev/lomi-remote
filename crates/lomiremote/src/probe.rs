@@ -705,7 +705,7 @@ fn scenario(o: &Opts) -> R<()> {
         println!("T login {}", ms());
         // The desktop app's next step: a direct consumer authority for this session.
         let (st, b) = http.post(
-            &format!("{}/v2/remote/consumer-authorizations", http.auth_origin),
+            &format!("{}/remote/consumer-authorizations", http.auth_origin),
             Some(&token),
             b"{}",
         )?;

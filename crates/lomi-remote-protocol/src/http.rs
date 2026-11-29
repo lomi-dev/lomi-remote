@@ -4,7 +4,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt};
 
-pub const REMOTE_HTTP_PREFIX: &str = "/v2/remote";
+pub const REMOTE_HTTP_PREFIX: &str = "/remote";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {
     Get,

@@ -150,6 +150,7 @@ impl Config {
     pub fn public_client_id(&self) -> &str {
         &self.client
     }
+    // KEEP: audiences are signed strings; auth-app still issues `/v2/remote/...`.
     pub fn exchange_audience(&self) -> String {
         format!("{}/v2/remote/host-authorizations/exchange", self.origin)
     }

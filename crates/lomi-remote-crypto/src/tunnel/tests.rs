@@ -5,7 +5,7 @@ const ACCOUNT: Id = [0xa1; 16];
 const HOST_ID: Id = [0xb2; 16];
 const DEVICE_ID: Id = [0xc3; 16];
 const VECTOR_INTERVAL: u64 = 4;
-const VECTORS: &str = include_str!("../../test-vectors/tunnel.v1.json");
+const VECTORS: &str = include_str!("../../test-vectors/tunnel.json");
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -362,7 +362,7 @@ fn tunnel_vectors() {
     #[cfg(not(target_arch = "wasm32"))]
     if std::env::var_os("LOMI_REGEN_VECTORS").is_some() {
         let text = serde_json::to_string_pretty(&vectors()).unwrap() + "\n";
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/test-vectors/tunnel.v1.json");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/test-vectors/tunnel.json");
         std::fs::write(path, &text).unwrap();
         return;
     }

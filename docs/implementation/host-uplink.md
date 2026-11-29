@@ -13,8 +13,7 @@ Off unless `LOMI_REMOTE_UPLINK=<64 lowercase hex>` (the relay's
 release builds do not read the variable at all, until a configuration field
 exists. Off means the
 module is never initialised: every hook returns "use HTTP" and the Host behaves
-exactly as before. The relay URL is not configured separately: it is the
-configured `--relay-endpoint` with `/v2/relay` replaced by `/relay`. A persistent
+exactly as before. The relay URL is the configured `--relay-endpoint`. A persistent
 configuration field and a build-time contract hash are open (see Risks).
 
 ## Design: the uplink is subordinate to the actor

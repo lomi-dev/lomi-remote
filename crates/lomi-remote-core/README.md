@@ -294,7 +294,7 @@ before the call. Overwrite the key buffer after the call. On logout/revoke: dest
 
 ## Vectors
 
-`test-vectors/relay-frames.v1.json` (see `PROVENANCE.md`) and `test-vectors/core-scenarios.v1.json`
+`test-vectors/relay-frames.json` (see `PROVENANCE.md`) and `test-vectors/core-scenarios.json`
 (owned here) run through `call` in `tests/shared_vectors.rs` (via the C ABI) and
 `packages/remote-core-wasm/test/vectors.test.mjs`. The seal output in the scenarios is a golden value
 produced by this core (XChaCha20-Poly1305), not an independent reference.

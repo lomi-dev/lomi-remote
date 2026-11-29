@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 AUTH_ORIGIN_DEFAULT = "https://auth.lomi.dev"
 REMOTE_ORIGIN_DEFAULT = "https://remote.lomi.dev"
-RELAY_ENDPOINT_DEFAULT = "wss://relay.lomi.dev/v2/relay"
+RELAY_ENDPOINT_DEFAULT = "wss://relay.lomi.dev/relay"
 
 CLI_TIMEOUT_SECONDS = 5
 HTTP_TIMEOUT_SECONDS = 4
@@ -169,7 +169,7 @@ def _canonical_host(host: str) -> bool:
 
 
 def _parse_canonical_endpoint(value: str, scheme: str, path: str) -> tuple[str, str] | None:
-    max_length = 189 if scheme == "wss" else 180
+    max_length = 186 if scheme == "wss" else 180
     if not isinstance(value, str) or not value or len(value) > max_length or _has_controls_or_whitespace(value):
         return None
     if not value.isascii():
@@ -216,7 +216,7 @@ def validate_https_origin(value: str) -> str | None:
 
 def validate_relay_endpoint(value: str) -> tuple[str, str] | None:
     """Return the canonical WSS endpoint and its HTTPS probe origin."""
-    result = _parse_canonical_endpoint(value, "wss", "/v2/relay")
+    result = _parse_canonical_endpoint(value, "wss", "/relay")
     if result is None:
         return None
     endpoint, authority = result
@@ -354,10 +354,10 @@ def probe_endpoints(
     _, relay_probe_origin = relay
     probes = (
         ("auth_health", f"{auth_origin}/health/ready", "GET", "auth_health"),
-        ("auth_enrollment_route", f"{auth_origin}/v2/remote/enrollments", "POST", "enrollment_route"),
-        ("remote_inventory_route", f"{remote_origin}/v2/remote/inventory", "GET", "inventory_route"),
+        ("auth_enrollment_route", f"{auth_origin}/remote/enrollments", "POST", "enrollment_route"),
+        ("remote_inventory_route", f"{remote_origin}/remote/inventory", "GET", "inventory_route"),
         ("relay_health", f"{relay_probe_origin}/readyz", "GET", "relay_health"),
-        ("relay_route", f"{relay_probe_origin}/v2/relay", "GET", "relay_route"),
+        ("relay_route", f"{relay_probe_origin}/relay", "GET", "relay_route"),
     )
     results: dict[str, dict[str, Any]] = {}
     for name, url, method, kind in probes:

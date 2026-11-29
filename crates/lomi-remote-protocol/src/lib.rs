@@ -49,9 +49,7 @@ macro_rules! fixed_version {
         }
     };
 }
-fixed_version!(RemoteApiMajor, 2);
 fixed_version!(ApplicationMajor, 2);
-fixed_version!(GrantContextVersion, 3);
 fixed_version!(LocalIpcMajor, 1);
 
 /// Canonical decimal string; numbers, leading zeroes, signs and overflow fail.
@@ -413,9 +411,7 @@ impl LocalIpcVersion {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VersionAxes {
-    pub remote_api_major: RemoteApiMajor,
     pub application_major: ApplicationMajor,
-    pub grant_context_version: GrantContextVersion,
     pub local_ipc: LocalIpcVersion,
     pub terminal_profile: TerminalProfile,
 }

@@ -4,8 +4,8 @@ This crate is extracted from `lomi` commit
 `2cef452c39eb8b455c8d2ae1251310dc870c50bb`, path
 `src-tauri/crates/lomi-remote-crypto`. It is the new source location for further
 Remote work; application copies are untouched in this extraction. It is not a
-qualified implementation of Remote API/application major 2 or grant/context v3.
-`REMOTE_V2_PRODUCTION_QUALIFIED` is false. No backward negotiation or fallback is
+qualified implementation of Remote API/application major 2.
+`REMOTE_PRODUCTION_QUALIFIED` is false. No backward negotiation or fallback is
 added to the new product.
 
 [README.upstream.md](README.upstream.md) preserves the imported upstream

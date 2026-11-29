@@ -7,69 +7,69 @@ import type {
   WorkspaceStreamFrameContract,
 } from '../generated/index.js';
 
-export type RemoteV2MessageKind = 1 | 2 | 3 | 4 | 5 | 6;
-export type RemoteV2StreamKind = 3 | 4 | 5 | 6;
+export type RemoteMessageKind = 1 | 2 | 3 | 4 | 5 | 6;
+export type RemoteStreamKind = 3 | 4 | 5 | 6;
 
-export const REMOTE_V2_RPC_DEFAULT_TIMEOUT_MS = 10_000;
-export const REMOTE_V2_RPC_MAX_TIMEOUT_MS = 60_000;
-export const REMOTE_V2_RPC_MAX_PENDING = 32;
-const REMOTE_V2_RPC_MAX_STREAM_LISTENERS = 32;
-export const REMOTE_V2_RPC_MAX_LOGICAL_BYTES = 1024 * 1024;
-export const REMOTE_V2_RPC_MAX_INBOX_MESSAGES = 256;
-export const REMOTE_V2_RPC_MAX_INBOX_BYTES = 2 * REMOTE_V2_RPC_MAX_LOGICAL_BYTES;
+export const REMOTE_RPC_DEFAULT_TIMEOUT_MS = 10_000;
+export const REMOTE_RPC_MAX_TIMEOUT_MS = 60_000;
+export const REMOTE_RPC_MAX_PENDING = 32;
+const REMOTE_RPC_MAX_STREAM_LISTENERS = 32;
+export const REMOTE_RPC_MAX_LOGICAL_BYTES = 1024 * 1024;
+export const REMOTE_RPC_MAX_INBOX_MESSAGES = 256;
+export const REMOTE_RPC_MAX_INBOX_BYTES = 2 * REMOTE_RPC_MAX_LOGICAL_BYTES;
 
 /** A request is rejected before the transport starts framing it. */
-export class RemoteV2PreSendError extends Error {
-  readonly code = 'REMOTE_V2_PRE_SEND';
+export class RemotePreSendError extends Error {
+  readonly code = 'REMOTE_PRE_SEND';
 
   constructor(message: string) {
     super(message);
-    this.name = 'RemoteV2PreSendError';
+    this.name = 'RemotePreSendError';
   }
 }
 
 /** A request may have reached the peer, so its operation outcome is unknown. */
-export class RemoteV2OutcomeUnknownError extends Error {
-  readonly code = 'REMOTE_V2_OUTCOME_UNKNOWN';
+export class RemoteOutcomeUnknownError extends Error {
+  readonly code = 'REMOTE_OUTCOME_UNKNOWN';
 
   constructor(message = 'The channel ended before the request outcome was confirmed.') {
     super(message);
-    this.name = 'RemoteV2OutcomeUnknownError';
+    this.name = 'RemoteOutcomeUnknownError';
   }
 }
 
-export interface RemoteV2RpcTransport {
+export interface RemoteRpcTransport {
   /**
    * Copies bytes before returning or awaiting. `onStart` runs immediately
    * before the first irreversible framing step. A false guard before that
-   * point must reject with RemoteV2PreSendError; after it, failure is unknown.
+   * point must reject with RemotePreSendError; after it, failure is unknown.
    * Returning false from `onStart` refuses to begin framing.
    */
   send(
-    message: { kind: RemoteV2MessageKind; bytes: Uint8Array },
+    message: { kind: RemoteMessageKind; bytes: Uint8Array },
     sendGuard?: () => boolean,
     onStart?: () => boolean | void,
   ): Promise<void>;
   close(reason?: Error): void;
 }
 
-export interface RemoteV2RpcCodec {
+export interface RemoteRpcCodec {
   validateRequest(rawJson: string): void | Promise<void>;
   validateResponseFor(requestJson: string, responseJson: string): void | Promise<void>;
-  validateStream(kind: RemoteV2StreamKind, rawJson: string): void | Promise<void>;
+  validateStream(kind: RemoteStreamKind, rawJson: string): void | Promise<void>;
 }
 
-export interface RemoteV2StreamEvent {
-  kind: RemoteV2StreamKind;
+export interface RemoteStreamEvent {
+  kind: RemoteStreamKind;
   id: string;
   /** Each receiver owns an independent copy and must clear it when finished. */
   bytes: Uint8Array;
 }
 
-export interface RemoteV2RpcCoreOptions {
-  transport: RemoteV2RpcTransport;
-  codec: RemoteV2RpcCodec;
-  onStream?(event: RemoteV2StreamEvent): void;
+export interface RemoteRpcCoreOptions {
+  transport: RemoteRpcTransport;
+  codec: RemoteRpcCodec;
+  onStream?(event: RemoteStreamEvent): void;
   randomUUID?(): string;
   setTimer?(callback: () => void, delayMs: number): ReturnType<typeof setTimeout>;
   clearTimer?(timer: ReturnType<typeof setTimeout>): void;
@@ -79,7 +79,7 @@ export interface RemoteV2RpcCoreOptions {
 
 /** Allows platform wrappers to retain a method/params call API. The runtime
  * generated contract guard still validates the assembled RPC envelope. */
-export type RemoteV2RpcCallInput =
+export type RemoteRpcCallInput =
   | RpcRequestContract['call']
   | {
       method: string;
@@ -97,7 +97,7 @@ interface PendingRpc {
 }
 
 interface InboundMessage {
-  kind: RemoteV2MessageKind;
+  kind: RemoteMessageKind;
   id: string;
   bytes: Uint8Array;
 }
@@ -132,7 +132,7 @@ function timeoutMessageForRequest(requestJson: string): string {
   }
 }
 
-function streamContract(kind: RemoteV2StreamKind): ContractName {
+function streamContract(kind: RemoteStreamKind): ContractName {
   switch (kind) {
     case 3:
       return 'workspace-stream-frame';
@@ -148,7 +148,7 @@ function streamContract(kind: RemoteV2StreamKind): ContractName {
 function decodeJson(bytes: Uint8Array): { raw: string; value: unknown } {
   const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   const encoded = new TextEncoder().encode(raw);
-  const oversized = encoded.byteLength > REMOTE_V2_RPC_MAX_LOGICAL_BYTES;
+  const oversized = encoded.byteLength > REMOTE_RPC_MAX_LOGICAL_BYTES;
   encoded.fill(0);
   if (oversized) {
     throw new Error('RESOURCE_EXHAUSTED');
@@ -157,17 +157,17 @@ function decodeJson(bytes: Uint8Array): { raw: string; value: unknown } {
 }
 
 /** Shared RPC envelope, correlation, deadline, stream and bounded inbox logic. */
-export class RemoteV2RpcCore {
-  private readonly transport: RemoteV2RpcTransport;
-  private readonly codec: RemoteV2RpcCodec;
+export class RemoteRpcCore {
+  private readonly transport: RemoteRpcTransport;
+  private readonly codec: RemoteRpcCodec;
   private readonly uuid: () => string;
-  private readonly setTimer: NonNullable<RemoteV2RpcCoreOptions['setTimer']>;
-  private readonly clearTimer: NonNullable<RemoteV2RpcCoreOptions['clearTimer']>;
-  private readonly now: NonNullable<RemoteV2RpcCoreOptions['now']>;
+  private readonly setTimer: NonNullable<RemoteRpcCoreOptions['setTimer']>;
+  private readonly clearTimer: NonNullable<RemoteRpcCoreOptions['clearTimer']>;
+  private readonly now: NonNullable<RemoteRpcCoreOptions['now']>;
   private readonly maxPending: number;
-  private readonly onStream?: RemoteV2RpcCoreOptions['onStream'];
+  private readonly onStream?: RemoteRpcCoreOptions['onStream'];
   private readonly pending = new Map<string, PendingRpc>();
-  private readonly listeners = new Set<(event: RemoteV2StreamEvent) => void>();
+  private readonly listeners = new Set<(event: RemoteStreamEvent) => void>();
   private readonly inbox: InboundMessage[] = [];
   private inboxMessages = 0;
   private inboxBytes = 0;
@@ -175,14 +175,14 @@ export class RemoteV2RpcCore {
   private processingInbox = false;
   private closedError?: Error;
 
-  constructor(options: RemoteV2RpcCoreOptions) {
+  constructor(options: RemoteRpcCoreOptions) {
     this.transport = options.transport;
     this.codec = options.codec;
     this.uuid = options.randomUUID ?? (() => crypto.randomUUID());
     this.setTimer = options.setTimer ?? ((callback, delay) => setTimeout(callback, delay));
     this.clearTimer = options.clearTimer ?? ((timer) => clearTimeout(timer));
     this.now = options.now ?? (() => performance.now());
-    this.maxPending = options.maxPending ?? REMOTE_V2_RPC_MAX_PENDING;
+    this.maxPending = options.maxPending ?? REMOTE_RPC_MAX_PENDING;
     this.onStream = options.onStream;
     if (!Number.isInteger(this.maxPending) || this.maxPending < 1 || this.maxPending > 256) {
       throw new Error('INVALID_LIMIT');
@@ -190,17 +190,17 @@ export class RemoteV2RpcCore {
   }
 
   call(
-    call: RemoteV2RpcCallInput,
-    timeoutMs = REMOTE_V2_RPC_DEFAULT_TIMEOUT_MS,
+    call: RemoteRpcCallInput,
+    timeoutMs = REMOTE_RPC_DEFAULT_TIMEOUT_MS,
     sendGuard?: () => boolean,
     onSendStart?: () => void,
   ): Promise<RpcResponseContract> {
-    if (this.closedError) return Promise.reject(new RemoteV2PreSendError('RPC_PEER_CLOSED'));
-    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > REMOTE_V2_RPC_MAX_TIMEOUT_MS) {
-      return Promise.reject(new RemoteV2PreSendError('INVALID_TIMEOUT'));
+    if (this.closedError) return Promise.reject(new RemotePreSendError('RPC_PEER_CLOSED'));
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > REMOTE_RPC_MAX_TIMEOUT_MS) {
+      return Promise.reject(new RemotePreSendError('INVALID_TIMEOUT'));
     }
     if (this.pending.size >= this.maxPending) {
-      return Promise.reject(new RemoteV2PreSendError('REQUEST_QUEUE_FULL'));
+      return Promise.reject(new RemotePreSendError('REQUEST_QUEUE_FULL'));
     }
 
     let deadlineAt: number;
@@ -211,7 +211,7 @@ export class RemoteV2RpcCore {
         throw new Error('INVALID_MONOTONIC_CLOCK');
       }
     } catch {
-      return Promise.reject(new RemoteV2PreSendError('INVALID_MONOTONIC_CLOCK'));
+      return Promise.reject(new RemotePreSendError('INVALID_MONOTONIC_CLOCK'));
     }
 
     let requestId: string;
@@ -225,12 +225,12 @@ export class RemoteV2RpcCore {
       const request: RpcRequestContract = candidate;
       requestJson = JSON.stringify(request);
       requestBytes = new TextEncoder().encode(requestJson);
-      if (requestBytes.byteLength > REMOTE_V2_RPC_MAX_LOGICAL_BYTES) {
+      if (requestBytes.byteLength > REMOTE_RPC_MAX_LOGICAL_BYTES) {
         requestBytes.fill(0);
         throw new Error('RESOURCE_EXHAUSTED');
       }
     } catch (error) {
-      return Promise.reject(new RemoteV2PreSendError(errorMessage(error, 'INVALID_RPC_REQUEST')));
+      return Promise.reject(new RemotePreSendError(errorMessage(error, 'INVALID_RPC_REQUEST')));
     }
 
     return new Promise((resolve, reject) => {
@@ -248,7 +248,7 @@ export class RemoteV2RpcCore {
       } catch {
         this.pending.delete(requestId);
         this.clearPending(pending);
-        reject(new RemoteV2PreSendError('RPC_TIMER_UNAVAILABLE'));
+        reject(new RemotePreSendError('RPC_TIMER_UNAVAILABLE'));
         return;
       }
       void this.sendRequest(requestId, pending, sendGuard, onSendStart);
@@ -270,30 +270,30 @@ export class RemoteV2RpcCore {
       ![2, 3, 4, 5, 6].includes(message.kind) ||
       !(message.bytes instanceof Uint8Array) ||
       message.bytes.byteLength < 1 ||
-      message.bytes.byteLength > REMOTE_V2_RPC_MAX_LOGICAL_BYTES ||
+      message.bytes.byteLength > REMOTE_RPC_MAX_LOGICAL_BYTES ||
       typeof message.id !== 'string'
     ) {
       this.fail(new Error('INVALID_PROTOCOL_MESSAGE'));
       return;
     }
     if (
-      this.inboxMessages >= REMOTE_V2_RPC_MAX_INBOX_MESSAGES ||
-      this.inboxBytes + message.bytes.byteLength > REMOTE_V2_RPC_MAX_INBOX_BYTES
+      this.inboxMessages >= REMOTE_RPC_MAX_INBOX_MESSAGES ||
+      this.inboxBytes + message.bytes.byteLength > REMOTE_RPC_MAX_INBOX_BYTES
     ) {
       this.fail(new Error('RELAY_QUEUE_LIMIT'));
       return;
     }
     const bytes = new Uint8Array(message.bytes);
-    this.inbox.push({ kind: message.kind as RemoteV2MessageKind, id: message.id, bytes });
+    this.inbox.push({ kind: message.kind as RemoteMessageKind, id: message.id, bytes });
     this.inboxMessages += 1;
     this.inboxBytes += bytes.byteLength;
     void this.processInbox();
   }
 
-  subscribe(listener: (event: RemoteV2StreamEvent) => void): () => void {
+  subscribe(listener: (event: RemoteStreamEvent) => void): () => void {
     if (this.closedError) throw this.closedError;
-    if (!this.listeners.has(listener) && this.listeners.size >= REMOTE_V2_RPC_MAX_STREAM_LISTENERS) {
-      throw new RemoteV2PreSendError('STREAM_LISTENER_LIMIT');
+    if (!this.listeners.has(listener) && this.listeners.size >= REMOTE_RPC_MAX_STREAM_LISTENERS) {
+      throw new RemotePreSendError('STREAM_LISTENER_LIMIT');
     }
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -312,7 +312,7 @@ export class RemoteV2RpcCore {
     try {
       await this.codec.validateRequest(pending.requestJson);
       if (!this.pendingBeforeDeadline(requestId, pending)) return;
-      if (!this.guardAllows(sendGuard)) throw new RemoteV2PreSendError('SEND_CANCELLED');
+      if (!this.guardAllows(sendGuard)) throw new RemotePreSendError('SEND_CANCELLED');
       let sendStartNotified = false;
       let sendStartFailed = false;
       await this.transport.send(
@@ -340,9 +340,9 @@ export class RemoteV2RpcCore {
       this.pending.delete(requestId);
       this.clearPending(pending);
       const failure =
-        error instanceof RemoteV2OutcomeUnknownError || pending.started
-          ? new RemoteV2OutcomeUnknownError(errorMessage(error, 'RPC_SEND_FAILED'))
-          : new RemoteV2PreSendError(errorMessage(error, 'RPC_SEND_REJECTED'));
+        error instanceof RemoteOutcomeUnknownError || pending.started
+          ? new RemoteOutcomeUnknownError(errorMessage(error, 'RPC_SEND_FAILED'))
+          : new RemotePreSendError(errorMessage(error, 'RPC_SEND_REJECTED'));
       pending.reject(failure);
     }
   }
@@ -352,28 +352,28 @@ export class RemoteV2RpcCore {
     contract: 'workspace-stream-frame' | 'file-watch-frame',
     frame: WorkspaceStreamFrameContract | FileWatchFrameContract,
   ): Promise<void> {
-    if (this.closedError) throw new RemoteV2OutcomeUnknownError();
+    if (this.closedError) throw new RemoteOutcomeUnknownError();
     if (!validateShape(contract, frame) || frame.type !== 'ack') {
-      throw new RemoteV2PreSendError('INVALID_STREAM_FRAME');
+      throw new RemotePreSendError('INVALID_STREAM_FRAME');
     }
     let bytes: Uint8Array;
     let encoded: Uint8Array | undefined;
     try {
       const raw = JSON.stringify(frame);
       encoded = new TextEncoder().encode(raw);
-      if (encoded.byteLength > REMOTE_V2_RPC_MAX_LOGICAL_BYTES) {
+      if (encoded.byteLength > REMOTE_RPC_MAX_LOGICAL_BYTES) {
         encoded.fill(0);
         encoded = undefined;
         throw new Error('RESOURCE_EXHAUSTED');
       }
       await this.codec.validateStream(kind, raw);
-      if (this.closedError) throw new RemoteV2PreSendError('RPC_PEER_CLOSED');
+      if (this.closedError) throw new RemotePreSendError('RPC_PEER_CLOSED');
       if (!encoded) throw new Error('INVALID_STREAM_FRAME');
       bytes = encoded;
       encoded = undefined;
     } catch (error) {
       encoded?.fill(0);
-      throw new RemoteV2PreSendError(errorMessage(error, 'INVALID_STREAM_FRAME'));
+      throw new RemotePreSendError(errorMessage(error, 'INVALID_STREAM_FRAME'));
     }
     let started = false;
     try {
@@ -381,9 +381,9 @@ export class RemoteV2RpcCore {
         started = true;
       });
     } catch (error) {
-      throw error instanceof RemoteV2OutcomeUnknownError || started
-        ? new RemoteV2OutcomeUnknownError(errorMessage(error, 'STREAM_SEND_FAILED'))
-        : new RemoteV2PreSendError(errorMessage(error, 'STREAM_SEND_REJECTED'));
+      throw error instanceof RemoteOutcomeUnknownError || started
+        ? new RemoteOutcomeUnknownError(errorMessage(error, 'STREAM_SEND_FAILED'))
+        : new RemotePreSendError(errorMessage(error, 'STREAM_SEND_REJECTED'));
     } finally {
       bytes.fill(0);
     }
@@ -438,7 +438,7 @@ export class RemoteV2RpcCore {
   }
 
   private async processStream(message: InboundMessage, raw: string, value: unknown): Promise<void> {
-    const kind = message.kind as RemoteV2StreamKind;
+    const kind = message.kind as RemoteStreamKind;
     if (!validateShape(streamContract(kind), value)) throw new Error('INVALID_STREAM_FRAME');
     await this.codec.validateStream(kind, raw);
     if (this.closedError) return;
@@ -446,11 +446,11 @@ export class RemoteV2RpcCore {
     const receiverCount = subscribers.length + (this.onStream ? 1 : 0);
     if (receiverCount === 0) return;
     const serialized = new TextEncoder().encode(raw);
-    if (serialized.byteLength > REMOTE_V2_RPC_MAX_LOGICAL_BYTES) {
+    if (serialized.byteLength > REMOTE_RPC_MAX_LOGICAL_BYTES) {
       serialized.fill(0);
       throw new Error('RESOURCE_EXHAUSTED');
     }
-    const events: RemoteV2StreamEvent[] = [];
+    const events: RemoteStreamEvent[] = [];
     try {
       for (let index = 0; index < receiverCount; index += 1) {
         events.push({ kind, id: message.id, bytes: new Uint8Array(serialized) });
@@ -466,7 +466,7 @@ export class RemoteV2RpcCore {
     const wipeUndelivered = (): void => {
       for (; eventIndex < events.length; eventIndex += 1) events[eventIndex]!.bytes.fill(0);
     };
-    const deliver = (listener: (event: RemoteV2StreamEvent) => void): void => {
+    const deliver = (listener: (event: RemoteStreamEvent) => void): void => {
       const event = events[eventIndex]!;
       eventIndex += 1;
       try {
@@ -553,8 +553,8 @@ export class RemoteV2RpcCore {
     this.clearPending(pending);
     pending.reject(
       pending.started
-        ? new RemoteV2OutcomeUnknownError(timeoutMessageForRequest(pending.requestJson))
-        : new RemoteV2PreSendError('RPC_DEADLINE_BEFORE_SEND'),
+        ? new RemoteOutcomeUnknownError(timeoutMessageForRequest(pending.requestJson))
+        : new RemotePreSendError('RPC_DEADLINE_BEFORE_SEND'),
     );
   }
 
@@ -569,8 +569,8 @@ export class RemoteV2RpcCore {
       this.clearPending(pending);
       pending.reject(
         pending.started
-          ? new RemoteV2OutcomeUnknownError(reason.message)
-          : new RemoteV2PreSendError('RPC_CLOSED_BEFORE_SEND'),
+          ? new RemoteOutcomeUnknownError(reason.message)
+          : new RemotePreSendError('RPC_CLOSED_BEFORE_SEND'),
       );
     }
     this.pending.clear();

@@ -12,8 +12,8 @@ use std::sync::Mutex;
 /// The handle registry is process-global and capped, so tests that use it run one at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
 
-const RELAY: &str = include_str!("../test-vectors/relay-frames.v1.json");
-const SCENARIOS: &str = include_str!("../test-vectors/core-scenarios.v1.json");
+const RELAY: &str = include_str!("../test-vectors/relay-frames.json");
+const SCENARIOS: &str = include_str!("../test-vectors/core-scenarios.json");
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())

@@ -75,10 +75,6 @@
       "pattern": "^[A-Za-z0-9_-]+$",
       "type": "string"
     },
-    "GrantContextVersion": {
-      "const": 3,
-      "type": "integer"
-    },
     "HostAuthorizationId": {
       "maxLength": 36,
       "minLength": 36,
@@ -193,10 +189,6 @@
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
       "type": "string"
     },
-    "RemoteApiMajor": {
-      "const": 2,
-      "type": "integer"
-    },
     "RepoStateToken": {
       "maxLength": 256,
       "minLength": 1,
@@ -272,23 +264,15 @@
         "applicationMajor": {
           "$ref": "#/$defs/ApplicationMajor"
         },
-        "grantContextVersion": {
-          "$ref": "#/$defs/GrantContextVersion"
-        },
         "localIpc": {
           "$ref": "#/$defs/LocalIpcVersion"
-        },
-        "remoteApiMajor": {
-          "$ref": "#/$defs/RemoteApiMajor"
         },
         "terminalProfile": {
           "$ref": "#/$defs/TerminalProfile"
         }
       },
       "required": [
-        "remoteApiMajor",
         "applicationMajor",
-        "grantContextVersion",
         "localIpc",
         "terminalProfile"
       ],
