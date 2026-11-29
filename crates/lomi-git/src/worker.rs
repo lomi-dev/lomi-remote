@@ -50,7 +50,8 @@ pub(crate) fn warm() -> thread::JoinHandle<()> {
     })
 }
 
-/// The module precompiled by `build.rs` for this exact target and `engine_config`; empty when the
+/// The module precompiled by `build.rs` (debug builds or LOMI_GIT_AOT=1) for this exact target and
+/// `engine_config`; empty when the
 /// target has no AOT (see `build.rs`).
 static PRECOMPILED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/lomi-git-read-worker.cwasm"));
 
@@ -1098,10 +1099,15 @@ mod tests {
     fn macos_embedded_worker_is_deserialized_not_compiled() {
         let config = super::engine_config(true).unwrap();
         let engine = wasmtime::Engine::new(&config).unwrap();
+        if super::PRECOMPILED.is_empty() {
+            // Release build without LOMI_GIT_AOT=1: runtime compile by design.
+            assert!(super::deserialize_embedded(&engine).is_none());
+            return;
+        }
         let started = std::time::Instant::now();
         assert!(
             super::deserialize_embedded(&engine).is_some(),
-            "AOT artifact missing or rejected"
+            "AOT artifact rejected"
         );
         assert!(started.elapsed() < std::time::Duration::from_millis(200));
         // A foreign engine config must be refused (the caller then compiles at runtime).
