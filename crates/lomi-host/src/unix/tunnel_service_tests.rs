@@ -721,13 +721,6 @@ fn error_name(m: &TerminalHostMessage) -> &str {
         other => panic!("not an error: {other:?}"),
     }
 }
-fn kinds(rig: &Rig, stream: u32) -> Vec<String> {
-    rig.messages(stream)
-        .iter()
-        .filter_map(|m| serde_json::from_slice::<Value>(m).ok())
-        .filter_map(|v| v["type"].as_str().map(str::to_owned))
-        .collect()
-}
 fn error_code(v: &Value) -> String {
     assert_eq!(v["type"], "error", "{v}");
     v["error"]["code"].as_str().unwrap_or_default().to_owned()
