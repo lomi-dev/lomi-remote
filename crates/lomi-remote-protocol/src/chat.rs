@@ -51,7 +51,7 @@ macro_rules! hex_ids {
         }
     )+ };
 }
-hex_ids!(ChatThreadId, ChatMessageId);
+hex_ids!(ChatThreadId, ChatMessageId, ChatAttachmentId);
 
 macro_rules! checked_string {
     ($name:ident, $check:expr, $schema:expr) => {
@@ -124,6 +124,8 @@ checked_string!(
 );
 text_type!(ChatProviderId, 128, true);
 text_type!(ChatName, 256, false);
+// Sanitized basename, at most 128 characters.
+text_type!(ChatFileName, 512, false);
 text_type!(ChatCursor, 256, true);
 text_type!(ChatStopReason, 64, true);
 
@@ -166,6 +168,17 @@ pub enum ChatMessageState {
     Interrupted,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatAttachmentKind {
+    Image,
+    Pdf,
+    Text,
+}
+
+/// Most attachments one message carries (the desktop limit).
+pub const CHAT_ATTACHMENTS_MAX: usize = 10;
+
 dto!(ChatModel {
     model_id: ChatModelId,
     name: ChatName
@@ -194,6 +207,14 @@ dto!(ChatThread {
     updated_ms: DecimalU64,
     streaming: bool
 });
+// `mime` is the type the Host detected from the content, never the one the client claimed.
+dto!(ChatAttachment {
+    attachment_id: ChatAttachmentId,
+    name: ChatFileName,
+    mime: ChatName,
+    kind: ChatAttachmentKind,
+    size: DecimalU64
+});
 dto!(ChatMessage {
     message_id: ChatMessageId,
     seq: DecimalU64,
@@ -206,7 +227,8 @@ dto!(ChatMessage {
     stream_seq: DecimalU64,
     stop_reason: Option<ChatStopReason>,
     error: Option<DisplayText>,
-    created_ms: DecimalU64
+    created_ms: DecimalU64,
+    attachments: BoundedList<ChatAttachment, 10>
 });
 
 crate::rpc::bounded_number!(ChatMessagePageLimit, 1, 50);
@@ -314,8 +336,17 @@ dto!(ChatSendParams {
     operation_id: OperationId,
     thread_id: ChatThreadId,
     expected_revision: DecimalU64,
-    text: ChatText
+    text: ChatText,
+    attachments: BoundedList<ChatAttachmentId, 10>
 });
+// Announces an upload on the `transfer` stream: the stream's OPEN carries this request's id and the
+// Host-detected `ChatAttachment` comes back as the `ChatUploadFrame` on that stream.
+dto!(ChatAttachmentBeginParams {
+    thread_id: ChatThreadId,
+    name: ChatFileName,
+    size: DecimalU64
+});
+dto!(ChatAttachmentBeginResult {});
 dto!(ChatSendResult {
     thread: ChatThread,
     user: ChatMessage,
@@ -375,6 +406,19 @@ pub enum ChatStreamFrame {
     },
 }
 
+/// The only message the Host sends on an upload `transfer` stream, right before it closes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ChatUploadFrame {
+    Done { attachment: ChatAttachment },
+    Failed { code: crate::ErrorCode },
+}
+
 pub fn decode_chat_frame(bytes: &[u8]) -> Result<ChatStreamFrame, String> {
     if bytes.len() > MAX_MESSAGE_LEN {
         return Err("control frame exceeds 1 MiB".into());
@@ -422,7 +466,7 @@ mod tests {
     }
     fn message(content: &str) -> serde_json::Value {
         json!({"messageId":TID,"seq":"1","role":"assistant","content":content,"truncated":false,"state":"streaming",
-            "providerId":"claude","model":"m","streamSeq":"0","stopReason":null,"error":null,"createdMs":"1"})
+            "providerId":"claude","model":"m","streamSeq":"0","stopReason":null,"error":null,"createdMs":"1","attachments":[]})
     }
 
     #[test]
@@ -527,7 +571,7 @@ mod tests {
             ),
             (
                 "chat.send",
-                json!({"operationId":OP,"threadId":TID,"expectedRevision":"1","text":"hi"}),
+                json!({"operationId":OP,"threadId":TID,"expectedRevision":"1","text":"hi","attachments":[]}),
             ),
             ("chat.stop", json!({"threadId":TID})),
         ];
@@ -573,7 +617,7 @@ mod tests {
         let send = |text: &str, tid: &str| {
             request(
                 "chat.send",
-                json!({"operationId":OP,"threadId":tid,"expectedRevision":"1","text":text}),
+                json!({"operationId":OP,"threadId":tid,"expectedRevision":"1","text":text,"attachments":[]}),
             )
         };
         assert!(send("", TID).is_err());
@@ -586,10 +630,81 @@ mod tests {
     }
 
     #[test]
+    fn attachments_are_bounded_and_the_upload_is_announced() {
+        let ids = |n: usize| (0..n).map(|_| TID).collect::<Vec<_>>();
+        let send = |attachments: Vec<&str>| {
+            request(
+                "chat.send",
+                json!({"operationId":OP,"threadId":TID,"expectedRevision":"1","text":"hi","attachments":attachments}),
+            )
+        };
+        assert!(send(ids(CHAT_ATTACHMENTS_MAX)).is_ok());
+        assert!(send(ids(CHAT_ATTACHMENTS_MAX + 1)).is_err());
+        assert!(send(vec!["not-an-id"]).is_err());
+        let begin = |params| request("chat.attachment.begin", params);
+        assert!(begin(json!({"threadId":TID,"name":"a.png","size":"12"})).is_ok());
+        assert!(begin(json!({"threadId":TID,"name":"","size":"12"})).is_err());
+        assert!(begin(json!({"threadId":TID,"name":"a","size":"1","path":"/etc"})).is_err());
+        assert_eq!(
+            crate::required_capabilities("chat.attachment.begin"),
+            crate::required_capabilities("chat.send"),
+            "an upload needs exactly what a send needs"
+        );
+        let frame: ChatUploadFrame = serde_json::from_value(json!({"type":"done","attachment":{
+            "attachmentId":TID,"name":"a.png","mime":"image/png","kind":"image","size":"12"}}))
+        .unwrap();
+        assert!(matches!(frame, ChatUploadFrame::Done { .. }));
+        assert!(
+            serde_json::from_value::<ChatUploadFrame>(
+                json!({"type":"failed","code":"RESOURCE_EXHAUSTED"})
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn no_method_configures_a_provider_or_carries_a_key() {
+        // E4: providers, base URLs and keys are set on the Host only; the one provider method
+        // reads, and what it returns names no URL and no secret.
+        for method in crate::METHODS.iter().filter(|m| m.starts_with("chat.")) {
+            let configures = ["provider", "key", "url", "secret"]
+                .iter()
+                .any(|word| method.to_ascii_lowercase().contains(word));
+            assert!(!configures || *method == "chat.providers", "{method}");
+        }
+        let provider = serde_json::to_value(ChatProvider {
+            provider_id: ChatProviderId::try_from("mock".to_owned()).unwrap(),
+            kind: ChatKind::Api,
+            name: ChatName::try_from("Mock".to_owned()).unwrap(),
+            cli: None,
+            models: BoundedList(vec![]),
+            efforts: BoundedList(vec![]),
+            logged_in: Some(true),
+            read_only_enforced: true,
+        })
+        .unwrap();
+        let mut keys: Vec<_> = provider.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "cli",
+                "efforts",
+                "kind",
+                "loggedIn",
+                "models",
+                "name",
+                "providerId",
+                "readOnlyEnforced"
+            ]
+        );
+    }
+
+    #[test]
     fn results_round_trip() {
         let result = json!({"method":"chat.send","params":{"thread":thread(),"user":{
             "messageId":TID,"seq":"1","role":"user","content":"hi","truncated":false,"state":"committed",
-            "providerId":"claude","model":"m","streamSeq":"0","stopReason":null,"error":null,"createdMs":"1"},
+            "providerId":"claude","model":"m","streamSeq":"0","stopReason":null,"error":null,"createdMs":"1","attachments":[]},
             "assistant":message("")}});
         let parsed: RpcResult = serde_json::from_value(result.clone()).unwrap();
         assert_eq!(parsed.method(), Method::ChatSend);

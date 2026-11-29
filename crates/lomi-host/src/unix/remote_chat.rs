@@ -4,13 +4,15 @@
 //! talk to it through a job channel. Every operation is scoped to the channel's
 //! grant workspace, and the working directory always comes from the Host store.
 use lomi_chat::{
+    attachments::{Attachment, Kind as AttachmentKind},
     cli,
     engine::{Engine, EventSink, Hooks},
-    settings::{self, Permissions, Workspace},
+    settings::{self, ApiKind, Permissions, Workspace},
     store::{self, MessageState, Role, ThreadKind, ThreadStreamEvent, ThreadSummary},
 };
 use lomi_remote_protocol::{
-    CHAT_MESSAGE_CONTENT_BYTES, CHAT_STREAM_TEXT_BYTES, Capability, CapabilitySet, ChatEffort,
+    CHAT_ATTACHMENTS_MAX, CHAT_MESSAGE_CONTENT_BYTES, CHAT_STREAM_TEXT_BYTES, Capability,
+    CapabilitySet, ChatAttachment, ChatAttachmentId, ChatAttachmentKind, ChatEffort, ChatFileName,
     ChatKind, ChatMessage, ChatMessageContent, ChatMessageId, ChatMessageState, ChatModel,
     ChatModelId, ChatName, ChatPermissions, ChatProvider, ChatProviderId, ChatRole,
     ChatSnapshotPart, ChatStopReason, ChatStreamFrame, ChatStreamText, ChatThread, ChatThreadId,
@@ -19,6 +21,7 @@ use lomi_remote_protocol::{
     ipc::ChatLevel,
     rpc::{BoundedList, DisplayText, RpcCall, RpcResult, SubscriptionId},
     streams::ResyncReason,
+    tunnel::TRANSFER_MAX,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -30,8 +33,13 @@ use std::{
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
+use zeroize::Zeroizing;
 
 const SEND_LIMIT: (usize, Duration) = (20, Duration::from_secs(60));
+/// Uploads announced per consumer: a looping client, not a limit on work.
+const ATTACH_LIMIT: (usize, Duration) = (60, Duration::from_secs(60));
+/// How often a running Host drops unsent attachments older than a day.
+const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 const CREATE_LIMIT: (usize, Duration) = (30, Duration::from_secs(3600));
 const QUEUE_FRAMES: usize = 128;
 const QUEUE_BYTES: usize = 1024 * 1024;
@@ -180,7 +188,10 @@ pub(super) fn to_thread(t: &ThreadSummary) -> Result<ChatThread, RemoteError> {
     let bad = |_| error(ErrorCode::ServiceUnavailable);
     Ok(ChatThread {
         thread_id: ChatThreadId::try_from(t.thread_id.clone()).map_err(bad)?,
-        kind: ChatKind::Cli,
+        kind: match t.kind {
+            ThreadKind::Api => ChatKind::Api,
+            ThreadKind::Cli => ChatKind::Cli,
+        },
         provider_id: ChatProviderId::try_from(t.instance_id.clone()).map_err(bad)?,
         model: ChatModelId::try_from(t.model.clone()).map_err(bad)?,
         title: ChatTitle::try_from(t.title.clone()).map_err(bad)?,
@@ -244,6 +255,19 @@ fn fit_json(text: &str, max: usize) -> &str {
     }
     text
 }
+fn to_attachment(a: &Attachment) -> Option<ChatAttachment> {
+    Some(ChatAttachment {
+        attachment_id: ChatAttachmentId::try_from(a.id.clone()).ok()?,
+        name: ChatFileName::try_from(a.name.clone()).ok()?,
+        mime: ChatName::try_from(a.mime.clone()).ok()?,
+        kind: match a.kind {
+            AttachmentKind::Image => ChatAttachmentKind::Image,
+            AttachmentKind::Pdf => ChatAttachmentKind::Pdf,
+            AttachmentKind::Text => ChatAttachmentKind::Text,
+        },
+        size: DecimalU64(a.size),
+    })
+}
 fn to_message(m: &store::ThreadMessage) -> Result<ChatMessage, RemoteError> {
     let bad = |_| error(ErrorCode::ServiceUnavailable);
     let build = |shown: &str, full: bool| -> Result<ChatMessage, RemoteError> {
@@ -269,6 +293,13 @@ fn to_message(m: &store::ThreadMessage) -> Result<ChatMessage, RemoteError> {
                 .as_deref()
                 .and_then(|e| DisplayText::try_from(prefix(e, 4000).to_string()).ok()),
             created_ms: DecimalU64(m.created_ms),
+            attachments: BoundedList(
+                m.attachments
+                    .iter()
+                    .filter_map(to_attachment)
+                    .take(CHAT_ATTACHMENTS_MAX)
+                    .collect(),
+            ),
         })
     };
     // Budget by the encoded size: quotes, newlines and control characters expand.
@@ -802,6 +833,10 @@ struct Providers {
 
 #[cfg(test)]
 type TestHook = Arc<dyn Fn() + Send + Sync>;
+/// Reads the API key of a provider instance from the Host's secret storage. The key never
+/// leaves the Host: no method returns it and the engine redacts it from provider errors.
+pub(super) type KeyReader =
+    Arc<dyn Fn(&str) -> Result<Option<Zeroizing<String>>, String> + Send + Sync>;
 /// Locates a CLI binary by id.
 type Resolver = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 type Job = Box<dyn FnOnce(Ctx) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
@@ -813,6 +848,9 @@ struct Ctx {
     audit: Arc<Audit>,
     limits: Arc<Mutex<Limits>>,
     providers: Arc<Mutex<Providers>>,
+    /// Attachments uploaded through this service and the thread each belongs to. A send takes
+    /// only ids listed here for its own thread, so an id is useless in another thread or workspace.
+    attached: Arc<Mutex<HashMap<String, String>>>,
     resolve: Resolver,
     /// Probe CLIs for models and login status (off in tests).
     probe: bool,
@@ -893,6 +931,19 @@ impl Ctx {
         );
         error(ErrorCode::ScopeDenied)
     }
+    /// Uploaded attachments of `thread` that no message uses yet.
+    async fn unsent(&self, thread: &str) -> Result<usize, RemoteError> {
+        let ids: Vec<String> = self
+            .attached
+            .lock()
+            .map_err(|_| error(ErrorCode::ServiceUnavailable))?
+            .iter()
+            .filter(|(_, t)| *t == thread)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let engine = self.engine.clone();
+        blk(move || engine.with(|i| i.store.attachments_unsent(&ids))).await
+    }
     fn limited(&self, grant: &Grant, kind: &'static str, rule: (usize, Duration)) -> bool {
         self.limits
             .lock()
@@ -929,15 +980,53 @@ impl Ctx {
         self.refreshes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let ctx = self.clone();
-        let Ok(settings) = blk({
+        let Ok((settings, api)) = blk({
             let engine = self.engine.clone();
-            move || engine.with(|i| Ok(i.settings.cli_providers.clone()))
+            move || {
+                engine.with(|i| {
+                    Ok((
+                        i.settings.cli_providers.clone(),
+                        i.settings.api_providers.clone(),
+                    ))
+                })
+            }
         })
         .await
         else {
             return;
         };
         let mut list = Vec::new();
+        for p in api.into_iter().filter(|p| p.enabled) {
+            // Metadata only: the key itself is read by the engine when a send needs it.
+            let provider = (|| -> Result<ChatProvider, &'static str> {
+                Ok(ChatProvider {
+                    provider_id: ChatProviderId::try_from(p.instance_id.clone())?,
+                    kind: ChatKind::Api,
+                    name: ChatName::try_from(p.label.clone())?,
+                    cli: None,
+                    models: BoundedList(
+                        p.models
+                            .iter()
+                            .filter(|m| m.enabled)
+                            .filter_map(|m| {
+                                Some(ChatModel {
+                                    model_id: ChatModelId::try_from(m.id.clone()).ok()?,
+                                    name: ChatName::try_from(m.id.clone()).ok()?,
+                                })
+                            })
+                            .take(256)
+                            .collect(),
+                    ),
+                    efforts: BoundedList(Vec::new()),
+                    logged_in: Some(p.api_key_set || p.kind == ApiKind::OpenaiCompatible),
+                    // An API thread runs no tools, so it can never write.
+                    read_only_enforced: true,
+                })
+            })();
+            if let Ok(provider) = provider {
+                list.push(provider);
+            }
+        }
         for p in settings.into_iter().filter(|p| p.enabled) {
             if (ctx.resolve)(&p.cli).is_none() {
                 continue;
@@ -1032,15 +1121,20 @@ impl Handle {
     }
 }
 
-fn start(root: PathBuf, resolve: Resolver, probe: bool) -> Result<Arc<Handle>, RemoteError> {
+fn start(
+    root: PathBuf,
+    resolve: Resolver,
+    probe: bool,
+    keys: Option<KeyReader>,
+) -> Result<Arc<Handle>, RemoteError> {
     let router = Arc::new(Router::default());
     let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let resolve_cli = resolve.clone();
     let engine = Engine::restricted(
         root,
         Hooks {
-            // E1 has no API providers, so no key is ever read.
-            api_key: Box::new(|_| Ok(None)),
+            // Only the engine reads a key, right before the request it authorizes.
+            api_key: Box::new(move |id| keys.as_ref().map_or(Ok(None), |read| read(id))),
             threads_changed: Box::new(move |_, id| {
                 let _ = events_tx.send(id.to_owned());
             }),
@@ -1069,6 +1163,7 @@ fn start(root: PathBuf, resolve: Resolver, probe: bool) -> Result<Arc<Handle>, R
             list: Vec::new(),
             at: None,
         })),
+        attached: Arc::default(),
         resolve,
         probe,
         floors: Arc::default(),
@@ -1112,6 +1207,15 @@ fn start(root: PathBuf, resolve: Resolver, probe: bool) -> Result<Arc<Handle>, R
                     });
                     let first = ctx.clone();
                     tokio::spawn(async move { first.refresh_providers().await });
+                    // A Host runs for weeks: unsent uploads are pruned here, not only at open.
+                    let pruning = ctx.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            tokio::time::sleep(PRUNE_EVERY).await;
+                            let engine = pruning.engine.clone();
+                            let _ = blk(move || engine.with(|i| i.store.prune_unsent())).await;
+                        }
+                    });
                     while let Some(job) = rx.recv().await {
                         tokio::spawn(job(ctx.clone()));
                     }
@@ -1148,16 +1252,19 @@ fn spawn_watchdog(handle: std::sync::Weak<Handle>) {
 #[derive(Default)]
 pub(super) struct Chat {
     root: Option<PathBuf>,
+    keys: Option<KeyReader>,
     #[cfg(test)]
     resolve: Option<Resolver>,
     handle: Mutex<Option<Arc<Handle>>>,
 }
 
 impl Chat {
-    /// `root` is `<profile>/chat`; nothing is created until the first chat call.
-    pub(super) fn at(root: PathBuf) -> Self {
+    /// `root` is `<profile>/chat`; nothing is created until the first chat call. `keys` reads
+    /// API provider keys from the Host's secret storage (`None`: no API provider can send).
+    pub(super) fn at(root: PathBuf, keys: Option<KeyReader>) -> Self {
         Self {
             root: Some(root),
+            keys,
             ..Self::default()
         }
     }
@@ -1169,9 +1276,16 @@ impl Chat {
     ) -> Self {
         Self {
             root: Some(root),
+            keys: None,
             resolve: Some(Arc::new(resolve)),
             handle: Mutex::new(None),
         }
+    }
+    /// A test service whose API providers read their keys from `keys`.
+    #[cfg(test)]
+    pub(super) fn with_keys(mut self, keys: KeyReader) -> Self {
+        self.keys = Some(keys);
+        self
     }
     fn handle(&self) -> Result<Arc<Handle>, RemoteError> {
         let mut slot = self
@@ -1197,7 +1311,7 @@ impl Chat {
         };
         #[cfg(not(test))]
         let (resolve, probe): (Resolver, bool) = (Arc::new(lomi_chat::cli_bin::resolve), true);
-        let handle = start(root, resolve, probe)?;
+        let handle = start(root, resolve, probe, self.keys.clone())?;
         if probe {
             // Revocations noted before the service existed concern nothing running.
             let _ = lomi_host_store::take_chat_revocations();
@@ -1341,6 +1455,25 @@ impl Chat {
             },
         )?
     }
+    /// Stores a finished upload as an unsent attachment of `thread`. What `chat.attachment.begin`
+    /// checked is checked again: the bytes arrived later, so the grant, the level or the thread
+    /// may have changed in between. The type and the size are decided here, from the content.
+    pub(super) fn attachment_finish(
+        &self,
+        grant: &Grant,
+        scope: &Scope,
+        thread: ChatThreadId,
+        name: String,
+        data: Vec<u8>,
+    ) -> Result<ChatAttachment, RemoteError> {
+        let h = self.handle()?;
+        let (g, s) = (grant.clone(), scope.clone());
+        h.call(
+            Instant::now() + Duration::from_secs(30),
+            true,
+            move |ctx| async move { finish_upload(&ctx, &g, &s, thread, &name, data).await },
+        )?
+    }
     pub(super) fn audit_tail(&self, limit: usize) -> Result<Vec<String>, RemoteError> {
         let h = self.handle()?;
         Ok(h.ctx.audit.tail(limit))
@@ -1479,6 +1612,30 @@ async fn delete_thread(
     match outcome {
         Ok(()) => {
             audit("ok");
+            // The store removed the files of sent attachments; uploads no message used are
+            // bound to the thread only here, so they go now and not after a day.
+            let unsent: Vec<String> = ctx.attached.lock().map_or_else(
+                |_| Vec::new(),
+                |mut known| {
+                    let ids = known
+                        .iter()
+                        .filter(|(_, t)| **t == id)
+                        .map(|(a, _)| a.clone());
+                    let ids = ids.collect::<Vec<_>>();
+                    known.retain(|_, thread| *thread != id);
+                    ids
+                },
+            );
+            let engine = ctx.engine.clone();
+            let _ = blk(move || {
+                engine.with(|i| {
+                    unsent
+                        .iter()
+                        .for_each(|a| drop(i.store.attachment_discard(a)));
+                    Ok(())
+                })
+            })
+            .await;
             ctx.router.thread_deleted(Some(ws), &id);
             Ok(())
         }
@@ -1511,6 +1668,53 @@ async fn run(ctx: &Ctx, grant: &Grant, scope: &Scope, call: RpcCall) -> Result<R
         }
         (result, _) => result,
     }
+}
+
+async fn finish_upload(
+    ctx: &Ctx,
+    grant: &Grant,
+    scope: &Scope,
+    thread_id: ChatThreadId,
+    name: &str,
+    data: Vec<u8>,
+) -> Result<ChatAttachment, RemoteError> {
+    let ws = String::from(scope.workspace);
+    if ctx.effective(&ws, scope) == ChatLevel::Off || ctx.is_locked() {
+        return Err(ctx.deny(grant, &ws, "attach", "chat disabled"));
+    }
+    let thread = ctx.scoped_thread(&ws, &thread_id).await?;
+    if !permits(
+        grant,
+        ctx.effective(&ws, scope),
+        thread_permission(thread.permissions),
+    ) {
+        return Err(ctx.deny(grant, &ws, "attach", "thread permission above grant"));
+    }
+    if data.is_empty() || data.len() > TRANSFER_MAX {
+        return Err(error(ErrorCode::InvalidArgument));
+    }
+    if ctx.unsent(&thread.thread_id).await? >= CHAT_ATTACHMENTS_MAX {
+        return Err(error(ErrorCode::ResourceExhausted));
+    }
+    let (engine, name) = (ctx.engine.clone(), name.to_owned());
+    let size = data.len();
+    let stored = blk(move || engine.with(|i| i.store.attachment_import(&name, &data))).await;
+    // Content type and size only: neither the name nor the bytes go to the audit log.
+    let meta = |outcome: &str, kind: Option<&str>| serde_json::json!({"op": "attach", "thread": thread.thread_id, "bytes": size, "kind": kind, "outcome": outcome});
+    let stored = match stored {
+        Ok(a) => a,
+        Err(e) => {
+            ctx.audit(grant, &ws, meta("rejected", None));
+            return Err(e);
+        }
+    };
+    ctx.attached
+        .lock()
+        .map_err(|_| error(ErrorCode::ServiceUnavailable))?
+        .insert(stored.id.clone(), thread.thread_id.clone());
+    let dto = to_attachment(&stored).ok_or_else(|| error(ErrorCode::ServiceUnavailable))?;
+    ctx.audit(grant, &ws, meta("ok", Some(&stored.mime)));
+    Ok(dto)
 }
 
 async fn run_call(
@@ -1657,6 +1861,14 @@ async fn run_call(
             if !known.models.0.is_empty() && !known.models.0.iter().any(|m| m.model_id == p.model) {
                 return Err(error(ErrorCode::InvalidArgument));
             }
+            // An API thread runs no tools, so edit and full would promise what it cannot do.
+            let kind = match known.kind {
+                ChatKind::Api if p.permissions != ChatPermissions::ReadOnly => {
+                    return Err(error(ErrorCode::InvalidArgument));
+                }
+                ChatKind::Api => ThreadKind::Api,
+                ChatKind::Cli => ThreadKind::Cli,
+            };
             let request = store::ThreadCreate {
                 operation_id: op,
                 project: scope.root.to_string_lossy().into_owned(),
@@ -1692,7 +1904,7 @@ async fn run_call(
                     }
                     let (e, req) = (ctx.engine.clone(), request);
                     let title = store::valid_title(&req.title).map_err(|m| map_failure(&m))?;
-                    blk(move || e.with(|i| i.store.create(&req, &title, ThreadKind::Cli))).await?
+                    blk(move || e.with(|i| i.store.create(&req, &title, kind))).await?
                 }
             };
             ctx.audit(
@@ -1782,6 +1994,20 @@ async fn run_call(
                 ctx.audit(grant, &ws, serde_json::json!({"op": "deny", "denied": "send", "thread": thread.thread_id, "outcome": "rate limit"}));
                 return Err(error(ErrorCode::ResourceExhausted));
             }
+            let mut attachments = Vec::new();
+            {
+                let known = ctx
+                    .attached
+                    .lock()
+                    .map_err(|_| error(ErrorCode::ServiceUnavailable))?;
+                for id in &p.attachments.0 {
+                    let id = String::from(*id);
+                    if known.get(&id) != Some(&thread.thread_id) {
+                        return Err(error(ErrorCode::InvalidArgument));
+                    }
+                    attachments.push(id);
+                }
+            }
             let request = store::ThreadSend {
                 operation_id: String::from(p.operation_id),
                 thread_id: thread.thread_id.clone(),
@@ -1789,7 +2015,7 @@ async fn run_call(
                 instance_id: thread.instance_id.clone(),
                 model: thread.model.clone(),
                 text: p.text.as_str().to_owned(),
-                attachments: vec![],
+                attachments,
             };
             let sink = Arc::new(HostSink {
                 workspace: ws.clone(),
@@ -1846,6 +2072,25 @@ async fn run_call(
                 user: to_message(&accepted.user)?,
                 assistant: to_message(&accepted.assistant)?,
             }))
+        }
+        RpcCall::ChatAttachmentBegin(p) => {
+            let thread = ctx.scoped_thread(&ws, &p.thread_id).await?;
+            if !permits(grant, level, thread_permission(thread.permissions)) {
+                return Err(ctx.deny(grant, &ws, "attach", "thread permission above grant"));
+            }
+            if p.size.0 == 0 || p.size.0 > TRANSFER_MAX as u64 {
+                return Err(error(ErrorCode::InvalidArgument));
+            }
+            if ctx.unsent(&thread.thread_id).await? >= CHAT_ATTACHMENTS_MAX {
+                return Err(error(ErrorCode::ResourceExhausted));
+            }
+            if !ctx.limited(grant, "attach", ATTACH_LIMIT) {
+                ctx.audit(grant, &ws, serde_json::json!({"op": "deny", "denied": "attach", "thread": thread.thread_id, "outcome": "rate limit"}));
+                return Err(error(ErrorCode::ResourceExhausted));
+            }
+            ok(RpcResult::ChatAttachmentBegin(
+                lomi_remote_protocol::ChatAttachmentBeginResult {},
+            ))
         }
         RpcCall::ChatStop(p) => {
             let thread = ctx.scoped_thread(&ws, &p.thread_id).await?;
@@ -1911,6 +2156,7 @@ mod tests {
         Fx {
             chat: Chat {
                 root: Some(dir.join("chat")),
+                keys: None,
                 resolve: Some(resolve),
                 handle: Mutex::new(None),
             },
@@ -1968,7 +2214,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
             self.run(rpc(
                 "chat.send",
                 json!({"operationId":op_id,"threadId":String::from(t.thread_id),
-                    "expectedRevision":rev.to_string(),"text":TEXT}),
+                    "expectedRevision":rev.to_string(),"text":TEXT,"attachments":[]}),
             ))
         }
         fn threads(&self) -> Vec<ThreadSummary> {
@@ -2060,7 +2306,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
             ),
             (
                 "chat.send",
-                json!({"operationId":op(),"threadId":id,"expectedRevision":"1","text":"x"}),
+                json!({"operationId":op(),"threadId":id,"expectedRevision":"1","text":"x","attachments":[]}),
             ),
             (
                 "chat.thread.update",
@@ -2114,7 +2360,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
             .run(rpc(
                 "chat.send",
                 json!({"operationId":first_op,"threadId":String::from(thread.thread_id),
-                    "expectedRevision":thread.revision.0.to_string(),"text":"different"}),
+                    "expectedRevision":thread.revision.0.to_string(),"text":"different","attachments":[]}),
             ))
             .unwrap_err();
         assert_eq!(err.code(), ErrorCode::IdempotencyConflict);
@@ -2493,7 +2739,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
             ..fx.grant.clone()
         };
         fx.send_with(&a, a.revision.0, &op()).unwrap();
-        fx.run_as(&other, &fx.scope, rpc("chat.send", json!({"operationId":op(),"threadId":String::from(b.thread_id),"expectedRevision":b.revision.0.to_string(),"text":"x"})), &mut None).unwrap();
+        fx.run_as(&other, &fx.scope, rpc("chat.send", json!({"operationId":op(),"threadId":String::from(b.thread_id),"expectedRevision":b.revision.0.to_string(),"text":"x","attachments":[]})), &mut None).unwrap();
         let h = fx.chat.handle().unwrap();
         assert_eq!(
             h.ctx.router.origin(&String::from(a.thread_id)),
@@ -2705,7 +2951,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
             rpc(
                 "chat.send",
                 json!({"operationId":op(),"threadId":String::from(thread.thread_id),
-                "expectedRevision":thread.revision.0.to_string(),"text":"x"}),
+                "expectedRevision":thread.revision.0.to_string(),"text":"x","attachments":[]}),
             ),
             &mut None,
         );
@@ -2774,5 +3020,411 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
         assert!(dir.join("audit.jsonl.1").exists());
         assert_eq!(audit.lines.lock().unwrap().unwrap().0, 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- attachments (E3) ----------------------------------------------------------------
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0123456789abcdef";
+
+    impl Fx {
+        fn upload(
+            &self,
+            grant: &Grant,
+            thread: &ChatThread,
+            name: &str,
+            data: &[u8],
+        ) -> Result<ChatAttachment, RemoteError> {
+            self.chat.attachment_finish(
+                grant,
+                &self.scope,
+                thread.thread_id,
+                name.to_owned(),
+                data.to_vec(),
+            )
+        }
+        fn send_files(&self, t: &ChatThread, ids: &[ChatAttachmentId]) -> Result<R, RemoteError> {
+            self.run(rpc(
+                "chat.send",
+                json!({"operationId":op(),"threadId":String::from(t.thread_id),
+                    "expectedRevision":t.revision.0.to_string(),"text":TEXT,
+                    "attachments":ids.iter().map(|i| String::from(*i)).collect::<Vec<_>>()}),
+            ))
+        }
+        fn messages(&self, t: &ChatThread) -> Vec<ChatMessage> {
+            match self
+                .run(rpc(
+                    "chat.thread.get",
+                    json!({"threadId":String::from(t.thread_id),"limit":50}),
+                ))
+                .unwrap()
+            {
+                R::ChatThreadGet(r) => r.messages.0,
+                other => panic!("{other:?}"),
+            }
+        }
+        fn begin(&self, t: &ChatThread, size: u64) -> Result<R, RemoteError> {
+            self.run(rpc(
+                "chat.attachment.begin",
+                json!({"threadId":String::from(t.thread_id),"name":"a.png","size":size.to_string()}),
+            ))
+        }
+    }
+
+    #[test]
+    fn an_uploaded_attachment_reaches_the_cli_argv_and_the_prompt() {
+        let fx = fx("", ChatLevel::Full);
+        let (argv, stdin) = (fx.dir.join("argv.txt"), fx.dir.join("stdin.txt"));
+        std::fs::write(
+            fx.dir.join("bin/claude"),
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat > '{}'\n{}",
+                argv.display(),
+                stdin.display(),
+                HELLO.trim_start_matches("cat >/dev/null\n")
+            ),
+        )
+        .unwrap();
+        let thread = fx.create("read-only").unwrap();
+        let file = fx
+            .upload(&fx.grant, &thread, "../../etc/pic.png", PNG)
+            .unwrap();
+        assert_eq!(file.kind, ChatAttachmentKind::Image);
+        assert_eq!(file.mime.as_str(), "image/png");
+        assert_eq!(file.name.as_str(), "pic.png", "only the basename is kept");
+        fx.send_files(&thread, &[file.attachment_id]).unwrap();
+        fx.wait_idle();
+        let id = String::from(file.attachment_id);
+        let folder = fx.dir.join("chat/attachments");
+        let argv = std::fs::read_to_string(&argv).unwrap();
+        assert!(
+            argv.contains(&format!("--add-dir={}", folder.display())),
+            "{argv}"
+        );
+        let stdin = std::fs::read_to_string(&stdin).unwrap();
+        assert!(
+            stdin.contains(&format!("{}/{id}.png", folder.display())),
+            "{stdin}"
+        );
+        assert_eq!(
+            std::fs::read(folder.join(format!("{id}.png"))).unwrap(),
+            PNG
+        );
+        let user = &fx.messages(&thread)[0];
+        assert_eq!(user.attachments.0.len(), 1);
+        assert_eq!(user.attachments.0[0].attachment_id, file.attachment_id);
+    }
+
+    #[test]
+    fn a_type_or_size_the_host_does_not_accept_is_refused_from_the_content() {
+        let fx = fx(HELLO, ChatLevel::Full);
+        let thread = fx.create("read-only").unwrap();
+        let refused = |r: Result<ChatAttachment, RemoteError>| {
+            assert_eq!(r.unwrap_err().code(), ErrorCode::InvalidArgument)
+        };
+        // a name that claims an image does not make bytes an image
+        refused(fx.upload(&fx.grant, &thread, "a.png", b"\x00\x01\x02 binary"));
+        refused(fx.upload(&fx.grant, &thread, "a.txt", &[]));
+        refused(fx.upload(&fx.grant, &thread, "a.txt", &vec![b'x'; 512 * 1024 + 1]));
+        refused(fx.upload(&fx.grant, &thread, "a.png", &vec![0x89; TRANSFER_MAX + 1]));
+        assert!(
+            fx.upload(&fx.grant, &thread, "a.txt", b"plain text")
+                .is_ok()
+        );
+        // announced sizes are bounded before any byte is sent
+        assert_eq!(
+            fx.begin(&thread, 0).unwrap_err().code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            fx.begin(&thread, TRANSFER_MAX as u64 + 1)
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert!(fx.begin(&thread, TRANSFER_MAX as u64).is_ok());
+    }
+
+    #[test]
+    fn only_a_grant_that_may_send_in_the_thread_uploads_and_a_thread_holds_ten() {
+        let fx = fx(HELLO, ChatLevel::Full);
+        let edit = fx.create("edit").unwrap();
+        let read_only_grant = Grant {
+            capabilities: ChatLevel::Send.ceiling().unwrap(),
+            ..grant(ChatLevel::Send)
+        };
+        // a send-level grant may not send to an edit thread, so it may not attach to it either
+        for r in [
+            fx.run_as(
+                &read_only_grant,
+                &fx.scope,
+                rpc(
+                    "chat.attachment.begin",
+                    json!({"threadId":String::from(edit.thread_id),"name":"a","size":"3"}),
+                ),
+                &mut None,
+            )
+            .map(|_| ()),
+            fx.upload(&read_only_grant, &edit, "a.txt", b"abc")
+                .map(|_| ()),
+        ] {
+            assert_eq!(r.unwrap_err().code(), ErrorCode::ScopeDenied);
+        }
+        let thread = fx.create("read-only").unwrap();
+        for _ in 0..CHAT_ATTACHMENTS_MAX {
+            fx.upload(&fx.grant, &thread, "a.txt", b"abc").unwrap();
+        }
+        assert_eq!(
+            fx.upload(&fx.grant, &thread, "a.txt", b"abc")
+                .unwrap_err()
+                .code(),
+            ErrorCode::ResourceExhausted
+        );
+        assert_eq!(
+            fx.begin(&thread, 3).unwrap_err().code(),
+            ErrorCode::ResourceExhausted
+        );
+    }
+
+    #[test]
+    fn an_attachment_is_only_usable_in_its_own_thread() {
+        let fx = fx(HELLO, ChatLevel::Full);
+        let (mine, other) = (
+            fx.create("read-only").unwrap(),
+            fx.create("read-only").unwrap(),
+        );
+        let file = fx.upload(&fx.grant, &mine, "a.txt", b"abc").unwrap();
+        let ghost = ChatAttachmentId::try_from("ab".repeat(16)).unwrap();
+        for (thread, ids) in [(&other, vec![file.attachment_id]), (&mine, vec![ghost])] {
+            assert_eq!(
+                fx.send_files(thread, &ids).unwrap_err().code(),
+                ErrorCode::InvalidArgument
+            );
+        }
+        // the same id twice, and more than ten ids, never reach the store's own limits
+        assert!(
+            fx.send_files(&mine, &[file.attachment_id, file.attachment_id])
+                .is_err()
+        );
+        assert!(fx.send_files(&mine, &[file.attachment_id]).is_ok());
+        // a workspace sees only its own threads: the same id from another workspace finds nothing
+        let elsewhere = Scope {
+            workspace: WorkspaceId::from_bytes([8; 16]).unwrap(),
+            ..fx.scope.clone()
+        };
+        let r = fx.run_as(
+            &fx.grant,
+            &elsewhere,
+            rpc(
+                "chat.attachment.begin",
+                json!({"threadId":String::from(mine.thread_id),"name":"a","size":"3"}),
+            ),
+            &mut None,
+        );
+        assert_eq!(r.unwrap_err().code(), ErrorCode::ResourceNotFound);
+    }
+
+    #[test]
+    fn deleting_a_thread_deletes_its_attachment_files() {
+        let fx = fx(HELLO, ChatLevel::Full);
+        let thread = fx.create("read-only").unwrap();
+        let sent = fx.upload(&fx.grant, &thread, "a.txt", b"sent").unwrap();
+        fx.send_files(&thread, &[sent.attachment_id]).unwrap();
+        fx.wait_idle();
+        let unsent = fx.upload(&fx.grant, &thread, "b.txt", b"unsent").unwrap();
+        let folder = fx.dir.join("chat/attachments");
+        let files = || std::fs::read_dir(&folder).map_or(0, |d| d.count());
+        assert_eq!(files(), 2);
+        let current = fx
+            .threads()
+            .into_iter()
+            .find(|t| t.thread_id == String::from(thread.thread_id))
+            .unwrap();
+        fx.run(rpc(
+            "chat.thread.delete",
+            json!({"operationId":op(),"threadId":String::from(thread.thread_id),
+                "expectedRevision":current.revision.to_string()}),
+        ))
+        .unwrap();
+        assert_eq!(
+            files(),
+            0,
+            "the sent file and the unsent upload are both gone"
+        );
+        let _ = unsent;
+    }
+
+    // ---- API providers (E4) --------------------------------------------------------------
+
+    const KEY: &str = "SENTINEL-API-KEY-9f3a77";
+
+    /// A loopback provider answering every request with `status` and `reply`; returns its port
+    /// and the raw requests it saw.
+    fn provider(
+        status: u16,
+        content_type: &'static str,
+        reply: String,
+    ) -> (u16, Arc<Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).into_owned();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        if n == 0 { break } else { continue }
+                    };
+                    let length = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= length || n == 0 {
+                        break;
+                    }
+                }
+                log.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&raw).into_owned());
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        (port, seen)
+    }
+    const SSE: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\ndata: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+
+    fn with_provider(port: u16) -> Fx {
+        let mut fx = fx(HELLO, ChatLevel::Full);
+        let mut settings = settings::ChatSettings::default();
+        settings.api_providers.push(settings::ApiProvider {
+            instance_id: "mock".into(),
+            kind: ApiKind::Openai,
+            label: "Mock".into(),
+            accent_color: None,
+            enabled: true,
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            headers: vec![],
+            models: vec![settings::ModelEntry {
+                id: "gpt-test".into(),
+                source: settings::ModelSource::Manual,
+                enabled: true,
+                favorite: false,
+            }],
+            api_key_set: true,
+        });
+        std::fs::create_dir_all(fx.dir.join("chat")).unwrap();
+        std::fs::write(
+            fx.dir.join("chat/settings.json"),
+            serde_json::to_vec(&settings).unwrap(),
+        )
+        .unwrap();
+        let keys: KeyReader =
+            Arc::new(|id| Ok((id == "mock").then(|| Zeroizing::new(KEY.to_owned()))));
+        fx.chat.keys = Some(keys);
+        fx
+    }
+    fn create_api(fx: &Fx, perms: &str) -> Result<ChatThread, RemoteError> {
+        match fx.run(rpc(
+            "chat.thread.create",
+            json!({"operationId":op(),"providerId":"mock","model":"gpt-test","effort":null,
+                "permissions":perms,"workspaceMode":"project","title":null}),
+        ))? {
+            R::ChatThreadCreate(r) => Ok(r.thread),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_api_provider_streams_through_the_host_and_its_key_goes_nowhere_else() {
+        let (port, seen) = provider(200, "text/event-stream", SSE.into());
+        let fx = with_provider(port);
+        let listed = fx
+            .run(rpc("chat.providers", json!({})))
+            .map(|r| serde_json::to_string(&r).unwrap())
+            .unwrap();
+        assert!(listed.contains("\"providerId\":\"mock\"") && listed.contains("\"kind\":\"api\""));
+        // an API thread runs no tools: only read-only is offered
+        assert_eq!(
+            create_api(&fx, "edit").unwrap_err().code(),
+            ErrorCode::InvalidArgument
+        );
+        let thread = create_api(&fx, "read-only").unwrap();
+        assert_eq!(thread.kind, ChatKind::Api);
+        let sent = fx.send_with(&thread, thread.revision.0, &op()).unwrap();
+        fx.wait_idle();
+        let messages = fx.messages(&thread);
+        let reply = messages
+            .iter()
+            .find(|m| m.role == ChatRole::Assistant)
+            .unwrap();
+        assert_eq!(reply.content.as_str(), "hello");
+        assert_eq!(reply.state, ChatMessageState::Completed);
+        let request = seen.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(
+            request.starts_with("post /v1/chat/completions "),
+            "{request}"
+        );
+        assert!(request.contains(&format!(
+            "authorization: bearer {}",
+            KEY.to_ascii_lowercase()
+        )));
+        assert!(
+            request.contains("\"stream\":true") && request.contains(&TEXT.to_ascii_lowercase())
+        );
+        let everywhere = format!(
+            "{listed}{}{}{}",
+            serde_json::to_string(&sent).unwrap(),
+            serde_json::to_string(&messages).unwrap(),
+            fx.audit()
+        );
+        assert!(!everywhere.contains(KEY), "the key left the Host's request");
+    }
+
+    #[test]
+    fn a_provider_error_that_echoes_the_key_is_redacted() {
+        let body = format!(r#"{{"error":{{"message":"invalid key {KEY} for this project"}}}}"#);
+        let (port, _) = provider(400, "application/json", body);
+        let fx = with_provider(port);
+        let thread = create_api(&fx, "read-only").unwrap();
+        fx.send_with(&thread, thread.revision.0, &op()).unwrap();
+        fx.wait_idle();
+        let messages = fx.messages(&thread);
+        let reply = messages
+            .iter()
+            .find(|m| m.role == ChatRole::Assistant)
+            .unwrap();
+        assert_eq!(reply.state, ChatMessageState::Failed);
+        let shown = serde_json::to_string(&messages).unwrap() + &fx.audit();
+        assert!(
+            shown.contains("redacted") && !shown.contains(KEY),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn an_api_provider_without_a_stored_key_cannot_send() {
+        let (port, seen) = provider(200, "text/event-stream", SSE.into());
+        let mut fx = with_provider(port);
+        fx.chat.keys = Some(Arc::new(|_| Ok(None)));
+        let thread = create_api(&fx, "read-only").unwrap();
+        fx.send_with(&thread, thread.revision.0, &op()).unwrap();
+        fx.wait_idle();
+        assert!(seen.lock().unwrap().is_empty(), "no request without a key");
+        let messages = fx.messages(&thread);
+        assert_eq!(messages.last().unwrap().state, ChatMessageState::Failed);
     }
 }

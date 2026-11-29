@@ -29,6 +29,7 @@ sha2 = "=0.10.9"
 serde = { version = "=1.0.229", features = ["derive"] }
 signal-hook = "=0.4.5"
 uuid = { version = "=1.26.1", features = ["v4"] }
+zeroize = "=1.8.2"
 
 [dev-dependencies]
 lomi-remote-core = { path = "../lomi-remote-core" }

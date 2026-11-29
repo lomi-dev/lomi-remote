@@ -372,6 +372,14 @@ impl HostGitCredentials {
 
     fn read(&self, url: &str) -> Result<Option<GitCredentials>, secrets::Error> {
         let (key, name) = Self::key(url)?;
+        self.read_slot(key, name)
+    }
+
+    fn read_slot(
+        &self,
+        key: [u8; 32],
+        name: String,
+    ) -> Result<Option<GitCredentials>, secrets::Error> {
         let path = self.profile.join("git-credentials").join(name);
         match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -423,6 +431,15 @@ impl HostGitCredentials {
         credentials: Option<GitCredentials>,
     ) -> Result<(), secrets::Error> {
         let (key, name) = Self::key(url)?;
+        self.replace_slot(key, name, credentials)
+    }
+
+    fn replace_slot(
+        &self,
+        key: [u8; 32],
+        name: String,
+        credentials: Option<GitCredentials>,
+    ) -> Result<(), secrets::Error> {
         if let Some(value) = credentials.as_ref() {
             for field in [&value.username, &value.password] {
                 if field.is_empty()
@@ -474,10 +491,121 @@ impl HostGitCredentials {
     }
 }
 
+/// API keys of chat providers share the secret storage, the slot layout and the profile purge
+/// with Git credentials. The slot name is derived under its own domain, so a provider key can
+/// never answer a Git request, and no remote method reads or writes one.
+impl HostGitCredentials {
+    fn chat_slot(instance_id: &str) -> Result<([u8; 32], String), secrets::Error> {
+        if instance_id.is_empty() || instance_id.len() > 128 {
+            return Err(secrets::Error::InvalidBundle);
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"lomi.chat.api-key.v1\0");
+        hash.update(instance_id.as_bytes());
+        let digest: [u8; 32] = hash.finalize().into();
+        let name = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        Ok((digest, name))
+    }
+
+    pub fn read_chat_key(
+        &self,
+        instance_id: &str,
+    ) -> Result<Option<zeroize::Zeroizing<String>>, secrets::Error> {
+        let (key, name) = Self::chat_slot(instance_id)?;
+        let Some(stored) = self.read_slot(key, name)? else {
+            return Ok(None);
+        };
+        // The username is the instance id: a bundle copied from another slot does not match.
+        if stored.username.as_slice() != instance_id.as_bytes() {
+            return Err(secrets::Error::InvalidBundle);
+        }
+        String::from_utf8(stored.password.to_vec())
+            .map(|key| Some(zeroize::Zeroizing::new(key)))
+            .map_err(|_| secrets::Error::InvalidBundle)
+    }
+
+    /// Explicit local setup only (`lomiremote chat-key`); `None` clears the key.
+    pub fn replace_chat_key(
+        &self,
+        instance_id: &str,
+        key: Option<&[u8]>,
+    ) -> Result<(), secrets::Error> {
+        let (slot, name) = Self::chat_slot(instance_id)?;
+        if let Some(key) = key
+            && std::str::from_utf8(key).is_ok_and(|k| k.chars().any(char::is_control))
+        {
+            return Err(secrets::Error::InvalidBundle);
+        }
+        let credentials = key.map(|key| GitCredentials {
+            username: instance_id.as_bytes().to_vec().into(),
+            password: key.to_vec().into(),
+        });
+        self.replace_slot(slot, name, credentials)
+    }
+}
+
 impl GitCredentialProvider for HostGitCredentials {
     fn credentials(&self, binding: &RemoteCredentialBinding) -> Option<GitCredentials> {
         // No credential bytes or native provider diagnostics cross this trait.
         // Missing/locked/unavailable storage is an ordinary CredentialsRequired.
         self.read(&binding.validated_https_url).ok().flatten()
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use lomi_remote_protocol::ipc::LocalFileAcknowledgement;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn storage() -> (HostGitCredentials, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("lomi-chat-key-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        // The profile's ancestry may not contain links (/var is one on macOS).
+        let dir = fs::canonicalize(dir).unwrap();
+        let configuration = LocalAuthConfiguration {
+            version: 1,
+            origin: "https://identity.example".to_owned().try_into().unwrap(),
+            remote_api_origin: Some("https://remote.example".to_owned().try_into().unwrap()),
+            relay_endpoint: None,
+            client_id: "host".to_owned().try_into().unwrap(),
+            provider: LocalAuthProvider::ProtectedFile,
+            keychain_path: None,
+            protected_file_acknowledgement: Some(LocalFileAcknowledgement::OsPermissionsOnly),
+        };
+        (
+            HostGitCredentials::new(dir.clone(), configuration).unwrap(),
+            dir,
+        )
+    }
+
+    #[test]
+    fn a_chat_key_round_trips_per_provider_and_never_answers_git() {
+        let (store, dir) = storage();
+        assert!(store.read_chat_key("mock").unwrap().is_none());
+        store
+            .replace_chat_key("mock", Some(b"SENTINEL-KEY"))
+            .unwrap();
+        assert_eq!(
+            store.read_chat_key("mock").unwrap().unwrap().as_str(),
+            "SENTINEL-KEY"
+        );
+        assert!(
+            store.read_chat_key("other").unwrap().is_none(),
+            "keys are per provider"
+        );
+        // the same bytes are not reachable as a credential of any URL
+        assert!(store.read("https://mock/").unwrap().is_none());
+        for bad in [&b"has\nnewline"[..], b"", b"tab\there"] {
+            assert!(store.replace_chat_key("mock", Some(bad)).is_err());
+        }
+        assert_eq!(
+            store.read_chat_key("mock").unwrap().unwrap().as_str(),
+            "SENTINEL-KEY"
+        );
+        store.replace_chat_key("mock", None).unwrap();
+        assert!(store.read_chat_key("mock").unwrap().is_none());
+        let _ = fs::remove_dir_all(dir);
     }
 }

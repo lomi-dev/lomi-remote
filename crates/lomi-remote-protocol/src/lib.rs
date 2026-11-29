@@ -307,6 +307,7 @@ methods! {
     ChatThreadDelete => "chat.thread.delete",
     ChatSend => "chat.send",
     ChatStop => "chat.stop",
+    ChatAttachmentBegin => "chat.attachment.begin",
     OperationStatus => "operation.status",
     OperationCancel => "operation.cancel",
 }
@@ -372,6 +373,7 @@ impl Method {
             | Method::ChatThreadUpdate
             | Method::ChatThreadDelete
             | Method::ChatSend
+            | Method::ChatAttachmentBegin
             | Method::ChatStop => &[WorkspaceRead, ChatRead, ChatSend],
             Method::OperationStatus | Method::OperationCancel => {
                 return MethodRights::StoredOperationRights;

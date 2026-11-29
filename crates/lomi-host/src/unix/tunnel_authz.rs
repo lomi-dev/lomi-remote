@@ -258,6 +258,7 @@ pub(super) fn needs_control(method: Method) -> bool {
         | Method::ChatThreadUpdate
         | Method::ChatThreadDelete
         | Method::ChatSend
+        | Method::ChatAttachmentBegin
         | Method::ChatStop
         | Method::OperationCancel => true,
     }
@@ -300,9 +301,16 @@ pub(super) fn call_workspace(call: &RpcCall) -> Option<&WorkspaceId> {
         TerminalResize(p) => &p.terminal.workspace.workspace_id,
         OperationStatus(p) => &p.context.workspace_id,
         OperationCancel(p) => &p.context.workspace_id,
-        ChatProviders(_) | ChatThreadsList(_) | ChatThreadGet(_) | ChatSubscribe(_)
-        | ChatThreadCreate(_) | ChatThreadUpdate(_) | ChatThreadDelete(_) | ChatSend(_)
-        | ChatStop(_) => return None,
+        ChatProviders(_)
+        | ChatThreadsList(_)
+        | ChatThreadGet(_)
+        | ChatSubscribe(_)
+        | ChatThreadCreate(_)
+        | ChatThreadUpdate(_)
+        | ChatThreadDelete(_)
+        | ChatSend(_)
+        | ChatStop(_)
+        | ChatAttachmentBegin(_) => return None,
     })
 }
 

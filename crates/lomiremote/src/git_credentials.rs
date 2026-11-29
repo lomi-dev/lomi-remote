@@ -129,3 +129,51 @@ pub fn run(profile: &Path, args: &ArgMatches) -> u8 {
         }
     }
 }
+
+/// `lomiremote chat-key set|clear --provider <id>`: the API key of a chat provider, read from the
+/// terminal without echo and stored where Git credentials are. Never a remote operation.
+pub fn run_chat_key(profile: &Path, args: &ArgMatches) -> u8 {
+    let result = (|| -> Result<(), String> {
+        let (command, args) = args.subcommand().ok_or("INVALID_ARGUMENT")?;
+        if !matches!(command, "set" | "clear") {
+            return Err("INVALID_ARGUMENT".into());
+        }
+        if !args.get_flag("confirm") {
+            return Err("CONFIRMATION_REQUIRED".into());
+        }
+        let provider = args
+            .get_one::<String>("provider")
+            .ok_or("INVALID_ARGUMENT")?;
+        let configuration = crate::bootstrap::default_auth_configuration(
+            args.get_one::<PathBuf>("keychain-path")
+                .map(PathBuf::as_path),
+            args.get_flag("ack-os-permissions-only"),
+        )
+        .map_err(|error| error.to_string())?;
+        let storage = HostGitCredentials::new(profile.to_owned(), configuration)
+            .map_err(|error| error.to_string())?;
+        let mut key = GitCredentials {
+            username: Vec::new().into(),
+            password: Vec::new().into(),
+        };
+        if command == "set" {
+            if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
+                return Err("INTERACTIVE_TERMINAL_REQUIRED".into());
+            }
+            read_field("API key (hidden): ", &mut key.password)?;
+        }
+        storage
+            .replace_chat_key(provider, (command == "set").then_some(&key.password[..]))
+            .map_err(|error| error.to_string())
+    })();
+    match result {
+        Ok(()) => {
+            println!("Chat provider key storage updated.");
+            0
+        }
+        Err(code) => {
+            eprintln!("{code}");
+            4
+        }
+    }
+}

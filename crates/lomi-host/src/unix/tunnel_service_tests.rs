@@ -855,7 +855,7 @@ fn directory_lists_chat_sessions_and_follows_their_state_without_content() {
         Some(&ws),
         json!({"method": "chat.send", "params": {
             "operationId": uuid::Uuid::new_v4().to_string(), "threadId": thread["threadId"],
-            "expectedRevision": thread["revision"], "text": prompt}}),
+            "expectedRevision": thread["revision"], "text": prompt, "attachments": []}}),
     );
     assert_eq!(sent["type"], "result", "{sent}");
     obs.wait("generating", |r| {
@@ -1256,13 +1256,154 @@ fn chat_stream_delivers_frames_for_a_thread() {
         Some(&ws),
         json!({"method": "chat.send", "params": {
             "operationId": uuid::Uuid::new_v4().to_string(), "threadId": thread_id,
-            "expectedRevision": thread["revision"], "text": "hi"}}),
+            "expectedRevision": thread["revision"], "text": "hi", "attachments": []}}),
     );
     assert_eq!(sent["type"], "result", "{sent}");
     ctl.wait("chat frames", |r| !r.json_of(s, "message").is_empty());
     // the generation streamed its text before the final message
     assert!(!ctl.json_of(s, "delta").is_empty() || !ctl.json_of(s, "snapshot").is_empty());
     assert_eq!(ctl.reset_code(s), None);
+}
+
+// ---- chat attachments over a client-opened transfer stream ----------------------------------
+
+fn png(len: usize) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend((0..len - 8).map(|i| i as u8));
+    bytes
+}
+fn new_thread(rig: &mut Rig, ws: &WorkspaceId) -> Value {
+    let created = rig.request(
+        0,
+        "create",
+        Some(ws),
+        json!({"method": "chat.thread.create", "params": {
+            "operationId": uuid::Uuid::new_v4().to_string(), "providerId": "claude", "model": "m",
+            "effort": null, "permissions": "read-only", "workspaceMode": "project", "title": null}}),
+    );
+    assert_eq!(created["type"], "result", "{created}");
+    created["result"]["params"]["thread"].clone()
+}
+impl Rig {
+    /// Announces an upload under request `id`.
+    fn begin_upload(&mut self, ws: &WorkspaceId, id: &str, thread: &Value, size: u64) -> Value {
+        self.request(
+            0,
+            id,
+            Some(ws),
+            json!({"method": "chat.attachment.begin", "params": {
+                "threadId": thread["threadId"], "name": "pic.png", "size": size.to_string()}}),
+        )
+    }
+    /// Opens the upload's stream and sends `bytes` in messages of at most `TRANSFER_CHUNK`.
+    fn send_upload(&mut self, id: &str, bytes: &[u8]) -> u32 {
+        let stream = self.open("transfer", json!({"requestId": id}));
+        for chunk in bytes.chunks(TRANSFER_CHUNK) {
+            self.send(stream, chunk);
+        }
+        stream
+    }
+}
+
+#[test]
+fn a_client_uploads_an_attachment_and_it_reaches_the_thread() {
+    let mut fx = Fx::new(false);
+    let mut ctl = fx.controller();
+    let ws = fx.ws();
+    let thread = new_thread(&mut ctl, &ws);
+    // several chunks, so the Host reassembles across messages
+    let bytes = png(3 * TRANSFER_CHUNK + 100);
+    let begin = ctl.begin_upload(&ws, "up1", &thread, bytes.len() as u64);
+    assert_eq!(begin["type"], "result", "{begin}");
+    let stream = ctl.send_upload("up1", &bytes);
+    ctl.wait("the upload answer", |r| {
+        !r.json_of(stream, "done").is_empty()
+    });
+    let done = &ctl.json_of(stream, "done")[0]["attachment"];
+    assert_eq!(done["kind"], "image");
+    assert_eq!(done["mime"], "image/png");
+    assert_eq!(done["size"], bytes.len().to_string());
+    assert_eq!(ctl.reset_code(stream), None);
+    let sent = ctl.request(
+        0,
+        "send",
+        Some(&ws),
+        json!({"method": "chat.send", "params": {
+            "operationId": uuid::Uuid::new_v4().to_string(), "threadId": thread["threadId"],
+            "expectedRevision": thread["revision"], "text": "look",
+            "attachments": [done["attachmentId"]]}}),
+    );
+    let user = &result_of(&sent)["user"];
+    assert_eq!(user["attachments"][0]["attachmentId"], done["attachmentId"]);
+    // the stored file is the uploaded bytes, in the Host's own storage
+    let id = done["attachmentId"].as_str().unwrap();
+    let stored = fx._dir.0.join("chat/attachments").join(format!("{id}.png"));
+    assert_eq!(fs::read(stored).unwrap(), bytes);
+    // the announcement was single use
+    let again = ctl.open("transfer", json!({"requestId": "up1"}));
+    ctl.wait("reset of a reused announcement", |r| {
+        r.reset_code(again).is_some()
+    });
+    assert_eq!(ctl.reset_code(again), Some(u64::from(RESET_GONE)));
+}
+
+#[test]
+fn a_read_only_device_cannot_upload() {
+    let mut fx = Fx::new(false);
+    let mut ctl = fx.controller();
+    let mut observer = fx.observer();
+    let ws = fx.ws();
+    let thread = new_thread(&mut ctl, &ws);
+    let refused = observer.begin_upload(&ws, "up1", &thread, 100);
+    assert_eq!(error_code(&refused), "SCOPE_DENIED", "{refused}");
+    // nothing was announced, so a stream for that id finds nothing either
+    let stream = observer.open("transfer", json!({"requestId": "up1"}));
+    observer.wait("reset", |r| r.reset_code(stream).is_some());
+    assert_eq!(observer.reset_code(stream), Some(u64::from(RESET_GONE)));
+}
+
+#[test]
+fn an_upload_of_the_wrong_type_or_size_is_refused() {
+    let mut fx = Fx::new(false);
+    let mut ctl = fx.controller();
+    let ws = fx.ws();
+    let thread = new_thread(&mut ctl, &ws);
+    // too large to announce, and nothing to announce
+    let big = ctl.begin_upload(&ws, "big", &thread, TRANSFER_MAX as u64 + 1);
+    assert_eq!(error_code(&big), "INVALID_ARGUMENT", "{big}");
+    let empty = ctl.begin_upload(&ws, "empty", &thread, 0);
+    assert_eq!(error_code(&empty), "INVALID_ARGUMENT", "{empty}");
+    // bytes that are not an image, a PDF or text, whatever the name says
+    assert_eq!(ctl.begin_upload(&ws, "bin", &thread, 16)["type"], "result");
+    let stream = ctl.send_upload("bin", &[0u8; 16]);
+    ctl.wait("a refusal", |r| !r.json_of(stream, "failed").is_empty());
+    assert_eq!(ctl.json_of(stream, "failed")[0]["code"], "INVALID_ARGUMENT");
+    // more bytes than announced end the stream
+    assert_eq!(ctl.begin_upload(&ws, "more", &thread, 16)["type"], "result");
+    let stream = ctl.send_upload("more", &png(17));
+    ctl.wait("a reset", |r| r.reset_code(stream).is_some());
+    assert_eq!(ctl.reset_code(stream), Some(u64::from(RESET_INVALID)));
+    // an announcement for a thread of another workspace is not found
+    let other = fx.b.state.context.workspace_id;
+    let stranger = ctl.begin_upload(&other, "x", &thread, 10);
+    assert_eq!(error_code(&stranger), "WORKSPACE_UNSHARED", "{stranger}");
+}
+
+#[test]
+fn an_upload_in_flight_is_reset_when_its_workspace_is_unshared() {
+    let mut fx = Fx::new(false);
+    let mut ctl = fx.controller();
+    let ws = fx.ws();
+    let thread = new_thread(&mut ctl, &ws);
+    assert_eq!(
+        ctl.begin_upload(&ws, "up1", &thread, 1000)["type"],
+        "result"
+    );
+    let stream = ctl.send_upload("up1", &png(500));
+    assert_eq!(ctl.reset_code(stream), None);
+    fx.store(|st| st.unshare(fx.ws()).unwrap());
+    ctl.wait("reset after unshare", |r| r.reset_code(stream).is_some());
+    assert_eq!(ctl.reset_code(stream), Some(u64::from(RESET_UNSHARED)));
 }
 
 #[test]
@@ -2028,6 +2169,8 @@ fn recheck_without_streams_forgets_a_stale_blind_window() {
         closed: AtomicBool::new(false),
         busy: Mutex::new(HashMap::new()),
         transfers: AtomicUsize::new(0),
+        uploads: Mutex::new(HashMap::new()),
+        uploading: Arc::new(AtomicUsize::new(0)),
     });
     let wake = Arc::new(Wake {
         pending: AtomicBool::new(false),

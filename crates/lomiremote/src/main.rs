@@ -1657,6 +1657,9 @@ fn run() -> u8 {
     if let Some(("git-credentials", args)) = arguments.subcommand() {
         return lomiremote::git_credentials::run(&profile, args);
     }
+    if let Some(("chat-key", args)) = arguments.subcommand() {
+        return lomiremote::git_credentials::run_chat_key(&profile, args);
+    }
     if let Some(("terminal", args)) = arguments.subcommand() {
         return lomiremote::terminal_commands::run(&profile, args);
     }

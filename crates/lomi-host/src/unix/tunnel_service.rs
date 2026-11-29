@@ -29,6 +29,12 @@
 //! the request id), answers with an `RpcTransferResponse` and sends the payload there in
 //! `TRANSFER_CHUNK` messages followed by CLOSE.
 //!
+//! Uploads. A chat attachment goes the other way on a `transfer` stream: `chat.attachment.begin`
+//! (stream 0, same checks as `chat.send` in that thread) announces name and size under its request
+//! id; the device then opens a `transfer` stream whose OPEN carries that id and sends the bytes in
+//! messages of at most `TRANSFER_CHUNK`. When `size` bytes are in, the Host sniffs the type,
+//! stores the file, answers with one `ChatUploadFrame` and closes the stream.
+//!
 //! `files.watch`. The stream's first message is a `FileWatchFrame::Ack` at `throughSeq` 0 with the
 //! stream's `context`, `subscriptionId` and start `cursor` (the same values as `FilesWatchResult`),
 //! so the device learns the id the later `Invalidated` frames and its own acks use.
@@ -111,6 +117,10 @@ const MAX_TERMINALS: usize = 32;
 /// Parallel reads and repository/files/terminal mutations per workspace and tunnel (spec 10).
 const MAX_READS: usize = 4;
 const MAX_TRANSFERS: usize = 4;
+/// Uploads announced or running at once for one tunnel (each holds up to `TRANSFER_MAX` in memory).
+const MAX_UPLOADS: usize = 4;
+/// How long an announced upload waits for its stream.
+const UPLOAD_WAIT: Duration = Duration::from_secs(60);
 /// Calls running at once for one tunnel, over all workspaces.
 const MAX_CALLS: usize = 16;
 /// Concurrent calls of one device over all its tunnels, and of the whole Host.
@@ -173,6 +183,25 @@ struct Ctx {
     closed: AtomicBool,
     busy: Mutex<HashMap<WorkspaceId, Busy>>,
     transfers: AtomicUsize,
+    /// Announced uploads by request id, until their stream opens.
+    uploads: Mutex<HashMap<String, Upload>>,
+    /// Uploads announced or running; a slot is given back when its `Upload` is dropped.
+    uploading: Arc<AtomicUsize>,
+}
+/// An upload the device announced with `chat.attachment.begin`.
+struct Upload {
+    workspace: WorkspaceId,
+    thread: ChatThreadId,
+    name: String,
+    size: u64,
+    at: Instant,
+    _slot: UploadSlot,
+}
+struct UploadSlot(Arc<AtomicUsize>);
+impl Drop for UploadSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 /// What one workspace has running for this tunnel.
 #[derive(Default)]
@@ -371,6 +400,33 @@ impl Ctx {
             grant_id: hex(&self.device.fingerprint),
         })
     }
+    /// Remembers an upload `chat.attachment.begin` accepted, until the device opens its stream.
+    fn announce_upload(
+        &self,
+        workspace: WorkspaceId,
+        request: &RequestId,
+        p: &ChatAttachmentBeginParams,
+    ) -> Result<(), RemoteError> {
+        let mut uploads = self.uploads.lock().unwrap_or_else(PoisonError::into_inner);
+        // An announcement nobody followed gives its slot back.
+        uploads.retain(|_, u| u.at.elapsed() < UPLOAD_WAIT);
+        if self.uploading.fetch_add(1, Ordering::AcqRel) >= MAX_UPLOADS {
+            self.uploading.fetch_sub(1, Ordering::AcqRel);
+            return Err(fault(ErrorCode::ResourceExhausted));
+        }
+        uploads.insert(
+            request.as_str().to_owned(),
+            Upload {
+                workspace,
+                thread: p.thread_id,
+                name: p.name.as_str().to_owned(),
+                size: p.size.0,
+                at: Instant::now(),
+                _slot: UploadSlot(self.uploading.clone()),
+            },
+        );
+        Ok(())
+    }
     /// Queues a job that cannot be dropped and wakes the `streams` worker (a full `jobs` channel
     /// means the worker is busy and will look at this queue anyway).
     fn lifecycle(&self, job: Job) {
@@ -442,6 +498,7 @@ fn is_chat(call: &RpcCall) -> bool {
             | ChatThreadUpdate(_)
             | ChatThreadDelete(_)
             | ChatSend(_)
+            | ChatAttachmentBegin(_)
             | ChatStop(_)
     )
 }
@@ -712,10 +769,13 @@ fn rpc_call(ctx: &Ctx, envelope: &RpcEnvelope) -> Outcome {
             let deadline = Instant::now() + Duration::from_millis(envelope.timeout_ms.get());
             // shortcut: `chat.execute` has no cancellation hook, so a closed tunnel (`ctx.closed`)
             // does not stop this call; it ends at the request's `timeoutMs`. Add a hook if needed.
-            return coordinator
+            let result = coordinator
                 .chat
-                .execute(call, &grant, &scope, deadline, &mut None)
-                .map(Ok);
+                .execute(call, &grant, &scope, deadline, &mut None)?;
+            if let RpcCall::ChatAttachmentBegin(p) = call {
+                ctx.announce_upload(workspace, &envelope.request_id, p)?;
+            }
+            return Ok(Ok(result));
         }
         if is_dispatched(call) {
             let deadline = Instant::now() + Duration::from_millis(envelope.timeout_ms.get());
@@ -833,12 +893,20 @@ struct Transfer {
     position: usize,
 }
 
+/// A device-opened `transfer` stream that carries an attachment to the Host.
+struct Receiving {
+    open: OpenParams,
+    upload: Upload,
+    data: Vec<u8>,
+}
+
 #[allow(clippy::large_enum_variant)] // shortcut: one Sub per stream, boxing buys nothing
 enum Sub {
     Terminal(Box<Term>),
     Chat(Chat),
     Watch(Watch),
     Transfer(Transfer),
+    Upload(Receiving),
 }
 impl Sub {
     fn open(&self) -> &OpenParams {
@@ -847,6 +915,7 @@ impl Sub {
             Self::Chat(c) => &c.open,
             Self::Watch(w) => &w.open,
             Self::Transfer(t) => &t.open,
+            Self::Upload(r) => &r.open,
         }
     }
 }
@@ -1110,6 +1179,7 @@ impl Hub {
             OpenParams::Terminal(p) => self.open_terminal(&view, p, &params)?,
             OpenParams::Chat(p) => self.open_chat(&view, p, &params)?,
             OpenParams::FilesWatch(p) => self.open_watch(&view, p, &params)?,
+            OpenParams::Transfer(p) => self.open_upload(&view, p, &params)?,
             _ => return Err(RESET_UNSUPPORTED),
         };
         self.subs.insert(stream, sub);
@@ -1208,6 +1278,75 @@ impl Hub {
         }))
     }
 
+    /// The device's `transfer` stream for an upload it announced; any other request id is gone.
+    fn open_upload(
+        &mut self,
+        view: &View,
+        p: &TransferOpen,
+        open: &OpenParams,
+    ) -> Result<Sub, u16> {
+        let upload = self
+            .ctx
+            .uploads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(p.request_id.as_str())
+            .filter(|u| u.at.elapsed() < UPLOAD_WAIT)
+            .ok_or(RESET_GONE)?;
+        // The announcement was checked; the stream is a later act, so the device is checked again.
+        authorize(
+            &view.access,
+            &Target::message(&upload.workspace, Method::ChatAttachmentBegin),
+            now_ms(),
+        )
+        .map_err(reset_code)?;
+        Ok(Sub::Upload(Receiving {
+            open: open.clone(),
+            upload,
+            data: Vec::new(),
+        }))
+    }
+
+    /// All bytes are in: stores the file and answers once with what was made of it.
+    fn finish_upload(&mut self, stream: u32) {
+        let Some(Sub::Upload(r)) = self.subs.get_mut(&stream) else {
+            return;
+        };
+        let (workspace, thread, name) =
+            (r.upload.workspace, r.upload.thread, r.upload.name.clone());
+        let data = std::mem::take(&mut r.data);
+        let outcome = (|| {
+            let view = self.ctx.view(false)?;
+            let project = view
+                .project(&workspace)
+                .ok_or_else(|| fault(ErrorCode::WorkspaceUnshared))?;
+            let scope = Scope {
+                workspace,
+                root: project.local_root.clone(),
+                level: project.chat_level,
+                fence: project.fence,
+            };
+            let grant = self.ctx.chat_grant(&view, &workspace)?;
+            // shortcut: stores on this worker (at most `TRANSFER_MAX` to disk); a tunnel with
+            // many large uploads at once would delay its other streams, which `MAX_UPLOADS` bounds.
+            self.ctx
+                .coordinator()?
+                .chat
+                .attachment_finish(&grant, &scope, thread, name, data)
+        })();
+        let frame = match outcome {
+            Ok(attachment) => ChatUploadFrame::Done { attachment },
+            Err(e) => ChatUploadFrame::Failed { code: e.code() },
+        };
+        match serde_json::to_vec(&frame) {
+            Ok(bytes) => {
+                self.push(stream, bytes);
+                self.close(stream);
+            }
+            Err(_) => self.reset(stream, RESET_UNAVAILABLE),
+        }
+    }
+
     fn open_watch(
         &mut self,
         view: &View,
@@ -1257,6 +1396,21 @@ impl Hub {
             // Closed or refused earlier: nothing to do.
             None => Ok(()),
             Some(Sub::Chat(_) | Sub::Transfer(_)) => Err(RESET_INVALID),
+            Some(Sub::Upload(r)) => {
+                // Neither a longer message than a chunk nor more bytes than announced.
+                let have = r.data.len() as u64;
+                if data.is_empty()
+                    || data.len() > TRANSFER_CHUNK
+                    || have + data.len() as u64 > r.upload.size
+                {
+                    return Err(RESET_INVALID);
+                }
+                r.data.extend_from_slice(data);
+                if have + data.len() as u64 == r.upload.size {
+                    self.finish_upload(stream);
+                }
+                Ok(())
+            }
             Some(Sub::Watch(w)) => match decode_watch_frame(data) {
                 Ok(FileWatchFrame::Ack(ack)) if w.watch.ack(&ack) => Ok(()),
                 _ => Err(RESET_INVALID),
@@ -1370,6 +1524,7 @@ impl Hub {
                 Some((bytes, end)) => (bytes, end),
                 None => return Ok(false),
             },
+            Sub::Upload(_) => return Ok(false),
             Sub::Transfer(t) => {
                 let end = (t.position + TRANSFER_CHUNK).min(t.data.len());
                 let chunk = t.data[t.position..end].to_vec();
@@ -1431,6 +1586,11 @@ impl Hub {
                 }) => authorize(
                     &view.access,
                     &Target::message(ws, Method::WorkspaceGet),
+                    now_ms(),
+                ),
+                Sub::Upload(r) => authorize(
+                    &view.access,
+                    &Target::message(&r.upload.workspace, Method::ChatAttachmentBegin),
                     now_ms(),
                 ),
                 _ => authorize(&view.access, &Target::open(open), now_ms()),
@@ -1988,6 +2148,8 @@ impl TunnelService for HostService {
             closed: AtomicBool::new(false),
             busy: Mutex::new(HashMap::new()),
             transfers: AtomicUsize::new(0),
+            uploads: Mutex::new(HashMap::new()),
+            uploading: Arc::new(AtomicUsize::new(0)),
         });
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             std::thread::Builder::new()
@@ -2014,12 +2176,15 @@ impl TunnelService for HostService {
     ) -> Result<(), u16> {
         let tun = self.tun(s).ok_or(RESET_UNAVAILABLE)?;
         match params {
-            OpenParams::Terminal(_) | OpenParams::Chat(_) | OpenParams::FilesWatch(_) => tun
+            OpenParams::Terminal(_)
+            | OpenParams::Chat(_)
+            | OpenParams::FilesWatch(_)
+            | OpenParams::Transfer(_) => tun
                 .ctx
                 .jobs
                 .try_send(Job::Open(stream, params.clone()))
                 .map_err(|_| RESET_BUSY),
-            // A transfer is opened by the Host; the device never opens one.
+            // The directory is the Host's.
             _ => Err(RESET_UNSUPPORTED),
         }
     }

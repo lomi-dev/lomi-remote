@@ -2220,6 +2220,7 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
         );
     }
     let executable = std::env::current_exe().map_err(|_| HostError::Unavailable)?;
+    let auth_configuration = store.auth_configuration().map_err(|_| HostError::Storage)?;
     let mut coordinator = Coordinator::with_terminals(
         store,
         stopping.clone(),
@@ -2227,7 +2228,18 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
     )
     .map_err(|_| HostError::Storage)?;
     coordinator.profile = Some(profile.to_path_buf());
-    coordinator.chat = remote_chat::Chat::at(profile.join("chat"));
+    // API provider keys come from the same secret storage as Git credentials, read only by the
+    // chat engine right before a request; without a configured provider there are none.
+    let keys = auth_configuration.and_then(|configuration| {
+        crate::git_credentials::HostGitCredentials::new(profile.to_path_buf(), configuration).ok()
+    });
+    coordinator.chat = remote_chat::Chat::at(
+        profile.join("chat"),
+        keys.map(|storage| {
+            Arc::new(move |id: &str| storage.read_chat_key(id).map_err(|e| e.to_string()))
+                as remote_chat::KeyReader
+        }),
+    );
     let native_editor = Arc::new(native_editor::NativeEditorHost::new(
         profile.to_path_buf(),
         coordinator.owner.clone(),

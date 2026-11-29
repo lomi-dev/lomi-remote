@@ -783,6 +783,8 @@ pub enum RpcCall {
     ChatSend(ChatSendParams),
     #[serde(rename = "chat.stop")]
     ChatStop(ChatStopParams),
+    #[serde(rename = "chat.attachment.begin")]
+    ChatAttachmentBegin(ChatAttachmentBeginParams),
     #[serde(rename = "operation.status")]
     OperationStatus(OperationStatusParams),
     #[serde(rename = "operation.cancel")]
@@ -883,6 +885,8 @@ pub enum RpcResult {
     ChatSend(ChatSendResult),
     #[serde(rename = "chat.stop")]
     ChatStop(ChatThreadResult),
+    #[serde(rename = "chat.attachment.begin")]
+    ChatAttachmentBegin(ChatAttachmentBeginResult),
     #[serde(rename = "operation.status")]
     OperationStatus(OperationReceipt),
     #[serde(rename = "operation.cancel")]
@@ -969,6 +973,7 @@ impl RpcCall {
             Self::ChatThreadDelete(_) => Method::ChatThreadDelete,
             Self::ChatSend(_) => Method::ChatSend,
             Self::ChatStop(_) => Method::ChatStop,
+            Self::ChatAttachmentBegin(_) => Method::ChatAttachmentBegin,
             Self::OperationStatus(_) => Method::OperationStatus,
             Self::OperationCancel(_) => Method::OperationCancel,
         }
@@ -1083,6 +1088,7 @@ impl RpcResult {
             Self::ChatThreadDelete(_) => Method::ChatThreadDelete,
             Self::ChatSend(_) => Method::ChatSend,
             Self::ChatStop(_) => Method::ChatStop,
+            Self::ChatAttachmentBegin(_) => Method::ChatAttachmentBegin,
             Self::OperationStatus(_) => Method::OperationStatus,
             Self::OperationCancel(_) => Method::OperationCancel,
         }

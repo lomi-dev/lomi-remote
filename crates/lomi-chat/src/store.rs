@@ -994,6 +994,27 @@ impl Store {
         attachments::dir(&self.dir)
     }
 
+    /// How many of `ids` exist and are not bound to a message yet.
+    pub fn attachments_unsent(&self, ids: &[String]) -> Result<usize, String> {
+        let mut n = 0;
+        for id in ids {
+            n += self
+                .db
+                .query_row(
+                    "SELECT COUNT(*) FROM attachments WHERE id=?1 AND message_id IS NULL",
+                    [id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map_err(db_err)? as usize;
+        }
+        Ok(n)
+    }
+
+    /// Deletes unsent attachments older than 24 h; a long-running Host calls this periodically.
+    pub fn prune_unsent(&self) -> Result<(), String> {
+        prune_unsent(&self.db, &self.dir, now_ms())
+    }
+
     /// Validates and stores a file as an unsent attachment.
     pub fn attachment_import(&self, name: &str, data: &[u8]) -> Result<Attachment, String> {
         let (kind, mime) = attachments::classify(data)?;
@@ -3160,6 +3181,22 @@ mod tests {
                 .exists()
         );
         assert_eq!(count(&s, "attachments"), 16); // only the unsent ones remain
+    }
+
+    #[test]
+    fn a_running_store_prunes_unsent_attachments_on_demand() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        let old = s.attachment_import("o.txt", b"o").unwrap();
+        let fresh = s.attachment_import("f.txt", b"f").unwrap();
+        s.db.execute(
+            "UPDATE attachments SET created_ms=created_ms-?2 WHERE id=?1",
+            params![old.id, (UNSENT_MAX_AGE_MS + 1000) as i64],
+        )
+        .unwrap();
+        s.prune_unsent().unwrap();
+        assert!(s.attachment(&old.id).is_err());
+        assert!(s.attachment(&fresh.id).is_ok());
     }
 
     #[test]

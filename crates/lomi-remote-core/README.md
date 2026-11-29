@@ -85,6 +85,18 @@ records. The tunnel's own call results are not shown as `callDone`; unclaimed `c
   `backpressure`, `badRpc`, `duplicateRequest`, `unknownKind`, `badParams` and the protocol error names
   (`kindNotAllowed`, `tooManyStreams`, ...). There is no `tunnel.credit`: the core returns credit to the Host as
   it hands data to the platform (a message larger than one 64 KiB window could not finish otherwise).
+* Uploading a chat attachment needs no op of its own: it is `tunnel.send` on stream 0, `tunnel.openStream`
+  with kind `transfer`, then `tunnel.send` on that stream. (1) Send `chat.attachment.begin {threadId, name,
+  size}` as an rpc request with the workspace id; it is refused like `chat.send` in that thread (`SCOPE_DENIED`
+  for a read-only device, `INVALID_ARGUMENT` for `size` 0 or above 8 MiB). (2) Open `transfer` with params
+  `{requestId}` = that request's id. The announcement is single use and expires after 60 s;
+  a stream for any other id is reset with 410. (3) Send the file in logical messages of at most 32 KiB
+  (`TRANSFER_CHUNK`), exactly `size` bytes; one more byte resets the stream with 400. (4) The Host answers with
+  one JSON message on that stream, `{"type":"done","attachment":{attachmentId,name,mime,kind,size}}` or
+  `{"type":"failed","code":"INVALID_ARGUMENT"|...}` (`ChatUploadFrame`), then closes it. Type and size limits are
+  decided by the Host from the content (images 10 MB, PDFs 20 MB, text 512 KB, at most 8 MiB on this stream, 10
+  per thread and message). Pass the ids in `chat.send {attachments: [...]}`; an id works only in the thread it was
+  uploaded for, and unsent uploads are deleted after 24 h or with the thread. Up to 4 uploads run at once per tunnel.
 * Events (type, `tunnel` = handle): `tunnelState {state}` with `opening`, `handshake`, `awaitingGreeting`,
   `approvalPending` (+`code`, `deadline` = monotonic ms), `open` (+`directory`), `closed` (+`reason`);
   `controlPending {code, deadline}` (the owner is asked on the Host to confirm control: the Host sent a `Control`

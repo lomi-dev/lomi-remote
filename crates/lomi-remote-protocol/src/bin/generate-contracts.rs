@@ -72,6 +72,7 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
     add!("terminal-stream-frame", TerminalStreamFrame);
     add!("file-watch-frame", FileWatchFrame);
     add!("chat-stream-frame", ChatStreamFrame);
+    add!("chat-upload-frame", ChatUploadFrame);
     add!("remote-error", RemoteError);
     add!("operation-receipt", OperationReceipt);
     add!("operation-tombstone", OperationTombstone);
