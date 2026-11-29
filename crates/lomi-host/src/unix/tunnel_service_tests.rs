@@ -1577,8 +1577,13 @@ fn devices_list_approve_and_notices_follow_confirm_mode() {
     let mut fx = Fx::new(false);
     let (consent, mut rig, key) = connect(&mut fx, Mode::Confirm, true);
     assert_eq!(rig.engine.len(), 1, "the tunnel waits for the owner");
+    consent.set_host_fingerprint([0xab; 32]);
     let d = devices(&fx, LocalCall::DevicesList {});
     assert_eq!(d.mode, LocalDeviceMode::Confirm);
+    assert_eq!(
+        d.host_fingerprint.as_ref().map(|t| t.as_str()),
+        Some("abab abab abab abab abab abab abab abab")
+    );
     // the account list names only this device, so Ready dropped the observer's grant
     assert!(d.grants.0.is_empty(), "{d:?}");
     assert_eq!(d.pending.0.len(), 1);

@@ -109,6 +109,9 @@ pub fn approval_line(a: &LocalDeviceApproval) -> String {
 }
 pub fn render(d: &LocalDevices) -> String {
     let mut out = format!("Mode: {}\n", mode_name(d.mode));
+    if let Some(fp) = &d.host_fingerprint {
+        let _ = writeln!(out, "Host key: {}", fp.as_str());
+    }
     if d.pending.0.is_empty() {
         out.push_str("No approvals waiting.\n");
     } else {
@@ -380,6 +383,7 @@ mod tests {
     fn approve_and_revoke_resolve_then_call_the_host() {
         let d = LocalDevices {
             mode: LocalDeviceMode::Confirm,
+            host_fingerprint: None,
             grants: BoundedList(vec![grant(&"cd".repeat(32))]),
             pending: BoundedList(vec![approval(&"11".repeat(16))]),
         };

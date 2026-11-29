@@ -49,6 +49,17 @@ pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// What the UI and the Host CLI show for a key fingerprint: the first 16 bytes as lowercase hex in
+/// eight groups of four, separated by spaces (`0123 4567 ... cdef`).
+pub fn fingerprint_display(fp: &[u8; 32]) -> String {
+    hex(&fp[..16])
+        .as_bytes()
+        .chunks(4)
+        .map(|c| std::str::from_utf8(c).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Dashed lowercase UUID text of 16 bytes (the relay's `circuit.open` `hostId`).
 pub fn uuid_text(b: &[u8; 16]) -> String {
     let h = hex(b);

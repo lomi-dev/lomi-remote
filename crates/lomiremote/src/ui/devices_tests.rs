@@ -28,6 +28,7 @@ impl Fake {
     fn state(&self) -> LocalResult {
         LocalResult::Devices(LocalDevices {
             mode: LocalDeviceMode::Confirm,
+            host_fingerprint: None,
             grants: BoundedList(self.grants.clone()),
             pending: BoundedList(self.pending.clone()),
         })

@@ -12872,6 +12872,16 @@
               "grants": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList9"
               },
+              "hostFingerprint": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceText"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "mode": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceMode"
               },

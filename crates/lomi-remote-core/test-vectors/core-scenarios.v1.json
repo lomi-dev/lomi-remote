@@ -782,6 +782,8 @@
                   "name": null,
                   "online": true,
                   "pinMismatch": false,
+                  "pinFingerprint": null,
+                  "pendingFingerprint": null,
                   "accessEpoch": "3",
                   "runtimeGeneration": "7",
                   "workspaces": [
@@ -841,6 +843,8 @@
                   "name": "Studio",
                   "online": true,
                   "pinMismatch": false,
+                  "pinFingerprint": null,
+                  "pendingFingerprint": null,
                   "accessEpoch": "3",
                   "runtimeGeneration": "7",
                   "workspaces": [
@@ -973,6 +977,8 @@
               "hostId": "11111111-1111-4111-8111-111111111111",
               "online": false,
               "pinMismatch": false,
+              "pinFingerprint": null,
+              "pendingFingerprint": null,
               "accessEpoch": "3",
               "runtimeGeneration": "8"
             }
@@ -995,6 +1001,8 @@
                   "name": null,
                   "online": false,
                   "pinMismatch": false,
+                  "pinFingerprint": null,
+                  "pendingFingerprint": null,
                   "accessEpoch": "3",
                   "runtimeGeneration": "8",
                   "workspaces": [
@@ -1021,6 +1029,8 @@
                   "hostId": "11111111-1111-4111-8111-111111111111",
                   "online": true,
                   "pinMismatch": false,
+                  "pinFingerprint": null,
+                  "pendingFingerprint": null,
                   "accessEpoch": "3",
                   "runtimeGeneration": "7"
                 }

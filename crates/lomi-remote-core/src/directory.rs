@@ -307,16 +307,35 @@ impl Directory {
         true
     }
 
-    /// The user accepts the Host's new key: the pending value becomes the pin. False when
-    /// there is nothing to accept.
-    pub fn accept_host_key(&mut self, host_id: &str) -> bool {
-        self.live().is_ok()
-            && self.pins.get_mut(host_id).is_some_and(|p| {
-                p.pending.take().is_some_and(|n| {
-                    p.fingerprint = n;
-                    true
-                })
-            })
+    /// The server's pending fingerprint for the Host, if it differs from the pin.
+    pub fn pending_fingerprint(&self, host_id: &str) -> Option<[u8; 32]> {
+        self.pins.get(host_id)?.pending
+    }
+
+    /// The user accepts the Host's new key after comparing it with the Host: `shown` is the
+    /// [`crate::tunnel::fingerprint_display`] form of the pending value. Pins only on an exact
+    /// match, so a value the server swapped since it was displayed changes nothing. `Ok(false)`
+    /// when there is nothing to accept, `Err(Mismatch)` when `shown` is not the pending value.
+    pub fn accept_host_key(&mut self, host_id: &str, shown: &str) -> Result<bool, Error> {
+        self.live()?;
+        let Some(p) = self.pins.get_mut(host_id) else {
+            return Ok(false);
+        };
+        let Some(n) = p.pending else {
+            return Ok(false);
+        };
+        let norm: String = shown
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let want: String = crate::tunnel::fingerprint_display(&n).split(' ').collect();
+        if norm != want {
+            return Err(Error::Mismatch);
+        }
+        p.fingerprint = n;
+        p.pending = None;
+        Ok(true)
     }
 
     fn live(&self) -> Result<(), Error> {

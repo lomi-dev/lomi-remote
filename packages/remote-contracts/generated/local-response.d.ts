@@ -1038,6 +1038,7 @@ export interface LocalChatThread {
 }
 export interface LocalDevices {
   grants: BoundedList9;
+  hostFingerprint?: LocalDeviceText | null;
   mode: LocalDeviceMode;
   pending: BoundedList10;
 }

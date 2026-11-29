@@ -1048,8 +1048,11 @@ dto!(LocalDeviceApproval {
     reason: LocalDeviceReason,
     at: DecimalU64
 });
+// `host_fingerprint`: this Host's key as `lomi_remote_core::tunnel::fingerprint_display` text, for
+// the owner to compare with what a device shows; `None` before the Host identity is ready.
 dto!(LocalDevices {
     mode: LocalDeviceMode,
+    host_fingerprint: Option<LocalDeviceText>,
     grants: BoundedList<LocalDeviceGrant, 16>,
     pending: BoundedList<LocalDeviceApproval, 16>
 });

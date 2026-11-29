@@ -881,11 +881,22 @@ fn tunnel_new_is_refused_on_a_host_key_change_or_without_a_pin() {
     assert_eq!(code(try_new(rig.dir, &fp)), "hostKeyChanged");
     // After the user accepts it, the new pin is the one to pass.
     let h = lomi_remote_core::tunnel::uuid_text(&HOST_ID);
-    call(
-        rig.dir,
-        "directory.acceptHostKey",
-        json!({"hostId": h}),
-        &[],
+    let accept = |shown: &str| {
+        let args = json!({"hostId": h, "fingerprint": shown});
+        bridge::call(
+            rig.dir,
+            "directory.acceptHostKey",
+            &serde_json::to_vec(&args).unwrap(),
+            &[],
+        )
+    };
+    // A stale (old pin) or foreign value is refused and the pin stays.
+    let foreign = lomi_remote_core::tunnel::fingerprint_display(&[0x22; 32]);
+    assert_eq!(code(accept(&foreign)), "fingerprintMismatch");
+    assert_eq!(code(try_new(rig.dir, &fp)), "hostKeyChanged");
+    assert_eq!(
+        accept(&lomi_remote_core::tunnel::fingerprint_display(&[0x11; 32]))[0],
+        0
     );
     assert_eq!(code(try_new(rig.dir, &fp)), "pinMismatch");
     // The gate passed (the tunnel itself would fail its handshake: the bundle is the old key).

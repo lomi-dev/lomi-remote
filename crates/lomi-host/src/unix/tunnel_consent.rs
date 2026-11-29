@@ -130,6 +130,7 @@ struct Inner {
     account: Id,
     mode: Mode,
     clock: Box<dyn Fn() -> u64 + Send>,
+    host_fingerprint: Option<[u8; 32]>,
     handle: Option<Handle>,
     /// `(host access epoch, runtime generation)` of the current link; `None` before READY.
     epochs: Option<(u64, u64)>,
@@ -467,6 +468,7 @@ impl DeviceConsent {
             account,
             mode,
             clock: Box::new(clock),
+            host_fingerprint: None,
             handle: None,
             epochs: None,
             list: None,
@@ -493,6 +495,14 @@ impl DeviceConsent {
         Box::new(self.clone())
     }
     /// The engine handle `install_tunnels` returned; approvals need it.
+    pub(super) fn set_host_fingerprint(&self, fingerprint: [u8; 32]) {
+        self.inner().host_fingerprint = Some(fingerprint);
+    }
+
+    pub(super) fn host_fingerprint(&self) -> Option<[u8; 32]> {
+        self.inner().host_fingerprint
+    }
+
     pub(super) fn set_handle(&self, handle: Handle) {
         self.inner().handle = Some(handle);
     }

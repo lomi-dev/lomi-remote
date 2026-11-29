@@ -2468,6 +2468,9 @@ pub(super) fn install(
         .device_mode()
         .map_or(Mode::Auto, Mode::from);
     let consent = DeviceConsent::new(store, account, mode);
+    if let Ok(fp) = identity.public_bundle().bundle.fingerprint() {
+        consent.set_host_fingerprint(fp);
+    }
     *owner.consent.lock().unwrap_or_else(PoisonError::into_inner) = Some(consent.clone());
     let cell = Arc::new(OnceLock::new());
     let service = HostService {

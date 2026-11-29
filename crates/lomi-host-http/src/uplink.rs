@@ -288,6 +288,11 @@ pub fn contract_hash() -> Option<[u8; 32]> {
     lomi_remote_core::tunnel::unhex(&shared()?.contract_hash)
 }
 
+/// The Host key as the Host CLI and the clients display it (`lomi_remote_core::tunnel::fingerprint_display`).
+pub fn fingerprint_display(fp: &[u8; 32]) -> String {
+    lomi_remote_core::tunnel::fingerprint_display(fp)
+}
+
 static SHARED: OnceLock<Option<Shared>> = OnceLock::new();
 fn shared() -> Option<&'static Shared> {
     SHARED

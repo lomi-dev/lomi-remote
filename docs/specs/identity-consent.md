@@ -32,8 +32,8 @@ fingerprint is element 7 of the prologue.
 - The session response and `inventory.changed` may carry `hostFingerprint` and/or a signed
   `hostBundle`. The first value seen is pinned; an equal value changes nothing.
 - A different value never replaces the pin. The Host shows `pinMismatch: true` in
-  `directory.snapshot`; `directory.acceptHostKey` (explicit user decision) makes the latest
-  server value the pin.
+  `directory.snapshot`; `directory.acceptHostKey {hostId, fingerprint}` pins the pending
+  server value only when the displayed fingerprint equals it.
 - `tunnel.new` takes the fingerprint from `directory.hostPin`, never from the server, and
   refuses to create a tunnel without a matching pin (`hostNotPinned`, `hostKeyChanged`,
   `pinMismatch`). The handshake itself fails on a different static key

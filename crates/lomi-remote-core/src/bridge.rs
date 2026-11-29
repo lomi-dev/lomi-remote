@@ -1194,6 +1194,8 @@ fn snapshot(d: &Directory) -> Value {
             let mut v = json!({
                 "id": h.id, "name": h.name, "online": h.online,
                 "pinMismatch": d.host_pin(&h.id).1,
+                "pinFingerprint": d.host_pin(&h.id).0.map(|f| tunnel::fingerprint_display(&f)),
+                "pendingFingerprint": d.pending_fingerprint(&h.id).map(|f| tunnel::fingerprint_display(&f)),
                 "accessEpoch": h.access_epoch.to_string(),
                 "runtimeGeneration": h.runtime_generation.to_string(),
                 "workspaces": h.workspaces.iter()
@@ -1250,7 +1252,13 @@ fn directory_op(h: u32, op: &str, a: &Object, payload: &[u8]) -> R {
                 arg_str(a, "hostId")?, arg_str(a, "network")?,
                 Path::parse(arg_str(a, "path")?).ok_or_else(|| fail("badArgs"))?) })),
             "directory.acceptHostKey" => {
-                to_bytes(&json!({ "changed": d.accept_host_key(arg_str(a, "hostId")?) }))
+                let changed = d
+                    .accept_host_key(arg_str(a, "hostId")?, arg_str(a, "fingerprint")?)
+                    .map_err(|e| match e {
+                        directory::Error::Mismatch => fail("fingerprintMismatch"),
+                        e => dir_err(e),
+                    })?;
+                to_bytes(&json!({ "changed": changed }))
             }
             "directory.snapshot" => to_bytes(&snapshot(d)),
             "directory.wipe" => {

@@ -216,7 +216,7 @@ fd7a:115c:a1e0::/48 are dropped, and refused again when dialled).
 Directory: `directory.new {accountId, deviceId}`; `directory.open {accountId, deviceId, minKeyId}`;
 `directory.applySession` (payload = the 200 response body), `applyReadyState {state}`,
 `applyEvent {name, data}` (all return `{effect: unchanged | changed | revoked}`), `setHostName`,
-`setWorkspaceName`, `snapshot` (Hosts for the UI, each with `pinMismatch`), `wipe`, `seal`.
+`setWorkspaceName`, `snapshot` (Hosts for the UI, each with `pinMismatch`, `pinFingerprint` and, while mismatched, `pendingFingerprint`), `wipe`, `seal`.
 
 Host key pinning (trust on first use, `src/directory.rs`). A Host entry of the session response or of
 `inventory.changed` may carry `hostFingerprint` (hex 64) and/or `hostBundle` (`SignedBundle` JSON, verified
@@ -224,8 +224,12 @@ against itself; both present must agree, else `malformed`); absent is fine. The 
 An equal value changes nothing. A different value never replaces the pin: the Host gets `pinMismatch: true`
 in `snapshot` and the call returns `effect: changed` (once); the server reporting the pinned value again
 clears it. `directory.hostPin {hostId}` returns `{fingerprint: hex | null, mismatch}`.
-`directory.acceptHostKey {hostId}` (after an explicit user decision) makes the latest server value the pin and
-returns `{changed}`; store the directory again when it is true. Pins are kept apart from the Host list (a Host
+`directory.acceptHostKey {hostId, fingerprint}` (after the user compared the key with the Host) pins the pending
+value only when `fingerprint` equals the current `pendingFingerprint`; any other value fails with
+`fingerprintMismatch` and changes nothing. It returns `{changed}`; store the directory again when it is true.
+Display format of `pinFingerprint`, `pendingFingerprint` and the Host CLI (`lomiremote devices list`,
+`Host key:`): the first 16 bytes of the fingerprint as lowercase hex in eight groups of four separated by
+spaces (`0123 4567 89ab cdef 0123 4567 89ab cdef`); spaces and case are ignored when comparing. Pins are kept apart from the Host list (a Host
 that leaves a snapshot keeps its pin) and are sealed in the blob as an optional `pins` entry; blobs without it
 still open (format version unchanged) and pin on the next session. `tunnel.new` enforces the result (above).
 

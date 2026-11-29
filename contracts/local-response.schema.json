@@ -1853,6 +1853,16 @@
         "grants": {
           "$ref": "#/$defs/BoundedList9"
         },
+        "hostFingerprint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalDeviceText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "mode": {
           "$ref": "#/$defs/LocalDeviceMode"
         },

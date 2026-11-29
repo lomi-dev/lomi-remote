@@ -141,6 +141,9 @@ impl Coordinator {
             .map_or(0, |d| d.as_millis() as u64);
         LocalResult::Devices(LocalDevices {
             mode: consent.mode().into(),
+            host_fingerprint: consent
+                .host_fingerprint()
+                .map(|f| text(&uplink::fingerprint_display(&f))),
             grants: BoundedList(consent.grants().iter().map(|g| grant(g, now)).collect()),
             pending: BoundedList(consent.pending().iter().map(approval).collect()),
         })

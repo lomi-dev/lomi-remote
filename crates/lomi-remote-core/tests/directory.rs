@@ -3,6 +3,7 @@
 use lomi_remote_core::directory::{Directory, Effect, Error, Key, NONCE_LEN};
 use lomi_remote_core::json;
 use lomi_remote_core::session::{SessionOutcome, parse_session_response};
+use lomi_remote_core::tunnel::{fingerprint_display, unhex};
 use serde_json::Value;
 
 const ACC: &str = "acc-1";
@@ -544,9 +545,14 @@ fn first_report_pins_equal_is_quiet_and_a_different_one_is_a_mismatch() {
         Ok(Effect::Unchanged)
     );
     // The accept adopts the latest server value.
-    assert!(d.accept_host_key("h1"));
+    let shown = |fp: &str| fingerprint_display(&unhex::<32>(fp).unwrap());
+    assert_eq!(d.pending_fingerprint("h1"), unhex::<32>(FP2));
+    // A stale or foreign value is refused and changes nothing.
+    assert_eq!(d.accept_host_key("h1", &shown(FP1)), Err(Error::Mismatch));
+    assert_eq!(pin(&d, "h1"), (Some(FP1.into()), true));
+    assert_eq!(d.accept_host_key("h1", &shown(FP2)), Ok(true));
     assert_eq!(pin(&d, "h1"), (Some(FP2.into()), false));
-    assert!(!d.accept_host_key("h1"));
+    assert_eq!(d.accept_host_key("h1", &shown(FP2)), Ok(false));
     // A pin survives the Host dropping out of a snapshot and coming back with another key.
     d.apply_session(&session(ACC, DEV, &[])).unwrap();
     d.apply_session(&session(ACC, DEV, &[fp_host("h1", FP1)]))
