@@ -2902,11 +2902,60 @@ mod stage_receipt_tests {
         String::from_utf8(out.stdout).unwrap()
     }
 
+    /// Regression: the WASI worker must persist loose objects on every host.
+    /// Windows denies renaming a file that is still open without FILE_SHARE_DELETE,
+    /// which is how the WASI host opens guest files.
+    #[test]
+    fn prepare_stage_persists_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        git(&root, &["init", "-q"]);
+        fs::write(root.join("README.md"), "one\n").unwrap();
+        let id = "11111111-1111-4111-8111-111111111111";
+        let context = json!({
+            "workspaceId": id, "workspaceEpoch": id, "runtimeId": id,
+            "runtimeGeneration": "1", "hostAccessEpoch": "1", "grantRevision": "1",
+        });
+        let service =
+            GitService::open(&root, &[], serde_json::from_value(context.clone()).unwrap()).unwrap();
+        let control =
+            RequestControl::with_timeout(CancellationToken::new(), Duration::from_secs(60))
+                .unwrap();
+        let repos = service
+            .repositories(
+                serde_json::from_value(json!({ "context": context })).unwrap(),
+                &control,
+            )
+            .unwrap();
+        let repo = serde_json::to_value(&repos).unwrap()["repositories"][0]["repositoryId"].clone();
+        let status = service
+            .status(
+                serde_json::from_value(json!({
+                    "context": context, "repositoryId": repo,
+                    "stateToken": null, "cursor": null, "limit": 200,
+                }))
+                .unwrap(),
+                &control,
+            )
+            .unwrap();
+        let status = serde_json::to_value(&status).unwrap();
+        let entry = &status["entries"][0];
+        let params = serde_json::from_value(json!({
+            "mutation": { "context": context, "operationId": id },
+            "repositoryId": repo,
+            "expected": { "head": status["head"], "index": status["index"] },
+            "paths": [{ "entryId": entry["entryId"], "fileRevision": entry["fileRevision"] }],
+        }))
+        .unwrap();
+        service.prepare_stage(params, &control).unwrap();
+    }
+
     /// Regression: publishing replaces .git/index, so the post-publish token
     /// must be captured from a refreshed repository, not the pre-publish one.
-    // Windows: the WASI guest cannot persist loose objects (rename of the temp
-    // file fails with access denied), so Git mutations do not work there yet.
-    #[cfg_attr(windows, ignore = "Git mutation worker fails to persist objects on Windows")]
+    // Windows: publishing replaces a file whose SACL must be preserved, which needs
+    // SeSecurityPrivilege or the LocalSystem security broker (neither exists for a
+    // standard user). Run with `--ignored` from an elevated or broker-equipped session.
+    #[cfg_attr(windows, ignore = "needs SeSecurityPrivilege or the security broker")]
     #[test]
     fn stage_publish_for_receipt_succeeds_after_index_replacement() {
         let dir = tempfile::tempdir().unwrap();

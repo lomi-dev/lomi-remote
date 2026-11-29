@@ -4,7 +4,7 @@ This inventory covers non-development dependencies reachable from `lomi-git-wasi
 
 Regenerate with `python3 tools/update_git_guest_notices.py`; verify with `python3 tools/update_git_guest_notices.py --check`.
 
-Guest `Cargo.lock` SHA-256: `9630ba83b690bfe61a7c7ebf71f0119c1781d7bc4b227f2b6960e128fa7c98fd`.
+Guest `Cargo.lock` SHA-256: `f6875ff413e0a50fe0ecf458e9284b4a06bd5b7dd46ddba5958fed3d49ec7ef0`.
 Locked packages outside this target closure: 13.
 
 No license grant is inferred for private Lomi sources.
@@ -12450,7 +12450,7 @@ SOFTWARE.
 ## gix-odb 0.85.0
 
 - License expression: `MIT OR Apache-2.0`
-- Source: <https://crates.io/crates/gix-odb/0.85.0>
+- Source: <crates/lomi-git/guest/vendor/gix-odb>
 - Repository: <https://github.com/GitoxideLabs/gitoxide>
 
 ### `LICENSE-APACHE`

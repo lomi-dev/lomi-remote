@@ -16,6 +16,7 @@ sha2 = "=0.10.9"
 [patch.crates-io]
 memmap2 = { path = "vendor/memmap2" }
 filetime = { path = "vendor/filetime" }
+gix-odb = { path = "vendor/gix-odb" }
 
 [profile.release]
 opt-level = "s"

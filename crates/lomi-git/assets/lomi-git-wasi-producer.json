@@ -1,18 +1,19 @@
 {
   "format": "lomi-wasi-producer-v1",
   "artifact": "../guest/target/wasm32-wasip1/release/lomi-git-wasi-guest.wasm",
-  "artifactSha256": "8cdeea3ea8a422206812b0bf86038765977697f399d0830240cf93e66c073dd2",
-  "artifactBytes": 2411577,
+  "artifactSha256": "d5310e11eac62fefb40be5d5c32754d0d953422beef5760fd5e7bfbacef69f19",
+  "artifactBytes": 2410418,
   "embedded": true,
   "embeddedArtifact": "lomi-git-read-worker.wasm",
-  "embeddedSha256": "8cdeea3ea8a422206812b0bf86038765977697f399d0830240cf93e66c073dd2",
-  "embeddedBytes": 2411577,
+  "embeddedSha256": "d5310e11eac62fefb40be5d5c32754d0d953422beef5760fd5e7bfbacef69f19",
+  "embeddedBytes": 2410418,
   "source": {
     "guestMainSha256": "0788c2a10d5c296c6815e6496118384316893ace7d9db193109f7baeca81e4fa",
-    "guestManifestSha256": "6dc30ceca6bfad5fbd2f3c759da1bdaebaa96dd96e36c0828901fcf5543119f7",
-    "guestLockSha256": "9630ba83b690bfe61a7c7ebf71f0119c1781d7bc4b227f2b6960e128fa7c98fd",
+    "guestManifestSha256": "cca220bc90c993144f15087052207cd402629e691a6f78e89cfe31ac41977775",
+    "guestLockSha256": "f6875ff413e0a50fe0ecf458e9284b4a06bd5b7dd46ddba5958fed3d49ec7ef0",
     "vendorFiletimeWasiSha256": "9b0f7e31ae3c58bb5dce1bb5e6aef2d48208d48686e6d055ed095151357e5841",
-    "vendorMemmap2WasiSha256": "f6caaabbb725223504453b871544a71ec30ecba3afc1242836624a97dcbd6d9a"
+    "vendorMemmap2WasiSha256": "f6caaabbb725223504453b871544a71ec30ecba3afc1242836624a97dcbd6d9a",
+    "vendorGixOdbWriteSha256": "f4022827a72fb0ab605fd781d940acb5cd74abbccc347d688345b9dcb7899ac6"
   },
   "producer": {
     "target": "wasm32-wasip1",
@@ -25,7 +26,7 @@
     },
     "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
     "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
-    "finishedAtUtc": "2026-11-18T13:40:06Z",
+    "finishedAtUtc": "2026-11-29T00:00:00Z",
     "result": "passed"
   },
   "runtimeValidation": "cargo test -p lomi-git (stage and commit through GitService): passed"

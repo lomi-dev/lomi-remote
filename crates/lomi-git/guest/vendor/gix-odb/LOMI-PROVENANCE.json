@@ -1,0 +1,47 @@
+{
+  "version": "0.85.0",
+  "archive_sha256": "5794b85ff563a290ea18867fa1f0a5b0b84709f2f34dddbb3614556fbe88c629",
+  "upstream_files": {
+    ".cargo_vcs_info.json": "03f77607e13de27e2286917030053feea6ee993066658fb39111661dff55aec4",
+    "Cargo.lock": "0825db38ba5b0506b2eddfb332c5de9f5b4d3c83ce5410cc40df1ba131cd7d4a",
+    "Cargo.toml": "1bb4d93235320d0ed9bbbadc66b0cf86c25257277e0f81437257b7bca58f94aa",
+    "Cargo.toml.orig": "6bb55cbd9d345aeb0e6da7a61adf6e202bec33692ef70b56773fce56d92dcfb5",
+    "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+    "LICENSE-MIT": "f9c4c77baa3828004ee54b8a4f2db2e88ed44a6237a493965bf551fac0fcb62d",
+    "src/alternate/mod.rs": "fe84c2a02b56da5be2609393d3fe1b955b356ad2856692d41f242b891b81ba38",
+    "src/alternate/parse.rs": "6a8fc0bc90889c0b0f2aa6c08466e1f61b9b784b77cd2bb87510e61af7a7262b",
+    "src/cache.rs": "a6641eeae46b3e299ffdcd8d03a919ae4d74796afd42dba0ec8e1f627b5a673d",
+    "src/find.rs": "3656c521bcbba175cf6ef72f112df18749b44bbbd9acde2d6ce74924415ac248",
+    "src/lib.rs": "eab052665e5daa8475b4ac770661bc5e9f16e531911f4a06119795a720ede245",
+    "src/memory.rs": "ed68fb30266ff348935846c1d273c159b6926ae911620430ac17d06aaf0c19a4",
+    "src/sink.rs": "4d0411a9cbb7d8a015754944fcbd8daee04d8def0b3fdf490cada87e4b2c8d88",
+    "src/store_impls/dynamic/access.rs": "524b85c6f523f24ba6c0a2abc5cb9555b535dd5d1ce4d42beedd2aae28e6d938",
+    "src/store_impls/dynamic/find.rs": "98147c9fe51b1ccf001b9f56d95a302a3512e7e9b2689a1c4062296e18135ee4",
+    "src/store_impls/dynamic/handle.rs": "aa0015ff17cb37f0491597ca23206f3a7184b81619277505ef6edb84d5499322",
+    "src/store_impls/dynamic/header.rs": "afc98075a757b876190335fc777e16bb7f782fe2f8064d5f88ced48860a5d157",
+    "src/store_impls/dynamic/init.rs": "fdabb446e21654b6865d11c03790f24388c1ddcb9af6ad249bd7d9b7269f28df",
+    "src/store_impls/dynamic/iter.rs": "284bf78dcf012c0e1a1328125c25b1f6d43eae676e0d3d1ecf7649a1763d3b68",
+    "src/store_impls/dynamic/load_index.rs": "2fe94e502f45acfc665a337541aeffdc42bd5a37ba5c3dafdd736a0310294519",
+    "src/store_impls/dynamic/load_one.rs": "59867154568bf99eae90d503f1aa65969089b392dd9036d72b2e13d49c04add1",
+    "src/store_impls/dynamic/metrics.rs": "ab54a9986a58e72301ed9a85155572e7a8e0df977177dc51491fc776883c4200",
+    "src/store_impls/dynamic/mod.rs": "af609b3c1117fbd457988ab0d01b779f9f054a9ffa31d909fab3fd48c45e47b5",
+    "src/store_impls/dynamic/prefix.rs": "679944885ca38a1e227c30d1b090c31191d0c2cd448c7e81a4cced4a9153cc72",
+    "src/store_impls/dynamic/structure.rs": "c003a03215bcef2cc20a8ebf6e452dd1e524f81c29f1dcde5ebfe97aedb14b7e",
+    "src/store_impls/dynamic/types.rs": "cef07c7c243ca3618b48f1f8b39b4138446b374d747ee4c811263f9ce5321521",
+    "src/store_impls/dynamic/verify.rs": "e3c64fc69d540d70f066cfd8c686987a736a985b335f6a0dda7c6ff5028cad10",
+    "src/store_impls/dynamic/write.rs": "145e0c7e3c6d9f7aecc10db0d66041de41a2a027f85a2423217a72197f95613c",
+    "src/store_impls/loose/find.rs": "188eda89c2254f7fab53b9215a62967675bd1f0852e1550ab23f9878f8a32d3b",
+    "src/store_impls/loose/iter.rs": "3e3cf7889f6c7cc41cb49f2d2697bb8ee6ac8a44fb72ba95d7fca5de75bc1c01",
+    "src/store_impls/loose/mod.rs": "95f807b25be0afb4b823609eaf848a4946670f7058868cc511e3bb4756ea3e13",
+    "src/store_impls/loose/verify.rs": "449de749eda10e42d101e4002a446ce115460f93403729356a1ef97a0c472402",
+    "src/store_impls/loose/write.rs": "d01ba6f0549a7797b19e835ea39bc083b6d6f92ae9b0a172d1b196a27bf05030",
+    "src/store_impls/mod.rs": "d5f123c2037dd5ee538721ad626aebf845d445d43438c3e10daac34d73fdc779",
+    "src/traits.rs": "2f0d765cf2943111c81f601dabcbbb89e632f30b8005daee87aa282b14f8156b"
+  },
+  "modified": [
+    "src/store_impls/loose/write.rs"
+  ],
+  "added": [
+    "LOMI-PROVENANCE.json"
+  ]
+}
