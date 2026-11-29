@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 mod desktop;
+mod engine_config;
 mod network;
 mod worker;
 pub use network::{

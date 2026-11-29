@@ -1,3 +1,4 @@
+use crate::engine_config::engine_config;
 use crate::{GitServiceError, RequestControl};
 use anyhow::Result;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -7,9 +8,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use std::{fs::File, io::Read};
-use wasmtime::{
-    Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline,
-};
+use wasmtime::{Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline};
 use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
 use wasmtime_wasi::{
     WasiCtxBuilder,
@@ -49,6 +48,22 @@ pub(crate) fn warm() -> thread::JoinHandle<()> {
     thread::spawn(|| {
         let _ = WasiGitExecutor::embedded();
     })
+}
+
+/// The module precompiled by `build.rs` for this exact target and `engine_config`; empty when the
+/// target has no AOT (see `build.rs`).
+static PRECOMPILED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/lomi-git-read-worker.cwasm"));
+
+/// `None` (so the caller compiles at runtime) when there is no artifact or the engine rejects it
+/// (other Wasmtime build, config or CPU features).
+fn deserialize_embedded(engine: &Engine) -> Option<Module> {
+    if PRECOMPILED.is_empty() {
+        return None;
+    }
+    // SAFETY: `Module::deserialize` trusts its bytes. These come only from `include_bytes!` of
+    // the file `build.rs` wrote into `OUT_DIR` for this binary; never pass it bytes read from
+    // disk, the network or any other input.
+    unsafe { Module::deserialize(engine, PRECOMPILED) }.ok()
 }
 
 const ALLOWED_WASI_IMPORTS: &[&str] = &[
@@ -467,19 +482,13 @@ impl WasiGitExecutor {
         if actual != MODULE_SHA256 {
             return Err(GitServiceError::ExecutorUnavailable);
         }
-        let mut config = Config::new();
-        #[cfg(target_os = "macos")]
-        // Hardened Runtime cannot use Wasmtime's native JIT mappings.
-        config
-            .target("pulley64")
+        let config = engine_config(cfg!(target_os = "macos"))
             .map_err(|_| GitServiceError::ExecutorUnavailable)?;
-        config
-            .consume_fuel(true)
-            .epoch_interruption(true)
-            .max_wasm_stack(512 * 1024);
         let engine = Engine::new(&config).map_err(|_| GitServiceError::ExecutorUnavailable)?;
-        let module =
-            Module::new(&engine, wasm).map_err(|_| GitServiceError::ExecutorUnavailable)?;
+        let module = match deserialize_embedded(&engine) {
+            Some(module) => module,
+            None => Module::new(&engine, wasm).map_err(|_| GitServiceError::ExecutorUnavailable)?,
+        };
         for import in module.imports() {
             if import.module() != "wasi_snapshot_preview1"
                 || !ALLOWED_WASI_IMPORTS.contains(&import.name())
@@ -1082,7 +1091,22 @@ mod tests {
         super::warm().join().unwrap();
         let started = std::time::Instant::now();
         WasiGitExecutor::embedded().expect("warmed executor");
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(started.elapsed() < std::time::Duration::from_millis(200));
+    }
+
+    #[test]
+    fn macos_embedded_worker_is_deserialized_not_compiled() {
+        let config = super::engine_config(true).unwrap();
+        let engine = wasmtime::Engine::new(&config).unwrap();
+        let started = std::time::Instant::now();
+        assert!(
+            super::deserialize_embedded(&engine).is_some(),
+            "AOT artifact missing or rejected"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_millis(200));
+        // A foreign engine config must be refused (the caller then compiles at runtime).
+        let other = wasmtime::Engine::new(&wasmtime::Config::new()).unwrap();
+        assert!(super::deserialize_embedded(&other).is_none());
     }
 
     #[test]
