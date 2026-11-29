@@ -1762,7 +1762,7 @@ fn snapshot_bytes(host: Option<String>, workspaces: Vec<DirectoryWorkspace>, seq
             name: text(host.unwrap_or_else(|| "Lomi Host".to_owned())),
             platform: text(std::env::consts::OS.to_owned()),
             version: text(env!("CARGO_PKG_VERSION").to_owned()),
-            direct: None,
+            direct: uplink::direct_endpoints(),
         },
         workspaces,
     })
@@ -2343,6 +2343,8 @@ pub(super) fn install(
     if let Some(handle) = uplink::install_tunnels(config, policy, Box::new(service)) {
         consent.set_handle(handle.clone());
         let _ = cell.set(handle);
+        // P6: the direct listener, on unless the owner turned it off (D6).
+        uplink::install_direct(consent.direct_enabled());
     }
     true
 }

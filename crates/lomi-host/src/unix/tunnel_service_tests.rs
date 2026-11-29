@@ -277,6 +277,7 @@ impl Rig {
                 .unwrap();
                 self.to_device(&frame)
             }
+            Out::DirectData { .. } | Out::DirectClose { .. } => unreachable!("relay-only rig"),
         }
     }
     /// Runs both sides until neither has anything left to say right now.

@@ -578,6 +578,7 @@ fn stale_authority_closes_everything_and_refuses_until_fresh_again() {
     outs.sort_by_key(|o| match o {
         Out::Close { circuit } => *circuit,
         Out::Data { circuit, .. } => *circuit,
+        Out::DirectData { circuit, .. } | Out::DirectClose { circuit } => *circuit,
     });
     assert_eq!(
         outs,
@@ -747,4 +748,71 @@ fn one_device_cannot_fill_all_handshake_slots() {
     // another device still gets in
     w.e.on_circuit_open(&event([0x20; 16], &device(2), 1), 0);
     assert_eq!(w.e.len(), MAX_HANDSHAKES_PER_DEVICE + 1);
+}
+
+fn attested(d: &Identity) -> AttestedDevice {
+    let b = &d.public_bundle().bundle;
+    AttestedDevice {
+        account_id: ACCOUNT,
+        device_id: b.subject_id,
+        client_class: None,
+        fingerprint: b.fingerprint().unwrap(),
+        auth_epoch: 1,
+        expires_at: u64::MAX / 2,
+    }
+}
+
+#[test]
+fn the_relay_cannot_touch_a_direct_circuit_nor_the_direct_side_a_relay_one() {
+    let mut w = world();
+    let d = device(1);
+    assert!(w.e.on_direct_open([5; 16], [5; 16], attested(&d), 0));
+    assert!(
+        !w.e.on_direct_open([5; 16], [9; 16], attested(&d), 0),
+        "a taken circuit id is refused without touching the tunnel"
+    );
+    // frames, closes and opens the relay sends for that circuit id do nothing
+    w.e.on_data(&[&[5u8; 16][..], b"junk"].concat(), 0);
+    let Value::Object(closed) = json!({"circuitId": hex(&[5; 16]), "reason": "peer_closed"}) else {
+        unreachable!()
+    };
+    w.e.on_circuit_closed(&closed);
+    w.e.on_circuit_open(&event([5; 16], &d, 1), 0);
+    assert_eq!(w.e.len(), 1);
+    assert!(w.e.take_out().is_empty());
+    // and a relay circuit does not answer to the direct side
+    w.e.on_circuit_open(&event([6; 16], &d, 1), 0);
+    w.e.on_direct_data([6; 16], b"junk", 0);
+    w.e.on_direct_closed([6; 16]);
+    assert_eq!(w.e.len(), 2);
+    // garbage on the direct circuit ends that tunnel only, and its socket is told, not the relay
+    w.e.on_direct_data([5; 16], b"junk", 0);
+    assert_eq!(w.e.take_out(), [Out::DirectClose { circuit: [5; 16] }]);
+    assert_eq!(w.e.len(), 1);
+}
+
+#[test]
+fn a_direct_tunnel_is_refused_while_authority_is_stale_and_closed_with_the_link() {
+    let mut w = world();
+    let d = device(1);
+    w.e.set_fresh(false);
+    assert!(w.e.on_direct_open([1; 16], [1; 16], attested(&d), 0));
+    assert_eq!(w.e.take_out(), [Out::DirectClose { circuit: [1; 16] }]);
+    assert!(w.e.is_empty());
+    w.e.set_fresh(true);
+    assert!(w.e.on_direct_open([2; 16], [2; 16], attested(&d), 0));
+    w.e.set_fresh(false);
+    assert_eq!(w.e.take_out(), [Out::DirectClose { circuit: [2; 16] }]);
+    assert_eq!(
+        log(&w).last(),
+        None,
+        "never live, nothing to tell the service"
+    );
+    w.e.set_fresh(true);
+    assert!(w.e.on_direct_open([3; 16], [3; 16], attested(&d), 0));
+    w.e.link_down();
+    assert_eq!(w.e.take_out(), [Out::DirectClose { circuit: [3; 16] }]);
+    // the link is gone, so nothing is admitted until a link says the authority is fresh again
+    assert!(w.e.on_direct_open([4; 16], [4; 16], attested(&d), 0));
+    assert_eq!(w.e.take_out(), [Out::DirectClose { circuit: [4; 16] }]);
 }

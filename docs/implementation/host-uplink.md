@@ -173,6 +173,39 @@ behaviour is unchanged, and release builds still never create the uplink.
   its own queue.
 - Tests: `tests/tunnel_engine.rs` runs the real device core against the engine.
 
+## Direct listener (P6.1, `uplink/direct.rs`)
+
+A framing adapter in front of the same engine: a TCP connection becomes a circuit id the engine
+knows, and the engine's `Out::DirectData` / `Out::DirectClose` for it go back to the socket
+(`flush_tunnels` routes them before the relay write). Noise XX, consent, approvals, streams and the
+`TunnelService` are the relay path's, unchanged; the prologue says `direct`, so a relay handshake
+does not verify here. Direct tunnels live in the same engine tables (8 per device, 8 devices, 16
+not yet live), and the relay cannot feed, close or reuse a direct circuit (and the other way
+round).
+
+- **Where:** one listener per up interface address that is RFC 1918, ULA, IPv4 link-local or
+  Tailscale (`lomi_remote_core::direct::allowed`); never a wildcard or a public address, and a peer
+  that is not on such an address is dropped. Port 47615 or the first free one. Interfaces are
+  rescanned every 5 s; a changed address list reaches devices with the next directory snapshot.
+  Not built off Unix yet (no interface scan; the listener stays off).
+- **Limits:** 16 connections; 4 not yet live per peer address; 20 attempts per peer address per
+  minute; first frame within 5 s and at most 256 bytes; later frames at most one Noise message
+  (65 518 B), refused at the length header; handshake 10 s and approval 120 s are the engine's.
+  A live connection is watched by TCP keepalive (10 s + 5 s probes), not an idle timer.
+- **Service rule:** only while the relay confirmed the account's authority within 8 s; the engine
+  closes every tunnel, direct included, when that lapses and `link_down` closes all sockets.
+  Only devices on the agreed device list (`Roster::devices`) with a valid authorization are
+  admitted: with no relay to attest a device, a revoked, unknown or expired one never reaches the
+  engine. The first frame carries a selector (`SHA-256(domain | nonce | hostId | fingerprint)`)
+  instead of the fingerprint the prologue needs.
+- **Switch:** `lomiremote direct status|enable|disable` (IPC `direct.status` / `direct.set`),
+  stored in the Host store (`direct_enabled`, default on, decision D6). Disabling closes the
+  connections at once.
+- **Advertising:** `uplink::direct_endpoints()` fills `DirectoryHost.direct` of the directory
+  snapshot, inside the tunnel only.
+- Tests: `tests/direct_listener.rs` runs the device core's race and direct tunnel against the
+  listener over loopback, with the negative cases of `04-bezpieczenstwo.md`.
+
 ## Windows (P2.16)
 
 The module has no Windows-only code: the wake pipe and `poll(2)` are

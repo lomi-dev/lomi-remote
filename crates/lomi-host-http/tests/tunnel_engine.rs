@@ -312,6 +312,7 @@ impl Rig {
                 self.host_closes.push(circuit);
                 self.to_device(&self.closed_event(&circuit, "peer_closed"))
             }
+            Out::DirectData { .. } | Out::DirectClose { .. } => unreachable!("relay-only rig"),
         }
     }
     /// The relay between the two cores: runs both sides until nothing is left to say.

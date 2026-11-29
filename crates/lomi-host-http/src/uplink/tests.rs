@@ -785,3 +785,63 @@ fn tunnels_survive_a_three_second_delay_but_not_eight() {
     assert!(tunnels_fresh(Duration::from_secs(8)));
     assert!(!tunnels_fresh(Duration::from_millis(8_001)));
 }
+
+/// P6.2: with the listener bound and advertising, nothing the uplink writes to the relay holds
+/// an address or the port (they go to devices inside the tunnel only).
+#[test]
+fn what_the_uplink_sends_the_relay_holds_no_address() {
+    use direct::{Config, Direct};
+    struct B;
+    impl direct::Backend for B {
+        fn fresh(&self) -> bool {
+            true
+        }
+        fn devices(&self) -> Vec<tunnels::AttestedDevice> {
+            Vec::new()
+        }
+        fn with_engine(&self, _: &mut dyn FnMut(&mut tunnels::Engine)) {}
+        fn wake(&self) {}
+        fn now_ms(&self) -> u64 {
+            0
+        }
+    }
+    let d = Direct::new(
+        Arc::new(B),
+        Config {
+            addresses: Some(vec!["127.0.0.1".parse().unwrap()]),
+            allow_loopback: true,
+            port: 0,
+            first_frame: Duration::from_secs(1),
+        },
+        true,
+    );
+    d.start();
+    let end = Instant::now() + Duration::from_secs(5);
+    while d.status().port.is_none() {
+        assert!(Instant::now() < end, "listener did not bind");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let port = d.status().port.unwrap().to_string();
+    let mut sent = vec![
+        auth_frame(HASH, TOKEN, &binding())
+            .unwrap()
+            .as_slice()
+            .to_vec(),
+    ];
+    sent.extend(
+        publication_chunks(&params(2, 2))
+            .unwrap()
+            .iter()
+            .map(|c| serde_json::to_vec(c).unwrap()),
+    );
+    let mut session = Session::new(Zeroizing::new(TOKEN.into()));
+    sent.push(session.circuit_close(&[7; 16]).unwrap());
+    for bytes in sent {
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            !text.contains("127.0.0.1") && !text.contains(&port),
+            "{text}"
+        );
+    }
+    d.shutdown();
+}

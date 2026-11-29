@@ -269,6 +269,27 @@ impl HostStore {
         Ok(())
     }
 
+    /// Whether the direct listener runs (`lomiremote direct`); on until the owner turns it off
+    /// (decision D6, variant 2).
+    pub fn direct_enabled(&self) -> Result<bool> {
+        let value: Option<String> = self
+            .db
+            .query_row(
+                "SELECT value FROM metadata WHERE key='direct_enabled'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value.is_none_or(|v| v != "false"))
+    }
+    pub fn save_direct_enabled(&mut self, enabled: bool) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO metadata(key,value) VALUES('direct_enabled',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [if enabled { "true" } else { "false" }],
+        )?;
+        Ok(())
+    }
+
     /// Delete every grant of `account_id` whose key is not in `keep` (the
     /// server's current device list). Returns the number deleted.
     pub fn revoke_account_devices_not_in(
@@ -351,6 +372,19 @@ mod tests {
         store.save_device_mode(M::Confirm).unwrap();
         drop(store);
         assert_eq!(open(&dir).device_mode().unwrap(), M::Confirm);
+    }
+
+    #[test]
+    fn the_direct_listener_is_on_until_the_owner_turns_it_off() {
+        let dir = Dir::new();
+        let mut store = open(&dir);
+        assert!(store.direct_enabled().unwrap());
+        store.save_direct_enabled(false).unwrap();
+        drop(store);
+        let mut store = open(&dir);
+        assert!(!store.direct_enabled().unwrap());
+        store.save_direct_enabled(true).unwrap();
+        assert!(store.direct_enabled().unwrap());
     }
 
     #[test]

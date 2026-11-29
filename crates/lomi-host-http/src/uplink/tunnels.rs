@@ -152,6 +152,12 @@ pub type Closing = Box<dyn Fn(&AttestedDevice) -> bool>;
 /// Keeps the Host's consent in step with the account's device list.
 pub trait Roster: Send {
     fn apply(&mut self, event: &DeviceEvent) -> Option<Closing>;
+    /// The devices the Host's agreed list holds right now, with valid authorization. The direct
+    /// path has no relay to attest a device, so it admits only these (empty while the list is
+    /// unknown).
+    fn devices(&self) -> Vec<AttestedDevice> {
+        Vec::new()
+    }
 }
 /// Welcomes every device with `Read`; stale only on the attested auth epoch.
 pub struct AutoRead {
@@ -240,6 +246,10 @@ pub enum Out {
     Data { circuit: CircuitId, bytes: Vec<u8> },
     /// CALL `circuit.close`.
     Close { circuit: CircuitId },
+    /// Bytes for the TCP connection of a direct tunnel (the listener frames them).
+    DirectData { circuit: CircuitId, bytes: Vec<u8> },
+    /// The direct tunnel is gone: close its TCP connection.
+    DirectClose { circuit: CircuitId },
 }
 
 #[derive(Debug)]
@@ -526,6 +536,8 @@ pub struct Engine {
     service: Box<dyn TunnelService>,
     inbox: Handle,
     tunnels: BTreeMap<CircuitId, Tunnel>,
+    /// Circuits that came in over the direct listener; everything else is the relay's.
+    direct: BTreeSet<CircuitId>,
     out: Vec<Out>,
     /// False while the relay has not confirmed authority recently: nothing new, nothing live.
     fresh: bool,
@@ -575,9 +587,29 @@ impl Engine {
             service,
             inbox,
             tunnels: BTreeMap::new(),
+            direct: BTreeSet::new(),
             out: Vec::new(),
             fresh: true,
         })
+    }
+
+    fn emit(&mut self, circuit: CircuitId, bytes: Vec<u8>) {
+        self.out.push(if self.direct.contains(&circuit) {
+            Out::DirectData { circuit, bytes }
+        } else {
+            Out::Data { circuit, bytes }
+        });
+    }
+    pub fn host_id(&self) -> Id {
+        self.host_id
+    }
+    /// What the Host advertises with its direct endpoints (binds them to its key).
+    pub fn listener_id(&self) -> [u8; 16] {
+        lomi_remote_core::direct::listener_id(&self.host_id, &self.host_fingerprint)
+    }
+    /// Whether the tunnel on `circuit` finished its handshake and consent.
+    pub fn is_live(&self, circuit: &CircuitId) -> bool {
+        matches!(self.tunnels.get(circuit), Some(t) if matches!(t.phase, Phase::Live(_)))
     }
 
     pub fn take_out(&mut self) -> Vec<Out> {
@@ -609,12 +641,71 @@ impl Engine {
             }
             return;
         };
-        if self.tunnels.contains_key(&circuit) {
+        if self.tunnels.contains_key(&circuit) || self.direct.contains(&circuit) {
             return;
         }
-        if !self.fresh {
-            self.out.push(Out::Close { circuit });
+        self.open(circuit, nonce, device, TunnelPath::Relay, now);
+    }
+
+    /// A device connected to the direct listener and named itself by `selector`; `device` is the
+    /// roster's entry for it. False (nothing changed) when the circuit id is taken. Refusals after
+    /// that (stale authority, limits) close the connection through `Out::DirectClose`.
+    pub fn on_direct_open(
+        &mut self,
+        circuit: CircuitId,
+        nonce: [u8; 16],
+        device: AttestedDevice,
+        now: u64,
+    ) -> bool {
+        if self.tunnels.contains_key(&circuit) {
+            return false;
+        }
+        self.direct.insert(circuit);
+        self.open(circuit, nonce, device, TunnelPath::Direct, now);
+        true
+    }
+
+    /// Message bytes from the direct connection of `circuit`. Relay circuits are not reachable
+    /// from here, so a TCP peer cannot feed (or close) a tunnel that came through the relay.
+    pub fn on_direct_data(&mut self, circuit: CircuitId, bytes: &[u8], now: u64) {
+        if !self.direct.contains(&circuit) {
             return;
+        }
+        let Some(mut t) = self.tunnels.remove(&circuit) else {
+            return;
+        };
+        let r = self.advance(circuit, &mut t, bytes, now);
+        self.settle(circuit, t, r);
+    }
+
+    /// The TCP connection ended.
+    pub fn on_direct_closed(&mut self, circuit: CircuitId) {
+        if self.direct.contains(&circuit)
+            && let Some(t) = self.tunnels.remove(&circuit)
+        {
+            self.finish(circuit, t, "socketClosed", false);
+        }
+    }
+
+    fn open(
+        &mut self,
+        circuit: CircuitId,
+        nonce: [u8; 16],
+        device: AttestedDevice,
+        path: TunnelPath,
+        now: u64,
+    ) {
+        let refuse = |me: &mut Self| {
+            me.out.push(match path {
+                TunnelPath::Relay => Out::Close { circuit },
+                TunnelPath::Direct => {
+                    me.direct.remove(&circuit);
+                    Out::DirectClose { circuit }
+                }
+            })
+        };
+        if !self.fresh {
+            return refuse(self);
         }
         let devices: BTreeSet<Id> = self.tunnels.values().map(|t| t.device.device_id).collect();
         let same = self
@@ -636,7 +727,7 @@ impl Engine {
             .count();
         let prologue = TunnelPrologue {
             contract_hash: self.contract_hash,
-            path: TunnelPath::Relay,
+            path,
             circuit_id: circuit,
             nonce,
             host_id: self.host_id,
@@ -661,7 +752,7 @@ impl Engine {
                     },
                 );
             }
-            _ => self.out.push(Out::Close { circuit }),
+            _ => refuse(self),
         }
     }
 
@@ -725,6 +816,9 @@ impl Engine {
             .get("reason")
             .and_then(Value::as_str)
             .unwrap_or("peer_closed");
+        if self.direct.contains(&circuit) {
+            return; // the relay has no say over a circuit it never carried
+        }
         if let Some(t) = self.tunnels.remove(&circuit) {
             self.finish(circuit, t, reason, false);
         }
@@ -735,6 +829,9 @@ impl Engine {
         let Some((circuit, data)) = bytes.split_first_chunk::<16>() else {
             return;
         };
+        if self.direct.contains(circuit) {
+            return;
+        }
         let Some(mut t) = self.tunnels.remove(circuit) else {
             return;
         };
@@ -747,7 +844,9 @@ impl Engine {
         for (circuit, t) in std::mem::take(&mut self.tunnels) {
             self.finish(circuit, t, "linkDown", false);
         }
-        self.out.clear();
+        // Relay output has no link to go to; direct connections still have to be closed.
+        self.out.retain(|o| matches!(o, Out::DirectClose { .. }));
+        self.fresh = false; // until the next link says otherwise
         self.inbox.take();
     }
 
@@ -905,7 +1004,10 @@ impl Engine {
         if matches!(t.phase, Phase::Live(_)) {
             self.service.on_tunnel_close(circuit, why);
         }
-        if notify {
+        if self.direct.remove(&circuit) {
+            // The connection has no relay to tell: it always has to be closed.
+            self.out.push(Out::DirectClose { circuit });
+        } else if notify {
             self.out.push(Out::Close { circuit });
         }
     }
@@ -923,7 +1025,7 @@ impl Engine {
                 hs.read_message(data).map_err(|_| HS)?;
                 let m2 = hs.write_message(&[]).map_err(|_| HS)?;
                 *step = 1;
-                self.out.push(Out::Data { circuit, bytes: m2 });
+                self.emit(circuit, m2);
                 Ok(())
             }
             Phase::Hs(..) => {
@@ -1022,7 +1124,7 @@ impl Engine {
     ) -> Result<(), &'static str> {
         let plain = g.encode().map_err(|_| "protocol")?;
         let bytes = noise.encrypt(&plain).map_err(|_| "encrypt")?;
-        self.out.push(Out::Data { circuit, bytes });
+        self.emit(circuit, bytes);
         Ok(())
     }
 
@@ -1080,7 +1182,7 @@ impl Engine {
         loop {
             while let Some(plain) = live.next_message()? {
                 let bytes = live.noise.encrypt(&plain).map_err(|_| "encrypt")?;
-                self.out.push(Out::Data { circuit, bytes });
+                self.emit(circuit, bytes);
             }
             let drained = std::mem::take(&mut live.drained);
             if drained.is_empty() {

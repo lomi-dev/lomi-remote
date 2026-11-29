@@ -1741,4 +1741,35 @@ mod tests {
             assert!(DirectoryMessage::decode(&extra).is_err());
         }
     }
+
+    /// P6.2: the Host's addresses go to devices inside the tunnel and nowhere else. What the Host
+    /// sends the server (registration, claim, heartbeat, publication) has no field that could
+    /// hold one, and `DirectEndpoints` is reachable from the directory stream only.
+    #[test]
+    fn nothing_the_server_receives_can_carry_an_address() {
+        use crate::http::{
+            HeartbeatParams, HostRegisterParams, PublicationParams, RuntimeClaimParams,
+        };
+        let schemas = [
+            serde_json::to_string(&schemars::schema_for!(HostRegisterParams)),
+            serde_json::to_string(&schemars::schema_for!(RuntimeClaimParams)),
+            serde_json::to_string(&schemars::schema_for!(HeartbeatParams)),
+            serde_json::to_string(&schemars::schema_for!(PublicationParams)),
+        ];
+        for s in schemas {
+            let s = s.unwrap();
+            for word in [
+                "DirectEndpoints",
+                "\"direct\"",
+                "addresses",
+                "\"ip\"",
+                "ipv4",
+                "listener",
+            ] {
+                assert!(!s.contains(word), "{word} in {s}");
+            }
+        }
+        let tunnel_only = serde_json::to_string(&schemars::schema_for!(DirectoryMessage)).unwrap();
+        assert!(tunnel_only.contains("DirectEndpoints"));
+    }
 }

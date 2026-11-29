@@ -30,6 +30,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+pub mod direct;
 pub mod tunnels;
 
 // Development switch: debug builds only until a proper configuration field exists.
@@ -140,6 +141,8 @@ struct Shared {
     roster: Mutex<Option<Box<dyn tunnels::Roster>>>,
     /// The READY of the current link, replayed into a roster installed after it.
     last_ready: Mutex<Option<tunnels::DeviceEvent>>,
+    /// The direct listener (P6.1) and the listener id it advertises.
+    direct: Mutex<Option<(Arc<direct::Direct>, [u8; 16])>>,
 }
 
 #[cfg_attr(not(debug_assertions), allow(dead_code))] // release builds never create it
@@ -153,6 +156,7 @@ impl Shared {
             tunnels: Mutex::new(None),
             roster: Mutex::new(None),
             last_ready: Mutex::new(None),
+            direct: Mutex::new(None),
         }
     }
 }
@@ -187,6 +191,71 @@ pub fn install_roster(roster: Box<dyn tunnels::Roster>) {
             apply_device(sh, &ready);
         }
     }
+}
+/// The listener's view of the uplink.
+struct Backend(&'static Shared);
+impl direct::Backend for Backend {
+    fn fresh(&self) -> bool {
+        lock(&self.0.state)
+            .live
+            .as_ref()
+            .is_some_and(|l| tunnels_fresh(l.last_fresh.elapsed()))
+    }
+    fn devices(&self) -> Vec<tunnels::AttestedDevice> {
+        lock(&self.0.roster)
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.devices())
+    }
+    fn with_engine(&self, f: &mut dyn FnMut(&mut tunnels::Engine)) {
+        if let Some(engine) = lock(&self.0.tunnels).as_mut() {
+            f(engine);
+        }
+    }
+    fn wake(&self) {
+        self.0.wake.wake();
+    }
+    fn now_ms(&self) -> u64 {
+        now_ms()
+    }
+}
+
+/// Starts the direct listener (P6.1) next to the tunnels; call after [`install_tunnels`]. `false`
+/// while the uplink or the engine is not there. It serves only while this uplink is fresh.
+pub fn install_direct(enabled: bool) -> bool {
+    let Some(sh) = shared() else { return false };
+    let listener = match lock(&sh.tunnels).as_ref() {
+        Some(e) => e.listener_id(),
+        None => return false,
+    };
+    let d = direct::Direct::new(Arc::new(Backend(sh)), direct::Config::default(), enabled);
+    d.start();
+    if let Some((old, _)) = lock(&sh.direct).replace((d, listener)) {
+        old.shutdown();
+    }
+    true
+}
+/// The `enable` / `disable` of `lomiremote direct`.
+pub fn direct_set_enabled(on: bool) -> bool {
+    shared()
+        .and_then(|sh| lock(&sh.direct).as_ref().map(|(d, _)| d.set_enabled(on)))
+        .is_some()
+}
+pub fn direct_status() -> Option<direct::Status> {
+    lock(&shared()?.direct).as_ref().map(|(d, _)| d.status())
+}
+/// What the Host tells a device inside its tunnel (`DirectoryHost.direct`): never sent to the
+/// server. `None` while the listener is off or bound to nothing.
+pub fn direct_endpoints() -> Option<lomi_remote_protocol::tunnel::DirectEndpoints> {
+    let (d, listener) = lock(&shared()?.direct).clone()?;
+    let s = d.status();
+    if !s.enabled || s.addresses.is_empty() {
+        return None;
+    }
+    Some(lomi_remote_protocol::tunnel::DirectEndpoints {
+        listener,
+        port: s.port?,
+        addresses: lomi_remote_protocol::rpc::BoundedList(s.addresses),
+    })
 }
 fn wall_ms() -> u64 {
     std::time::SystemTime::now()
@@ -1131,8 +1200,15 @@ fn connect_and_drive(
     let mut session = Session::new(token);
     let _ = drive(sh, &mut conn, &mut session, binding, generation);
     conn.close();
-    if let Some(engine) = lock(&sh.tunnels).as_mut() {
+    let leftover = lock(&sh.tunnels).as_mut().map(|engine| {
         engine.link_down();
+        engine.take_out()
+    });
+    // No uplink, no direct service: whatever the engine still had for the sockets, and every
+    // connection it did not know about yet, ends here.
+    route_direct(sh, leftover.unwrap_or_default());
+    if let Some((d, _)) = lock(&sh.direct).as_ref() {
+        d.close_all();
     }
     *lock(&sh.last_ready) = None;
     let mut st = lock(&sh.state);
@@ -1281,6 +1357,14 @@ fn drive(
     }
 }
 
+/// Hands the engine's direct output to the listener; what is left belongs to the relay link.
+fn route_direct(sh: &Shared, outs: Vec<tunnels::Out>) -> Vec<tunnels::Out> {
+    match lock(&sh.direct).as_ref() {
+        Some((d, _)) => d.route(outs),
+        None => outs,
+    }
+}
+
 /// Runs engine deadlines and service commands, then writes what the engine has to send.
 fn flush_tunnels(
     sh: &'static Shared,
@@ -1302,6 +1386,7 @@ fn flush_tunnels(
         }
         None => return Ok(()),
     };
+    let outs = route_direct(sh, outs);
     for out in outs {
         let bytes = match out {
             tunnels::Out::Data { circuit, bytes } => {
@@ -1310,6 +1395,7 @@ fn flush_tunnels(
             tunnels::Out::Close { circuit } => {
                 session.circuit_close(&circuit).ok_or(Error::RelayClosed)?
             }
+            tunnels::Out::DirectData { .. } | tunnels::Out::DirectClose { .. } => continue,
         };
         conn.send_binary(&bytes, Instant::now() + IO, &check)?;
     }

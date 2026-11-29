@@ -493,6 +493,10 @@ impl DeviceConsent {
         }
         saved
     }
+    /// The owner's switch for the direct listener (D6: on until turned off).
+    pub(super) fn direct_enabled(&self) -> bool {
+        self.inner().store().direct_enabled().unwrap_or(true)
+    }
     pub(super) fn grants(&self) -> Vec<DeviceGrant> {
         self.inner().store().list_grants().unwrap_or_default()
     }
@@ -694,6 +698,25 @@ impl Roster for DeviceConsent {
     fn apply(&mut self, event: &DeviceEvent) -> Option<Closing> {
         self.inner().apply(event)
     }
+    /// The direct listener's only source of truth: the agreed list, minus what expired. Unknown
+    /// list (no READY with devices yet) means nobody.
+    fn devices(&self) -> Vec<AttestedDevice> {
+        let g = self.inner();
+        let now = (g.clock)();
+        g.list
+            .iter()
+            .flat_map(|l| l.values())
+            .filter(|e| e.expires_at > now)
+            .map(|e| AttestedDevice {
+                account_id: g.account,
+                device_id: e.device_id,
+                client_class: e.client_class.clone(),
+                fingerprint: e.fingerprint,
+                auth_epoch: e.auth_epoch,
+                expires_at: e.expires_at,
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -801,6 +824,28 @@ mod tests {
         r.c.admit_circuit([circuit; 16], &device(n), &hello(5), "123456")
     }
     const READ: Admission = Admission::Welcome { level: Level::Read };
+
+    #[test]
+    fn the_roster_lists_only_devices_the_account_still_vouches_for() {
+        let mut r = rig(Mode::Auto);
+        assert!(r.c.devices().is_empty(), "no READY yet");
+        r.ready(None);
+        assert!(r.c.devices().is_empty(), "list unknown");
+        r.ready(Some(vec![entry(1), entry(2)]));
+        let ids: Vec<u8> = r.c.devices().iter().map(|d| d.device_id[0]).collect();
+        assert_eq!(ids, [1, 2]);
+        assert_eq!(r.c.devices()[0].account_id, ACCOUNT);
+        r.c.apply(&DeviceEvent::Revoked {
+            device_id: [1; 16],
+            fingerprint: Some([1; 32]),
+        });
+        assert_eq!(r.c.devices().len(), 1, "a revoked device is gone at once");
+        r.clock.store(T0 + 3_600_000, Ordering::SeqCst);
+        assert!(
+            r.c.devices().is_empty(),
+            "an expired authorization is not served"
+        );
+    }
 
     #[test]
     fn refuses_what_the_account_does_not_vouch_for() {
