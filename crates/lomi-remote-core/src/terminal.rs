@@ -31,8 +31,17 @@ pub const GLYPH_BLOB: u32 = 1 << 31;
 struct Out {
     words: Vec<u32>,
     blob: Vec<u8>,
+    /// A value did not fit its packed field; the message is refused rather than truncated.
+    overflow: bool,
 }
 impl Out {
+    /// A blob position or length as a word.
+    fn at(&mut self) -> u32 {
+        u32::try_from(self.blob.len()).unwrap_or_else(|_| {
+            self.overflow = true;
+            0
+        })
+    }
     fn w(&mut self, v: u32) {
         self.words.push(v);
     }
@@ -42,15 +51,19 @@ impl Out {
     }
     /// `(offset, length)` words of a blob string.
     fn text(&mut self, s: &str) {
-        self.w(self.blob.len() as u32);
-        self.w(s.len() as u32);
+        let at = self.at();
+        self.w(at);
+        self.w(u32::try_from(s.len()).unwrap_or_default());
         self.blob.extend_from_slice(s.as_bytes());
     }
     fn opt_text(&mut self, s: Option<&str>) {
         self.w(u32::from(s.is_some()));
         self.text(s.unwrap_or(""));
     }
-    fn finish(self, kind: u32) -> Vec<u8> {
+    fn finish(self, kind: u32) -> Result<Vec<u8>, &'static str> {
+        if self.overflow {
+            return Err("message too large to pack");
+        }
         let mut out = Vec::with_capacity(8 + self.words.len() * 4 + self.blob.len());
         out.extend_from_slice(&kind.to_le_bytes());
         out.extend_from_slice(&(self.words.len() as u32).to_le_bytes());
@@ -58,7 +71,7 @@ impl Out {
             out.extend_from_slice(&w.to_le_bytes());
         }
         out.extend_from_slice(&self.blob);
-        out
+        Ok(out)
     }
     /// A cell is two words: the glyph (a scalar value, 0 for an empty spacer, or
     /// `GLYPH_BLOB | blob offset` for text of several scalars) and `style | width << 16 |
@@ -69,9 +82,13 @@ impl Out {
             (None, _) => (0, 0),
             (Some(c), None) => (c as u32, 0),
             _ => {
-                let at = self.blob.len() as u32;
+                let at = self.at();
                 self.blob.extend_from_slice(text.as_bytes());
-                (GLYPH_BLOB | at, text.len() as u32)
+                // 31 bits of offset and 14 bits of length are all a cell has room for.
+                if at >= GLYPH_BLOB || text.len() >= 1 << 14 {
+                    self.overflow = true;
+                }
+                (GLYPH_BLOB | at, text.len() as u32 & 0x3fff)
             }
         };
         self.w(glyph);
@@ -184,7 +201,7 @@ fn resync_code(r: ResyncReason) -> u32 {
     }
 }
 
-fn snapshot(s: &Snapshot) -> Vec<u8> {
+fn snapshot(s: &Snapshot) -> Result<Vec<u8>, &'static str> {
     let mut o = Out::default();
     o.w64(s.through_seq);
     o.w(u32::from(s.cols));
@@ -220,7 +237,7 @@ fn buffer_delta(o: &mut Out, b: &BufferDelta) {
         o.segments(runs);
     }
 }
-fn delta(d: &Delta) -> Vec<u8> {
+fn delta(d: &Delta) -> Result<Vec<u8>, &'static str> {
     let mut o = Out::default();
     o.w64(d.seq);
     let present = [
@@ -258,14 +275,14 @@ fn delta(d: &Delta) -> Vec<u8> {
 /// behind the bridge's status byte, the words are 4-byte aligned.
 pub fn decode(payload: &[u8]) -> Result<Vec<u8>, &'static str> {
     let body = match TerminalHostMessage::decode(payload)? {
-        TerminalHostMessage::Snapshot(s) => snapshot(&s),
-        TerminalHostMessage::Delta(d) => delta(&d),
+        TerminalHostMessage::Snapshot(s) => snapshot(&s)?,
+        TerminalHostMessage::Delta(d) => delta(&d)?,
         TerminalHostMessage::Exit { seq, code } => {
             let mut o = Out::default();
             o.w64(seq);
             o.w(u32::from(code.is_some()));
             o.w(code.unwrap_or(0) as u32);
-            o.finish(KIND_EXIT)
+            o.finish(KIND_EXIT)?
         }
         TerminalHostMessage::Control {
             seq,
@@ -276,12 +293,12 @@ pub fn decode(payload: &[u8]) -> Result<Vec<u8>, &'static str> {
             o.w64(seq);
             o.w64(version);
             o.w(u32::from(controlled));
-            o.finish(KIND_CONTROL)
+            o.finish(KIND_CONTROL)?
         }
         TerminalHostMessage::Resync { reason } => {
             let mut o = Out::default();
             o.w(resync_code(reason));
-            o.finish(KIND_RESYNC)
+            o.finish(KIND_RESYNC)?
         }
         TerminalHostMessage::Lease {
             version,
@@ -294,9 +311,9 @@ pub fn decode(payload: &[u8]) -> Result<Vec<u8>, &'static str> {
             o.w(expires_in_ms);
             o.w64(next_input_seq);
             o.w64(next_resize_seq);
-            o.finish(KIND_LEASE)
+            o.finish(KIND_LEASE)?
         }
-        TerminalHostMessage::Released => Out::default().finish(KIND_RELEASED),
+        TerminalHostMessage::Released => Out::default().finish(KIND_RELEASED)?,
         TerminalHostMessage::InputAck {
             input_seq,
             accepted,
@@ -304,7 +321,7 @@ pub fn decode(payload: &[u8]) -> Result<Vec<u8>, &'static str> {
             let mut o = Out::default();
             o.w64(input_seq);
             o.w(accepted);
-            o.finish(KIND_INPUT_ACK)
+            o.finish(KIND_INPUT_ACK)?
         }
         TerminalHostMessage::ResizeAck {
             resize_seq,
@@ -315,12 +332,12 @@ pub fn decode(payload: &[u8]) -> Result<Vec<u8>, &'static str> {
             o.w64(resize_seq);
             o.w(u32::from(cols));
             o.w(u32::from(rows));
-            o.finish(KIND_RESIZE_ACK)
+            o.finish(KIND_RESIZE_ACK)?
         }
         TerminalHostMessage::Error { code } => {
             let mut o = Out::default();
             o.text(&code);
-            o.finish(KIND_ERROR)
+            o.finish(KIND_ERROR)?
         }
     };
     let mut out = vec![0; 3];
@@ -509,5 +526,38 @@ mod tests {
         });
         assert_eq!((k, w), (KIND_RESYNC, vec![6]));
         assert!(decode(&[1, 2, 3]).is_err());
+    }
+    #[test]
+    fn a_small_message_cannot_expand_beyond_the_model_size() {
+        // 120 rows of one 512-cell fill each is a few hundred bytes of postcard and 61 440 cells.
+        let rows = (0..120)
+            .map(|i| RowDelta {
+                index: i,
+                wrapped: false,
+                runs: vec![Run::Fill {
+                    col: 0,
+                    style: 0,
+                    count: 512,
+                    text: " ".into(),
+                }],
+            })
+            .collect();
+        let message = TerminalHostMessage::Delta(Delta {
+            seq: 1,
+            styles: vec![plain()],
+            normal: Some(BufferDelta {
+                drop_front: 0,
+                lines: 120,
+                rows,
+            }),
+            alternate: None,
+            state: None,
+            title: None,
+            colors: None,
+            cwd: None,
+        });
+        let bytes = message.encode().unwrap();
+        assert!(bytes.len() < 2000);
+        assert!(decode(&bytes).is_err());
     }
 }

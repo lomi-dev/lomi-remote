@@ -905,10 +905,31 @@ fn terminal_stream_snapshot_input_echo_resize_and_claim_levels() {
         "{receipt:?}"
     );
     ctl.wait("echo delta", |r| deltas(r, s).len() > before);
-    // sequence numbers are contiguous from the snapshot on
-    let through = snapshots(&ctl, s)[0].through_seq;
-    for (i, d) in deltas(&ctl, s).iter().enumerate() {
-        assert_eq!(d.seq, through + 1 + i as u64, "delta {i}");
+    // sequence numbers are contiguous from the snapshot on (control changes take one too)
+    let mut seq = None;
+    for m in ctl.host(s) {
+        let next = match m {
+            TerminalHostMessage::Snapshot(x) => x.through_seq,
+            TerminalHostMessage::Delta(d) => {
+                assert_eq!(
+                    Some(d.seq),
+                    seq.map(|n| n + 1),
+                    "delta follows its predecessor"
+                );
+                d.seq
+            }
+            TerminalHostMessage::Control { seq: n, .. }
+            | TerminalHostMessage::Exit { seq: n, .. } => {
+                assert_eq!(
+                    Some(n),
+                    seq.map(|n| n + 1),
+                    "control follows its predecessor"
+                );
+                n
+            }
+            _ => continue,
+        };
+        seq = Some(next);
     }
 
     // resize
@@ -1765,9 +1786,7 @@ fn idle_child() {
     let mut streams = vec![chat, watch];
     if fx.terminal.is_some() {
         let term = ctl.open("terminal", fx.terminal_open());
-        ctl.wait("snapshot", |r| {
-            kinds(r, term).contains(&"snapshotComplete".to_owned())
-        });
+        ctl.wait("snapshot", |r| !snapshots(r, term).is_empty());
         streams.push(term);
     }
     // let the opening traffic drain (the test plays the uplink, so this is its own work)
@@ -1811,24 +1830,45 @@ fn a_stalled_terminal_stream_does_not_block_the_watch_stream() {
     ctl.stalled.store(1, std::sync::atomic::Ordering::Release);
     let term = ctl.open("terminal", fx.terminal_open());
     assert_eq!(term, 1);
-    ctl.client(term, &TerminalClientMessage::Claim);
-    ctl.wait("a lease", |r| r.host(term).iter().any(is_reply));
-    ctl.client(
-        term,
-        &TerminalClientMessage::Input {
-            input_seq: 1,
-            bytes: b"seq 1 200000\n".to_vec(),
-        },
-    );
+    // The fixture's shell is `cat`: it echoes what it is given, so feed it enough lines to keep
+    // the screen busy and fill the stream window with deltas.
     let watch = ctl.open(
         "files.watch",
         json!({"workspaceId": String::from(fx.ws()), "path": root_id(&fx)}),
     );
+    // the watch is set up before the shell is kept busy: its first poll is its baseline
+    ctl.wait("the watch ack", |r| !r.messages(watch).is_empty());
+    let granted = ctl.ask(term, TerminalClientMessage::Claim);
+    let TerminalHostMessage::Lease { next_input_seq, .. } = granted else {
+        panic!("{granted:?}")
+    };
+    let line = format!("{}\n", "x".repeat(78)).repeat(200);
+    for n in 0..24 {
+        ctl.client(
+            term,
+            &TerminalClientMessage::Input {
+                input_seq: next_input_seq + n,
+                bytes: line.as_bytes().to_vec(),
+            },
+        );
+    }
     let delivered = |r: &Rig| r.messages(term).iter().map(Vec::len).sum::<usize>();
-    ctl.wait("the terminal's budget", |r| delivered(r) >= 60_000);
-    std::thread::sleep(Duration::from_millis(500));
-    ctl.settle(Vec::new());
-    let stalled_at = delivered(&ctl);
+    // Deltas flow until the stream window is used up; then the stream stands still while the
+    // shell keeps echoing.
+    ctl.wait("deltas", |r| !deltas(r, term).is_empty());
+    let (mut last, mut steady) = (0, 0);
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(500));
+        ctl.settle(Vec::new());
+        let now = delivered(&ctl);
+        steady = if now == last { steady + 1 } else { 0 };
+        last = now;
+        if steady >= 6 {
+            break;
+        }
+    }
+    assert!(steady >= 6, "the stalled stream kept sending");
+    let stalled_at = last;
     assert!(stalled_at <= FLIGHT, "{stalled_at} bytes went out");
 
     // another stream on the same tunnel is not held up

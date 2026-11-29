@@ -15,6 +15,9 @@ pub const MAX_ROWS: usize = 256;
 pub const MAX_LINES: usize = 4096 + MAX_ROWS;
 pub const MAX_INPUT: usize = 16384;
 pub const MAX_STYLES: usize = 65535;
+/// The Host model keeps at most this many cells (both buffers and history); a message may
+/// not describe more.
+pub const MAX_CELLS: usize = 32_768;
 /// Logical messages are capped by the tunnel at 1 MiB.
 pub const MAX_MESSAGE: usize = 1 << 20;
 
@@ -246,23 +249,91 @@ fn from_postcard<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, &'static str> {
         Err("trailing bytes")
     }
 }
-fn check_runs(runs: &[Run], styles: usize) -> Result<(), &'static str> {
+/// UTF-16 length bound, as the renderer counts it, and no C0/C1 control characters.
+fn valid_text(text: &str, max: usize) -> bool {
+    text.encode_utf16().count() <= max && !text.chars().any(char::is_control)
+}
+fn check_styles(styles: &[Style]) -> Result<(), &'static str> {
+    if styles.len() > MAX_STYLES {
+        return Err("too many styles");
+    }
+    for s in styles {
+        if s.flags & 0x80 != 0 || s.underline > 5 {
+            return Err("invalid style");
+        }
+        if let Some(l) = &s.link
+            && (!valid_text(&l.id, 1024)
+                || !valid_text(&l.uri, 4096)
+                || !l.uri.split_once(':').is_some_and(|(scheme, _)| {
+                    ["http", "https", "mailto"]
+                        .iter()
+                        .any(|ok| scheme.eq_ignore_ascii_case(ok))
+                }))
+        {
+            return Err("invalid hyperlink");
+        }
+    }
+    Ok(())
+}
+fn check_meta(title: Option<&str>, cwd: Option<&str>) -> Result<(), &'static str> {
+    if title.is_some_and(|t| !valid_text(t, 4096)) || cwd.is_some_and(|c| !valid_text(c, 4096)) {
+        return Err("invalid title or working directory");
+    }
+    Ok(())
+}
+/// Order, bounds, text and wide-cell topology of one row's runs; returns the cells covered.
+/// A wide cell is followed by its zero-width spacer in the same run list, and a spacer
+/// follows a wide cell.
+fn check_runs(runs: &[Run], styles: usize) -> Result<usize, &'static str> {
     let mut end = 0;
+    let mut total = 0;
+    let mut previous: Option<u8> = None;
     for run in runs {
         let len = run.len();
         if run.col() < end || len == 0 || run.col() + len > MAX_COLS || run.style() >= styles {
             return Err("invalid run");
         }
-        match run {
-            Run::Fill { text, .. } if text.chars().count() != 1 => return Err("invalid fill"),
-            Run::Cells { cells, .. } if cells.iter().any(|c| c.width > 2) => {
-                return Err("invalid cell width");
+        if run.col() > end {
+            if previous == Some(2) {
+                return Err("wide cell without its spacer");
             }
-            _ => {}
+            previous = None;
+        }
+        match run {
+            Run::Text { text, .. } => {
+                if !valid_text(text, MAX_COLS) || previous == Some(2) {
+                    return Err("invalid text run");
+                }
+                previous = Some(1);
+            }
+            Run::Fill { text, .. } => {
+                if text.chars().count() != 1 || !valid_text(text, 2) || previous == Some(2) {
+                    return Err("invalid fill");
+                }
+                previous = Some(1);
+            }
+            Run::Cells { cells, .. } => {
+                for c in cells {
+                    let ok = match (previous, c.width) {
+                        (Some(2), 0) => c.text.is_empty(),
+                        (Some(2), _) | (_, 3..) => false,
+                        (_, 0) => false,
+                        _ => true,
+                    };
+                    if !ok || !valid_text(&c.text, 128) {
+                        return Err("invalid cell");
+                    }
+                    previous = Some(c.width);
+                }
+            }
         }
         end = run.col() + len;
+        total += len;
     }
-    Ok(())
+    if previous == Some(2) {
+        return Err("wide cell without its spacer");
+    }
+    Ok(total)
 }
 fn check_state(s: &State) -> Result<(), &'static str> {
     if s.active > 1
@@ -309,8 +380,13 @@ impl Snapshot {
         if cols == 0 || cols > MAX_COLS || rows == 0 || rows > MAX_ROWS {
             return Err("invalid dimensions");
         }
-        if self.styles.len() > MAX_STYLES || self.colors.iter().any(|c| c.index > 258) {
-            return Err("invalid style or colour table");
+        if self.colors.iter().any(|c| c.index > 258) {
+            return Err("invalid colour table");
+        }
+        check_styles(&self.styles)?;
+        check_meta(self.title.as_deref(), self.cwd.as_deref())?;
+        if (self.normal.len() + self.alternate.len()) * cols > MAX_CELLS {
+            return Err("too many cells");
         }
         check_state(&self.state)?;
         if self.state.cursor_x as usize > cols || self.state.cursor_y as usize >= rows {
@@ -324,8 +400,7 @@ impl Snapshot {
                 return Err("invalid line count");
             }
             for row in buffer {
-                check_runs(&row.runs, self.styles.len())?;
-                if row.runs.iter().map(Run::len).sum::<usize>() != cols
+                if check_runs(&row.runs, self.styles.len())? != cols
                     || row.runs.first().is_some_and(|r| r.col() != 0)
                     || row
                         .runs
@@ -352,9 +427,15 @@ impl Delta {
             + self.title.iter().flatten().map(String::len).sum::<usize>()
     }
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.seq == 0 || self.styles.len() > MAX_STYLES {
+        if self.seq == 0 {
             return Err("invalid delta");
         }
+        check_styles(&self.styles)?;
+        check_meta(
+            self.title.iter().flatten().next().map(String::as_str),
+            self.cwd.iter().flatten().next().map(String::as_str),
+        )?;
+        let mut cells = 0;
         if let Some(s) = &self.state {
             check_state(s)?;
         }
@@ -371,8 +452,11 @@ impl Delta {
                     return Err("invalid row index");
                 }
                 previous = Some(row.index);
-                check_runs(&row.runs, self.styles.len())?;
+                cells += check_runs(&row.runs, self.styles.len())?;
             }
+        }
+        if cells > MAX_CELLS {
+            return Err("too many cells");
         }
         Ok(())
     }
@@ -769,6 +853,96 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn validation_restores_the_text_link_and_topology_checks() {
+        let ok = snapshot(10, 3);
+        let with = |f: &dyn Fn(&mut Snapshot)| {
+            let mut s = ok.clone();
+            f(&mut s);
+            s.validate()
+        };
+        assert!(ok.validate().is_ok());
+        let row = |runs| Row {
+            wrapped: false,
+            runs,
+        };
+        let cells = |col, cells: Vec<(&str, u8)>| Run::Cells {
+            col,
+            style: 0,
+            cells: cells
+                .into_iter()
+                .map(|(t, w)| Cell {
+                    text: t.into(),
+                    width: w,
+                })
+                .collect(),
+        };
+        // control characters in text, title and the working directory
+        assert!(
+            with(&|s| s.normal[0] = row(vec![Run::Text {
+                col: 0,
+                style: 0,
+                text: "ab\x07defghi".into()
+            }]))
+            .is_err()
+        );
+        assert!(with(&|s| s.title = Some("a\u{85}b".into())).is_err());
+        assert!(with(&|s| s.title = Some("t".repeat(4097))).is_err());
+        assert!(with(&|s| s.cwd = Some("/a\n".into())).is_err());
+        // cell text length
+        let long = "e".repeat(129);
+        assert!(
+            with(&|s| s.normal[0] = row(vec![
+                cells(0, vec![(&long, 1)]),
+                Run::Fill {
+                    col: 1,
+                    style: 0,
+                    count: 9,
+                    text: " ".into()
+                }
+            ]))
+            .is_err()
+        );
+        // hyperlinks
+        let link = |uri: &str| {
+            let mut s = ok.clone();
+            s.styles[0].link = Some(Link {
+                id: "i".into(),
+                uri: uri.into(),
+            });
+            s.validate()
+        };
+        assert!(link("https://example.com").is_ok());
+        assert!(link("mailto:a@b.c").is_ok());
+        assert!(link("javascript:alert(1)").is_err());
+        assert!(link("file:///etc/passwd").is_err());
+        assert!(link(&format!("https://e.x/{}", "a".repeat(4096))).is_err());
+        // styles
+        assert!(with(&|s| s.styles[0].underline = 6).is_err());
+        assert!(with(&|s| s.styles[0].flags = 0x80).is_err());
+        // wide cells need their spacer, spacers need a wide cell
+        let wide = |first: Vec<(&str, u8)>| {
+            let n = first.len() as u16;
+            vec![
+                cells(0, first),
+                Run::Fill {
+                    col: n,
+                    style: 0,
+                    count: 10 - n,
+                    text: " ".into(),
+                },
+            ]
+        };
+        assert!(with(&|s| s.normal[0] = row(wide(vec![("\u{4f60}", 2), ("", 0)]))).is_ok());
+        assert!(with(&|s| s.normal[0] = row(wide(vec![("\u{4f60}", 2)]))).is_err());
+        assert!(with(&|s| s.normal[0] = row(wide(vec![("", 0), ("x", 1)]))).is_err());
+        assert!(with(&|s| s.normal[0] = row(wide(vec![("a", 1), ("", 0)]))).is_err());
+        assert!(with(&|s| s.normal[0] = row(wide(vec![("\u{4f60}", 2), ("x", 1)]))).is_err());
+        // more cells than the Host model can hold
+        let mut big = snapshot(200, 60);
+        big.normal.extend((0..100).map(|_| blank(200)));
+        assert!(big.validate().is_err());
     }
     #[test]
     fn decoder_survives_arbitrary_bytes() {

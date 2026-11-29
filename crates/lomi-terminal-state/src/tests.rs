@@ -194,3 +194,48 @@ fn realistic_large_snapshot_with_history_stays_small() {
     eprintln!("snapshot 120x40 + 128 history, code-filled: {bytes} bytes");
     assert!(bytes < 48 * 1024, "{bytes} bytes");
 }
+
+#[test]
+fn a_screen_too_heavy_for_one_message_switches_to_stripped_output() {
+    let (mut term, mut client) = setup(60, 200, 0);
+    let line = format!("{}\r\n", format!("a{}", "\u{301}".repeat(8)).repeat(200));
+    let chunks: Vec<String> = (0..60).map(|_| line.clone()).collect();
+    let mut switched = false;
+    for chunk in &chunks {
+        term.feed(chunk.as_bytes()).unwrap();
+        match term.take_update().unwrap() {
+            Update::Delta(d) => client.apply(&d).unwrap(),
+            Update::Snapshot(s) => {
+                switched = true;
+                client = Screen::from_snapshot(&s).unwrap();
+            }
+        }
+    }
+    assert!(switched, "the heavy screen is announced with a snapshot");
+    let snapshot = term.snapshot().unwrap();
+    let size = w::TerminalHostMessage::Snapshot(snapshot.clone())
+        .encode()
+        .unwrap()
+        .len();
+    assert!(size < 1 << 20, "{size} bytes");
+    assert_eq!(
+        resolved(&client),
+        resolved(&Screen::from_snapshot(&snapshot).unwrap())
+    );
+    // Stripped: base characters only, and deltas keep agreeing.
+    assert!(client.visible()[0].cells.iter().all(|c| c.text == "a"));
+    drive(&mut term, &mut client, &[b"x", b"\x1b[1;1Hy"]);
+}
+#[test]
+fn a_changed_spacer_or_wide_cell_brings_its_other_half() {
+    let (mut term, mut client) = setup(5, 20, 0);
+    drive(
+        &mut term,
+        &mut client,
+        &[
+            "a\u{4f60}b".as_bytes(),
+            b"\x1b[1;2H\x1b[7m",
+            "\u{597d}".as_bytes(),
+        ],
+    );
+}

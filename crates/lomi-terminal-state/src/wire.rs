@@ -12,6 +12,12 @@ const FILL_MIN: usize = 4;
 /// Shift candidates tried when lines moved; the result is exact for any shift, only its size
 /// depends on the pick.
 const SHIFT_CANDIDATES: usize = 16;
+/// Encoded bytes one cell can cost at most: its own run, style entry and cell.
+const CELL_WEIGHT: usize = 28;
+/// Past this estimate the wire drops combining marks and links ("strip"), which bounds a
+/// snapshot (and so a delta) well under the 1 MiB message limit: a stripped cell costs at
+/// most about 20 bytes and the model holds at most `MAX_CELLS` of them.
+const STRIP_ABOVE: usize = 700 * 1024;
 
 #[derive(Default)]
 struct Hash(u64);
@@ -40,7 +46,8 @@ fn color_bits(c: EngineColor) -> u64 {
 fn cell_hash(c: &EngineCell) -> u64 {
     let mut h = Hash::default();
     h.mix(u64::from(c.c) | u64::from(c.flags.bits()) << 32);
-    h.mix(color_bits(c.fg) ^ color_bits(c.bg).rotate_left(17));
+    h.mix(color_bits(c.fg));
+    h.mix(color_bits(c.bg));
     if let Some(z) = c.zerowidth() {
         for ch in z {
             h.mix(u64::from(*ch));
@@ -64,6 +71,8 @@ struct Track {
     cells: Vec<u64>,
     rows: Vec<u64>,
     wrapped: Vec<bool>,
+    /// Upper estimate of the encoded size of the whole buffer.
+    weight: usize,
 }
 impl Track {
     fn capture(grid: &Grid<EngineCell>) -> Self {
@@ -76,13 +85,33 @@ impl Track {
             cells: Vec::with_capacity(lines * cols),
             rows: Vec::with_capacity(lines),
             wrapped: Vec::with_capacity(lines),
+            weight: 0,
         };
+        let mut link: Option<(String, String)> = None;
         let mut wrapped = false;
         for line in -(history as i32)..grid.screen_lines() as i32 {
             let row = &grid[Line(line)];
             let mut h = Hash::default();
             for col in 0..cols {
-                let v = cell_hash(&row[Column(col)]);
+                let cell = &row[Column(col)];
+                let v = cell_hash(cell);
+                t.weight += CELL_WEIGHT
+                    + cell.c.len_utf8()
+                    + cell
+                        .zerowidth()
+                        .map_or(0, |z| z.iter().map(|c| c.len_utf8()).sum());
+                if let Some(l) = cell.hyperlink() {
+                    // A link is one style entry however many cells share it.
+                    if link
+                        .as_ref()
+                        .is_none_or(|(i, u)| i != l.id() || u != l.uri())
+                    {
+                        t.weight += l.id().len() + l.uri().len();
+                        link = Some((l.id().to_owned(), l.uri().to_owned()));
+                    }
+                } else {
+                    link = None;
+                }
                 h.mix(v);
                 t.cells.push(v);
             }
@@ -145,7 +174,7 @@ fn wire_color(c: EngineColor) -> w::Color {
         EngineColor::Named(_) => w::Color::Default,
     }
 }
-fn wire_style(c: &EngineCell) -> w::Style {
+fn wire_style(c: &EngineCell, strip: bool) -> w::Style {
     let flags = [
         (Flags::BOLD, w::FLAG_BOLD),
         (Flags::DIM, w::FLAG_DIM),
@@ -173,7 +202,7 @@ fn wire_style(c: &EngineCell) -> w::Style {
         underline_color: c.underline_color().map(wire_color),
         flags,
         underline,
-        link: c.hyperlink().and_then(|h| {
+        link: c.hyperlink().filter(|_| !strip).and_then(|h| {
             valid_hyperlink(h.id(), h.uri()).then(|| w::Link {
                 id: h.id().into(),
                 uri: h.uri().into(),
@@ -187,10 +216,10 @@ enum Repr {
     Simple(char),
     Complex(String, u8),
 }
-fn repr(c: &EngineCell) -> Repr {
+fn repr(c: &EngineCell, strip: bool) -> Repr {
     let spacer = c.flags.contains(Flags::WIDE_CHAR_SPACER);
     let wide = c.flags.contains(Flags::WIDE_CHAR);
-    if !spacer && !wide && c.zerowidth().is_none() && !c.c.is_control() {
+    if !spacer && !wide && (strip || c.zerowidth().is_none()) && !c.c.is_control() {
         return Repr::Simple(c.c);
     }
     let mut text = if spacer {
@@ -198,7 +227,10 @@ fn repr(c: &EngineCell) -> Repr {
     } else {
         c.c.to_string()
     };
-    if !spacer && let Some(extra) = c.zerowidth() {
+    if !spacer
+        && !strip
+        && let Some(extra) = c.zerowidth()
+    {
         text.extend(extra);
     }
     Repr::Complex(
@@ -214,11 +246,17 @@ fn repr(c: &EngineCell) -> Repr {
 }
 
 /// Cells `from..to` of `row` as runs; one style table serves the whole message.
-fn runs(row: &EngineRow<EngineCell>, from: usize, to: usize, styles: &mut Styles) -> Vec<w::Run> {
+fn runs(
+    row: &EngineRow<EngineCell>,
+    from: usize,
+    to: usize,
+    styles: &mut Styles,
+    strip: bool,
+) -> Vec<w::Run> {
     let cells: Vec<(Repr, u16)> = (from..to)
         .map(|col| {
             let c = &row[Column(col)];
-            (repr(c), styles.id(wire_style(c)))
+            (repr(c, strip), styles.id(wire_style(c, strip)))
         })
         .collect();
     let mut out = Vec::new();
@@ -385,7 +423,7 @@ impl TerminalState {
     fn wire_cwd(&self) -> Option<String> {
         self.working_directory.clone()
     }
-    fn wire_rows(grid: &Grid<EngineCell>, styles: &mut Styles) -> Vec<w::Row> {
+    fn wire_rows(grid: &Grid<EngineCell>, styles: &mut Styles, strip: bool) -> Vec<w::Row> {
         let history = grid.history_size();
         let cols = grid.columns();
         let mut wrapped = false;
@@ -394,7 +432,7 @@ impl TerminalState {
                 let row = &grid[Line(line)];
                 let out = w::Row {
                     wrapped,
-                    runs: runs(row, 0, cols, styles),
+                    runs: runs(row, 0, cols, styles, strip),
                 };
                 wrapped = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
                 out
@@ -406,13 +444,15 @@ impl TerminalState {
     pub fn snapshot(&self) -> Result<w::Snapshot, Error> {
         self.check_budget()?;
         let (normal, alternate) = self.term.checkpoint_grids();
+        let strip = self.strip
+            || Track::capture(normal).weight + Track::capture(alternate).weight > STRIP_ABOVE;
         let mut styles = Styles::default();
         let snapshot = w::Snapshot {
             through_seq: self.sequence,
             cols: self.cols as u16,
             rows: self.rows as u16,
-            normal: Self::wire_rows(normal, &mut styles),
-            alternate: Self::wire_rows(alternate, &mut styles),
+            normal: Self::wire_rows(normal, &mut styles, strip),
+            alternate: Self::wire_rows(alternate, &mut styles, strip),
             styles: Vec::new(),
             state: self.wire_state(),
             title: self.wire_title(),
@@ -444,14 +484,21 @@ impl TerminalState {
         let (normal_grid, alt_grid) = self.term.checkpoint_grids();
         let (normal, alternate) = (Track::capture(normal_grid), Track::capture(alt_grid));
         let old = &self.published;
-        if normal.cols != old.normal.cols || alternate.lines != old.alternate.lines {
+        // A screen too heavy to encode in one message loses combining marks and links from
+        // here on; the clients get a fresh snapshot at the switch.
+        let heavy = !self.strip && normal.weight + alternate.weight > STRIP_ABOVE;
+        if normal.cols != old.normal.cols || alternate.lines != old.alternate.lines || heavy {
+            self.strip |= heavy;
             let snapshot = self.snapshot()?;
             self.rebase();
             return Ok(Update::Snapshot(Box::new(snapshot)));
         }
         let mut styles = Styles::default();
-        let normal_delta = Self::buffer_delta(&old.normal, &normal, normal_grid, &mut styles);
-        let alt_delta = Self::buffer_delta(&old.alternate, &alternate, alt_grid, &mut styles);
+        let strip = self.strip;
+        let normal_delta =
+            Self::buffer_delta(&old.normal, &normal, normal_grid, &mut styles, strip);
+        let alt_delta =
+            Self::buffer_delta(&old.alternate, &alternate, alt_grid, &mut styles, strip);
         let (state, title, colors, cwd) = (
             self.wire_state(),
             self.wire_title(),
@@ -483,6 +530,7 @@ impl TerminalState {
         new: &Track,
         grid: &Grid<EngineCell>,
         styles: &mut Styles,
+        strip: bool,
     ) -> Option<w::BufferDelta> {
         let shift = old.shift_to(new);
         let kept = old.lines.saturating_sub(shift);
@@ -504,7 +552,7 @@ impl TerminalState {
                         _ => ranges.push((col, col + 1)),
                     }
                 }
-                ranges
+                widen(row, ranges, new.cols)
             } else {
                 vec![(0, new.cols)]
             };
@@ -513,7 +561,7 @@ impl TerminalState {
                 wrapped: new.wrapped[i],
                 runs: ranges
                     .into_iter()
-                    .flat_map(|(from, to)| runs(row, from, to, styles))
+                    .flat_map(|(from, to)| runs(row, from, to, styles, strip))
                     .collect(),
             });
         }
@@ -523,4 +571,27 @@ impl TerminalState {
             rows,
         })
     }
+}
+
+/// A run may not start at a spacer or end on a wide cell: take the other half along, and
+/// join ranges that now touch.
+fn widen(
+    row: &EngineRow<EngineCell>,
+    ranges: Vec<(usize, usize)>,
+    cols: usize,
+) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (mut from, mut to) in ranges {
+        if from > 0 && row[Column(from)].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            from -= 1;
+        }
+        if to < cols && row[Column(to - 1)].flags.contains(Flags::WIDE_CHAR) {
+            to += 1;
+        }
+        match out.last_mut() {
+            Some(last) if from <= last.1 => last.1 = last.1.max(to),
+            _ => out.push((from, to)),
+        }
+    }
+    out
 }

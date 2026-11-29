@@ -363,6 +363,15 @@ impl Core {
     }
     fn state_changed(&mut self) -> Result<()> {
         let update = self.model.take_update().map_err(|_| Error::StateFailed)?;
+        // A delta that would take up most of a subscriber's queue goes out as the snapshot it
+        // describes (the model keeps both under the message limit), so one big change can
+        // never push every subscriber into resync again and again.
+        let update = match update {
+            Update::Delta(d) if d.approx_bytes() > ATTACHMENT_BYTES / 2 => Update::Snapshot(
+                Box::new(self.model.snapshot().map_err(|_| Error::StateFailed)?),
+            ),
+            other => other,
+        };
         let working_directory = self
             .model
             .working_directory()

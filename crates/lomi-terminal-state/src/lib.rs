@@ -131,6 +131,8 @@ pub struct TerminalState {
     history: usize,
     faulted: bool,
     published: wire::Published,
+    /// Drop combining marks and links from the wire (see `wire::STRIP_ABOVE`).
+    strip: bool,
 }
 impl TerminalState {
     pub fn new(rows: usize, cols: usize, history: usize) -> Result<Self, Error> {
@@ -176,6 +178,7 @@ impl TerminalState {
             history,
             faulted: false,
             published: Default::default(),
+            strip: false,
         };
         state.rebase();
         Ok(state)
