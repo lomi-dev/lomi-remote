@@ -114,21 +114,18 @@ impl Pty {
         }
     }
 }
-fn finish(core: &mut Core) {
+fn finish(core: &mut Core, batch: &mut Batch) {
     if core.exited {
         return;
     }
+    let _ = batch.flush(core, Instant::now());
     core.revoke();
-    if core.model.feed(&[]).is_ok()
-        && let Ok(snapshot) = core.model.snapshot()
-    {
-        core.last = snapshot;
-    }
+    let _ = core.model.feed(&[]);
     core.exited = true;
     core.exited_at.get_or_insert_with(Instant::now);
     core.publish(
         TerminalEvent::Exited {
-            sequence: core.last.sequence.0,
+            sequence: core.model.sequence(),
         },
         128,
     );
@@ -163,6 +160,7 @@ pub(super) fn pump(
     mut reader: Box<dyn Read + Send>,
 ) {
     let mut bytes = [0; 8192];
+    let mut batch = Batch::default();
     let mut draining: Option<(Instant, usize)> = None;
     let mut eof = false;
     while !stopping.load(Ordering::Acquire) {
@@ -187,16 +185,17 @@ pub(super) fn pump(
                     }
                 }
                 core.stats.output_bytes = core.stats.output_bytes.saturating_add(count as u64);
-                if core.model.feed(&bytes[..count]).is_err() || core.state_changed().is_err() {
-                    core.pty.final_output_unknown(4);
-                    break;
-                }
+                batch.push(&bytes[..count]);
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => (),
             Err(_) => {
                 core.pty.final_output_unknown(5);
                 break;
             }
+        }
+        if batch.due(Instant::now()) && batch.flush(&mut core, Instant::now()).is_err() {
+            core.pty.final_output_unknown(4);
+            break;
         }
         if draining.is_none() && (eof || core.pty.leader_exited()) {
             // Close can emit more output or wait for its output pipe to drain.
@@ -218,7 +217,7 @@ pub(super) fn pump(
             if eof {
                 match core.pty.finish_natural_shutdown() {
                     Ok(true) => {
-                        finish(&mut core);
+                        finish(&mut core, &mut batch);
                         break;
                     }
                     Ok(false) => (),
@@ -237,11 +236,11 @@ pub(super) fn pump(
             core.revoke();
         }
         drop(core);
-        thread::sleep(Duration::from_millis(2));
+        thread::sleep(batch.nap());
     }
     drop(reader);
     let mut core = shared.lock().unwrap_or_else(|p| p.into_inner());
-    finish(&mut core);
+    finish(&mut core, &mut batch);
     // A failed natural close remains visibly failed until the owner explicitly
     // retries. Output failure still performs best-effort resource cleanup, but
     // can never turn the incomplete final model into a confirmed normal exit.

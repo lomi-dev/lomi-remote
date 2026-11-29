@@ -25,6 +25,13 @@ Remote API 2, application 2, grant/context 3, local IPC 1.0 and terminal profile
 major and negotiates the smaller supported minor. The profile is unqualified;
 accepting its exact identifier does not advertise production support.
 
+`terminal_wire` is the device tunnel's `terminal` stream: postcard `TerminalHostMessage`
+(snapshot, delta, exit, control, resync and the replies to requests) and
+`TerminalClientMessage` (input, resize, claim, renew, release), one per stream message,
+with the snapshot and delta layout documented in the module. Local IPC still frames the
+same messages as opaque chunk bytes inside its JSON envelope. The core's `terminal.decode`
+turns a Host message into flat typed-array buffers for renderers.
+
 `Method::rights` distinguishes static capabilities from `StoredOperationRights`.
 The existing `CapabilitySet::authorize` continues to refuse operation status and
 cancel. `authorize_operation` requires an independently authenticated principal

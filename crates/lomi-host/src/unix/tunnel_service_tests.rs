@@ -15,6 +15,7 @@ use lomi_remote_crypto::{Identity, Permissions, Role};
 use lomi_remote_protocol::{
     ipc::{ChatLevel, LocalAuthConfiguration, LocalAuthProvider, LocalFileAcknowledgement},
     rpc::{PaneState, TerminalLayout, TerminalPane, TerminalTab},
+    terminal_wire::{self, TerminalClientMessage, TerminalHostMessage},
     tunnel::DirectoryMessage,
 };
 use serde_json::{Value, json};
@@ -380,6 +381,28 @@ impl Rig {
             .filter(|v| v["type"] == ty)
             .collect()
     }
+    /// Binary `terminal` messages from the Host on `stream`.
+    fn host(&self, stream: u32) -> Vec<TerminalHostMessage> {
+        self.messages(stream)
+            .iter()
+            .filter_map(|m| TerminalHostMessage::decode(m).ok())
+            .collect()
+    }
+    fn client(&mut self, stream: u32, message: &TerminalClientMessage) {
+        self.send(stream, &message.encode().unwrap());
+    }
+    /// Sends one client message and waits for its reply (replies come in request order).
+    fn ask(&mut self, stream: u32, message: TerminalClientMessage) -> TerminalHostMessage {
+        let replies = |r: &Rig| r.host(stream).into_iter().filter(is_reply).count();
+        let before = replies(self);
+        self.client(stream, &message);
+        self.wait("a terminal reply", |r| replies(r) > before);
+        self.host(stream)
+            .into_iter()
+            .filter(is_reply)
+            .nth(before)
+            .unwrap()
+    }
     fn reset_code(&self, stream: u32) -> Option<u64> {
         self.events("streamReset")
             .iter()
@@ -667,6 +690,37 @@ impl Fx {
     }
 }
 
+fn is_reply(m: &TerminalHostMessage) -> bool {
+    use TerminalHostMessage::*;
+    matches!(
+        m,
+        Lease { .. } | Released | InputAck { .. } | ResizeAck { .. } | Error { .. }
+    )
+}
+fn snapshots(rig: &Rig, stream: u32) -> Vec<terminal_wire::Snapshot> {
+    rig.host(stream)
+        .into_iter()
+        .filter_map(|m| match m {
+            TerminalHostMessage::Snapshot(s) => Some(s),
+            _ => None,
+        })
+        .collect()
+}
+fn deltas(rig: &Rig, stream: u32) -> Vec<terminal_wire::Delta> {
+    rig.host(stream)
+        .into_iter()
+        .filter_map(|m| match m {
+            TerminalHostMessage::Delta(d) => Some(d),
+            _ => None,
+        })
+        .collect()
+}
+fn error_name(m: &TerminalHostMessage) -> &str {
+    match m {
+        TerminalHostMessage::Error { code } => code,
+        other => panic!("not an error: {other:?}"),
+    }
+}
 fn kinds(rig: &Rig, stream: u32) -> Vec<String> {
     rig.messages(stream)
         .iter()
@@ -759,31 +813,29 @@ fn directory_is_the_first_message_lists_only_shared_workspaces_and_follows_chang
 fn closing_a_terminal_stream_early_keeps_the_tunnel() {
     let mut fx = Fx::new(true);
     let open = fx.terminal_open();
-    let terminal = serde_json::to_value(fx.terminal()).unwrap();
     let ws = fx.ws();
-    // fill the scrollback so the snapshot spans many chunks
+    // fill the scrollback so the snapshot is large
     let mut ctl = fx.controller();
     let s = ctl.open("terminal", open.clone());
-    let claim = json!({"method": "terminal.claim", "params": {
-        "terminal": terminal, "subscriptionId": "x", "renderedThroughSeq": "0"}});
-    let granted = ctl.request(s, "claim", None, claim);
-    let lease = granted["result"]["params"]["lease"].clone();
-    let input = json!({"method": "terminal.input", "params": {
-        "terminal": terminal, "lease": lease, "inputId": "1", "inputSeq": "1",
-        "bytes": b"seq 1 30000\n".to_vec()}});
-    ctl.request(s, "fill", None, input);
+    assert!(matches!(
+        ctl.ask(s, TerminalClientMessage::Claim),
+        TerminalHostMessage::Lease { .. }
+    ));
+    ctl.ask(
+        s,
+        TerminalClientMessage::Input {
+            input_seq: 1,
+            bytes: b"seq 1 30000\n".to_vec(),
+        },
+    );
     std::thread::sleep(Duration::from_secs(2));
     ctl.op("tunnel.closeStream", json!({"stream": s}), &[]);
     let mut observer = fx.observer();
     for (n, full) in [false, true].into_iter().enumerate() {
         let rig = if full { &mut ctl } else { &mut observer };
         let s = rig.open("terminal", open.clone());
-        let want = if full {
-            "snapshotComplete"
-        } else {
-            "snapshotMetadata"
-        };
-        rig.wait(want, |r| kinds(r, s).contains(&want.to_owned()));
+        let _ = full;
+        rig.wait("snapshot", |r| !snapshots(r, s).is_empty());
         rig.op("tunnel.closeStream", json!({"stream": s}), &[]);
         // the report saw the tunnel close within 2.2 s of the stream
         let start = Instant::now();
@@ -812,51 +864,73 @@ fn closing_a_terminal_stream_early_keeps_the_tunnel() {
 fn terminal_stream_snapshot_input_echo_resize_and_claim_levels() {
     let mut fx = Fx::new(true);
     let open = fx.terminal_open();
-    let terminal = serde_json::to_value(fx.terminal()).unwrap();
     let ws = fx.ws();
 
     // Read level: attach works, the claim is refused with SCOPE_DENIED
     let mut reader = fx.observer();
     let s = reader.open("terminal", open.clone());
-    reader.wait("snapshot", |r| {
-        kinds(r, s).contains(&"snapshotComplete".to_owned())
-    });
-    let claim = json!({"method": "terminal.claim", "params": {
-        "terminal": terminal, "subscriptionId": "x", "renderedThroughSeq": "0"}});
-    let refused = reader.request(s, "claim-read", None, claim.clone());
-    assert_eq!(error_code(&refused), "SCOPE_DENIED", "{refused}");
+    reader.wait("snapshot", |r| !snapshots(r, s).is_empty());
+    let refused = reader.ask(s, TerminalClientMessage::Claim);
+    assert_eq!(error_name(&refused), "SCOPE_DENIED", "{refused:?}");
 
     // Control level: OPEN and claim in one go (the claim does not wait for the snapshot)
     let mut ctl = fx.controller();
     let s = ctl.open("terminal", open);
-    let granted = ctl.request(s, "claim-control", None, claim);
-    assert_eq!(granted["type"], "result", "{granted}");
-    let lease = granted["result"]["params"]["lease"].clone();
-    assert!(lease["token"].is_string(), "{granted}");
-    let kinds_so_far = kinds(&ctl, s);
-    assert_eq!(
-        kinds_so_far[0], "snapshotMetadata",
-        "snapshot comes first: {kinds_so_far:?}"
+    let granted = ctl.ask(s, TerminalClientMessage::Claim);
+    let TerminalHostMessage::Lease {
+        next_input_seq,
+        next_resize_seq,
+        ..
+    } = granted
+    else {
+        panic!("{granted:?}")
+    };
+    assert!(
+        matches!(ctl.host(s)[0], TerminalHostMessage::Snapshot(_)),
+        "the snapshot comes first: {:?}",
+        ctl.host(s)
     );
-    assert!(kinds_so_far.contains(&"snapshotComplete".to_owned()));
 
     // input is echoed by the PTY and arrives as a delta
-    let input = json!({"method": "terminal.input", "params": {
-        "terminal": serde_json::to_value(fx.terminal()).unwrap(), "lease": lease,
-        "inputId": "1", "inputSeq": "1", "bytes": [104, 105, 10]}});
-    let receipt = ctl.request(s, "input-1", None, input);
-    assert_eq!(receipt["type"], "result", "{receipt}");
-    ctl.wait("echo delta", |r| {
-        kinds(r, s).contains(&"deltaComplete".to_owned())
-    });
+    let before = deltas(&ctl, s).len();
+    let receipt = ctl.ask(
+        s,
+        TerminalClientMessage::Input {
+            input_seq: next_input_seq,
+            bytes: vec![104, 105, 10],
+        },
+    );
+    assert!(
+        matches!(receipt, TerminalHostMessage::InputAck { accepted: 3, .. }),
+        "{receipt:?}"
+    );
+    ctl.wait("echo delta", |r| deltas(r, s).len() > before);
+    // sequence numbers are contiguous from the snapshot on
+    let through = snapshots(&ctl, s)[0].through_seq;
+    for (i, d) in deltas(&ctl, s).iter().enumerate() {
+        assert_eq!(d.seq, through + 1 + i as u64, "delta {i}");
+    }
 
     // resize
-    let resize = json!({"method": "terminal.resize", "params": {
-        "terminal": serde_json::to_value(fx.terminal()).unwrap(), "lease": lease,
-        "resizeSeq": "1", "columns": 100, "rows": 30}});
-    let resized = ctl.request(s, "resize-1", None, resize);
-    assert_eq!(resized["type"], "result", "{resized}");
-    assert_eq!(resized["result"]["params"]["columns"], 100);
+    let resized = ctl.ask(
+        s,
+        TerminalClientMessage::Resize {
+            resize_seq: next_resize_seq,
+            cols: 100,
+            rows: 30,
+        },
+    );
+    assert!(
+        matches!(
+            resized,
+            TerminalHostMessage::ResizeAck {
+                cols: 100,
+                rows: 30,
+                ..
+            }
+        ),
+        "{resized:?}"
+    );
 
     // a terminal stream for another workspace is refused
     let b = fx.b.state.context.workspace_id;
@@ -874,9 +948,7 @@ fn unsharing_a_workspace_resets_its_live_terminal_stream() {
     let mut fx = Fx::new(true);
     let mut ctl = fx.controller();
     let s = ctl.open("terminal", fx.terminal_open());
-    ctl.wait("snapshot", |r| {
-        kinds(r, s).contains(&"snapshotComplete".to_owned())
-    });
+    ctl.wait("snapshot", |r| !snapshots(r, s).is_empty());
     assert_eq!(ctl.reset_code(s), None);
     fx.store(|st| st.unshare(fx.ws()).unwrap());
     ctl.wait("reset after unshare", |r| r.reset_code(s).is_some());
@@ -1548,23 +1620,31 @@ fn terminal_open_size_is_applied_with_the_first_claim() {
     let mut open = fx.terminal_open();
     open["cols"] = json!(100);
     open["rows"] = json!(30);
-    let terminal = serde_json::to_value(fx.terminal()).unwrap();
     let (session, epoch) = (fx.terminal().session_id, fx.terminal().session_epoch);
     let mut ctl = fx.controller();
     let s = ctl.open("terminal", open);
-    let claim = json!({"method": "terminal.claim", "params": {
-        "terminal": terminal, "subscriptionId": "x", "renderedThroughSeq": "0"}});
-    let granted = ctl.request(s, "claim", None, claim);
-    assert_eq!(granted["type"], "result", "{granted}");
-    let snapshot = fx.coordinator.terminals.snapshot(session, epoch).unwrap();
-    assert_eq!((snapshot.cols, snapshot.rows), (100, 30));
+    let granted = ctl.ask(s, TerminalClientMessage::Claim);
+    let TerminalHostMessage::Lease {
+        next_resize_seq, ..
+    } = granted
+    else {
+        panic!("{granted:?}")
+    };
+    let state = fx.coordinator.terminals.state(session, epoch).unwrap();
+    assert_eq!((state.cols, state.rows), (100, 30));
     // the lease the device got is the renewed one: its first resize is accepted
-    let lease = granted["result"]["params"]["lease"].clone();
-    let resize = json!({"method": "terminal.resize", "params": {
-        "terminal": terminal, "lease": lease, "resizeSeq": granted["result"]["params"]["nextResizeSeq"],
-        "columns": 90, "rows": 25}});
-    let resized = ctl.request(s, "resize", None, resize);
-    assert_eq!(resized["type"], "result", "{resized}");
+    let resized = ctl.ask(
+        s,
+        TerminalClientMessage::Resize {
+            resize_seq: next_resize_seq,
+            cols: 90,
+            rows: 25,
+        },
+    );
+    assert!(
+        matches!(resized, TerminalHostMessage::ResizeAck { .. }),
+        "{resized:?}"
+    );
 }
 
 #[test]
@@ -1574,41 +1654,36 @@ fn terminal_open_after_seq_resumes_without_a_snapshot_only_when_current() {
     let open = fx.terminal_open();
     let mut ctl = fx.controller();
     let first = ctl.open("terminal", open.clone());
-    ctl.wait("snapshot", |r| {
-        kinds(r, first).contains(&"snapshotComplete".to_owned())
-    });
-    let through = ctl.json_of(first, "snapshotComplete")[0]["data"]["throughSeq"].clone();
-    let seq: u64 = through.as_str().unwrap().parse().unwrap();
+    ctl.wait("snapshot", |r| !snapshots(r, first).is_empty());
+    let seq = snapshots(&ctl, first)[0].through_seq;
 
     // current: no snapshot, the deltas follow
     let mut resume = open.clone();
     resume["afterSeq"] = json!(seq);
     let second = ctl.open("terminal", resume);
-    let terminal = serde_json::to_value(fx.terminal()).unwrap();
-    let claim = json!({"method": "terminal.claim", "params": {
-        "terminal": terminal, "subscriptionId": "x", "renderedThroughSeq": "0"}});
-    let granted = ctl.request(second, "claim", None, claim);
-    assert_eq!(granted["type"], "result", "{granted}");
-    let lease = granted["result"]["params"]["lease"].clone();
-    let input = json!({"method": "terminal.input", "params": {
-        "terminal": terminal, "lease": lease, "inputId": "1", "inputSeq": "1",
-        "bytes": [104, 105, 10]}});
-    let receipt = ctl.request(second, "input", None, input);
-    assert_eq!(receipt["type"], "result", "{receipt}");
-    ctl.wait("delta", |r| {
-        kinds(r, second).contains(&"deltaComplete".to_owned())
-    });
-    let seen = kinds(&ctl, second);
-    assert!(!seen.contains(&"snapshotMetadata".to_owned()), "{seen:?}");
-    assert!(seen.contains(&"deltaMetadata".to_owned()), "{seen:?}");
+    let granted = ctl.ask(second, TerminalClientMessage::Claim);
+    let TerminalHostMessage::Lease { next_input_seq, .. } = granted else {
+        panic!("{granted:?}")
+    };
+    let receipt = ctl.ask(
+        second,
+        TerminalClientMessage::Input {
+            input_seq: next_input_seq,
+            bytes: vec![104, 105, 10],
+        },
+    );
+    assert!(
+        matches!(receipt, TerminalHostMessage::InputAck { .. }),
+        "{receipt:?}"
+    );
+    ctl.wait("delta", |r| !deltas(r, second).is_empty());
+    assert!(snapshots(&ctl, second).is_empty());
 
     // behind (or ahead of) the model: a snapshot
     let mut stale = open;
     stale["afterSeq"] = json!(0);
     let third = ctl.open("terminal", stale);
-    ctl.wait("snapshot", |r| {
-        kinds(r, third).contains(&"snapshotComplete".to_owned())
-    });
+    ctl.wait("snapshot", |r| !snapshots(r, third).is_empty());
 }
 
 /// CPU ticks (10 ms) per thread name, Linux only: where an idle process spends its time.
@@ -1732,21 +1807,29 @@ fn a_stalled_terminal_stream_does_not_block_the_watch_stream() {
     let mut fx = Fx::new(true);
     let mut ctl = fx.controller();
     // The first stream the device opens is 1. From its OPEN on, the Host never sees credit come
-    // back for it (the device would not return it); its snapshot is far larger than the budget.
+    // back for it (the device would not return it); heavy output fills the stream window.
     ctl.stalled.store(1, std::sync::atomic::Ordering::Release);
     let term = ctl.open("terminal", fx.terminal_open());
     assert_eq!(term, 1);
+    ctl.client(term, &TerminalClientMessage::Claim);
+    ctl.wait("a lease", |r| r.host(term).iter().any(is_reply));
+    ctl.client(
+        term,
+        &TerminalClientMessage::Input {
+            input_seq: 1,
+            bytes: b"seq 1 200000\n".to_vec(),
+        },
+    );
     let watch = ctl.open(
         "files.watch",
         json!({"workspaceId": String::from(fx.ws()), "path": root_id(&fx)}),
     );
     let delivered = |r: &Rig| r.messages(term).iter().map(Vec::len).sum::<usize>();
-    ctl.wait("the terminal's budget", |r| delivered(r) >= FLIGHT - 20_000);
+    ctl.wait("the terminal's budget", |r| delivered(r) >= 60_000);
     std::thread::sleep(Duration::from_millis(500));
     ctl.settle(Vec::new());
     let stalled_at = delivered(&ctl);
     assert!(stalled_at <= FLIGHT, "{stalled_at} bytes went out");
-    assert!(!kinds(&ctl, term).contains(&"snapshotComplete".to_owned()));
 
     // another stream on the same tunnel is not held up
     fs::write(fx.root.join("while-stalled.txt"), b"x").unwrap();

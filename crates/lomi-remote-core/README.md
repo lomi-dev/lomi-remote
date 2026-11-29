@@ -110,6 +110,36 @@ records. The tunnel's own call results are not shown as `callDone`; unclaimed `c
   `tunnel.new`. A cursor is dropped when its stream closes or resets.
 * `directory.decodeMessage` (stateless, handle 0) + payload = one `directory` stream message (postcard
   `DirectoryMessage`): its serde JSON (`{"snapshot": {...}}` / `{"change": {...}}`); error `malformed`.
+* `terminal.decode` (stateless, handle 0) + payload = one Host `terminal` stream message (postcard
+  `TerminalHostMessage`), as flat little-endian `u32` words plus a UTF-8 blob. It returns no records, so the record
+  order rule above does not apply to it; error `malformed`. The result is the status byte, three zero pad
+  bytes, then the buffer, so the words start at byte 4 of the call result and `new Uint32Array(buf.buffer,
+  buf.byteOffset + 4, n)` needs no copy (`n` = word 1 + 2). Words 0 and 1 are the kind and the number of words
+  after them; the blob starts right behind the last word. 64-bit values are two words, low first. A string is
+  `offset, length` into the blob; an optional string is `set, offset, length`. Colours: `0` default,
+  `1<<24 | index`, `2<<24 | 0xRRGGBB`, `3<<24` none. Cells are two words: the glyph (a scalar value; `0`
+  for an empty spacer; `1<<31 | blob offset` for text of several scalars) and `style | width<<16 | blob
+  length<<18`. State is eight words: active (0 normal, 1 alternate), cursor x, cursor y, cursor shape (0
+  block, 1 underline, 2 bar), blinking, modes (`MODE_*` bits of `terminal_wire`), mouse tracking, mouse
+  encoding. A style table is `count`, then five words per style (fg, bg, underline colour, `flags |
+  underline<<8`, link = index + 1 or 0), then `linkCount` and two strings (id, uri) per link. A colour list
+  is `count` then `index, 0xRRGGBB` pairs.
+  Kinds: `1` snapshot: seq (2), cols, rows, state (8), title (3), cwd (3), colours, styles, then for the
+  normal and the alternate buffer `lines`, `lines` wrapped flags and `lines * cols` dense cells.
+  `2` delta: seq (2), a presence word (bits: 0 state, 1 title, 2 colours, 3 cwd, 4 normal, 5 alternate), the
+  present items in the order state, title (3), colours, cwd (3), the style table, then per present buffer
+  `dropFront`, `lines`, `rowCount` and per row `index`, `wrapped`, `segmentCount` and per segment `col`,
+  `length`, `length` cells. Apply: drop `dropFront` lines from the front, set the line count to `lines` (new
+  lines are complete rows, in order), overwrite the segment cells. `3` exit: seq (2), has code, code. `4`
+  control: seq (2), version (2), controlled. `5` resync: reason (0 gap, 1 staleCursor, 2 workspaceEpochChanged,
+  3 runtimeChanged, 4 sessionEpochChanged, 5 profileChanged, 6 subscriberOverflow, 7 watchOverflow, 8
+  snapshotInvalid, 9 assemblyTimeout); a fresh snapshot follows. `6` lease: version (2), expiresInMs, nextInputSeq
+  (2), nextResizeSeq (2). `7` released. `8` inputAck: inputSeq (2), accepted. `9` resizeAck: resizeSeq (2),
+  cols, rows. `10` error: code string (`CONTROL_REQUIRED`, ...). Replies (6 to 10) answer client messages in order.
+* `terminal.encode {kind, ...}` (stateless): `input {inputSeq}` + payload = the bytes (1 to 16384), `resize
+  {resizeSeq, cols, rows}`, `claim`, `renew`, `release`. The result is the postcard `TerminalClientMessage`; send it
+  with `tunnel.send` on the terminal stream. OPEN and a first `claim` may be sent back to back; the Host holds
+  the claim until the snapshot is out. There is no ack message: credit is the acknowledgement.
 * Message 4 (the Host's first transport message) is a postcard `HostGreeting`, not a frame batch.
 
 Directory: `directory.new {accountId, deviceId}`; `directory.open {accountId, deviceId, minKeyId}`;

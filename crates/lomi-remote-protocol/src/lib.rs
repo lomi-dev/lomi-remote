@@ -12,6 +12,7 @@ mod operations;
 mod primitives;
 pub mod rpc;
 pub mod streams;
+pub mod terminal_wire;
 pub mod tunnel;
 pub use chat::*;
 pub use errors::*;

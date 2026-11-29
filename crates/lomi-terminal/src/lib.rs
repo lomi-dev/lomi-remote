@@ -1,10 +1,12 @@
 //! Host-owned PTY sessions; one Rust parser per session, bounded observer queues,
 //! explicit connection-bound control, and ephemeral byte-count receipts.
+pub use lomi_remote_protocol::terminal_wire::Snapshot;
 use lomi_remote_protocol::{
     ConsumerAuthorizationId, SessionEpoch, TerminalSessionId, ipc::LocalShellIntegration,
     streams::WorkingDirectory,
 };
-use lomi_terminal_state::{GridPatch, Snapshot, TerminalState};
+use lomi_terminal_state::TerminalState;
+pub use lomi_terminal_state::Update;
 #[cfg(any(unix, windows))]
 use std::thread;
 use std::{
@@ -21,7 +23,8 @@ use uuid::Uuid;
 
 pub mod shell;
 
-pub const ATTACHMENT_BYTES: usize = lomi_terminal_state::MAX_SNAPSHOT_BYTES;
+/// What a subscriber may have queued before it is told to resync (spec 03, section 12).
+pub const ATTACHMENT_BYTES: usize = 1024 * 1024;
 pub const MAX_ATTACHMENTS: usize = 64;
 pub const MAX_SESSIONS: usize = 32;
 pub const INPUT_LIMIT: usize = 16384;
@@ -125,6 +128,12 @@ pub struct InputReceipt {
     pub accepted_bytes: usize,
     pub outcome: InputOutcome,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionState {
+    pub sequence: u64,
+    pub rows: usize,
+    pub cols: usize,
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResizeReceipt {
     pub resize_seq: u64,
@@ -133,7 +142,8 @@ pub struct ResizeReceipt {
 }
 #[derive(Debug, Clone)]
 pub enum TerminalEvent {
-    State(Box<GridPatch>),
+    /// A delta, or a snapshot when the geometry changed.
+    State(Box<Update>),
     ControlChanged {
         sequence: u64,
         version: u64,
@@ -224,7 +234,7 @@ impl Attachment {
         if !current_fence() {
             return Err(Error::FenceRejected);
         }
-        let current = core.last.sequence.0;
+        let current = core.model.sequence();
         let subscriber = core
             .subscribers
             .get_mut(&self.id)
@@ -273,7 +283,6 @@ pub struct SessionStats {
 struct Core {
     epoch: SessionEpoch,
     model: TerminalState,
-    last: Snapshot,
     subscribers: HashMap<Uuid, Subscriber>,
     lease: Option<LeaseState>,
     lease_version: u64,
@@ -353,23 +362,22 @@ impl Core {
         }
     }
     fn state_changed(&mut self) -> Result<()> {
-        let next = self.model.snapshot().map_err(|_| Error::StateFailed)?;
-        let delta = GridPatch::between(&self.last, &next).map_err(|_| Error::StateFailed)?;
-        let grid_bytes = serde_json::to_vec(&delta)
-            .map_err(|_| Error::StateFailed)?
-            .len();
+        let update = self.model.take_update().map_err(|_| Error::StateFailed)?;
         let working_directory = self
             .model
             .working_directory()
             .and_then(|path| WorkingDirectory::try_from(path.to_owned()).ok());
-        let bytes = grid_bytes.saturating_add(
+        let bytes = match &update {
+            Update::Delta(d) => d.approx_bytes(),
+            Update::Snapshot(s) => s.approx_bytes(),
+        }
+        .saturating_add(
             working_directory
                 .as_ref()
                 .map_or(0, |path| path.as_str().len()),
         );
-        self.last = next;
         self.publish_with_metadata(
-            TerminalEvent::State(Box::new(delta)),
+            TerminalEvent::State(Box::new(update)),
             bytes,
             working_directory,
         );
@@ -381,20 +389,14 @@ impl Core {
             self.exited_at.get_or_insert_with(Instant::now);
             return;
         }
-        if let Ok(snapshot) = self.model.snapshot() {
-            self.last = snapshot;
-            self.publish(
-                TerminalEvent::ControlChanged {
-                    sequence: self.last.sequence.0,
-                    version: self.lease_version,
-                    controlled,
-                },
-                128,
-            );
-        } else {
-            self.exited = true;
-            self.exited_at.get_or_insert_with(Instant::now);
-        }
+        self.publish(
+            TerminalEvent::ControlChanged {
+                sequence: self.model.sequence(),
+                version: self.lease_version,
+                controlled,
+            },
+            128,
+        );
     }
     fn revoke(&mut self) {
         if self.lease.take().is_some() {
@@ -439,6 +441,44 @@ impl Core {
         {
             self.revoke();
         }
+    }
+}
+/// PTY output waiting for the next delta. Bytes arriving after a quiet spell go out at once;
+/// bytes arriving within `COALESCE` of the previous delta wait for its end, so a burst costs
+/// one delta per window instead of one per read.
+const COALESCE: Duration = Duration::from_millis(4);
+/// Stays under the model's per-feed limit with room for one more read.
+const BATCH_MAX: usize = 48 * 1024;
+#[derive(Default)]
+struct Batch {
+    bytes: Vec<u8>,
+    flushed: Option<Instant>,
+}
+impl Batch {
+    fn push(&mut self, data: &[u8]) {
+        self.bytes.extend_from_slice(data);
+    }
+    fn due(&self, now: Instant) -> bool {
+        !self.bytes.is_empty()
+            && (self.bytes.len() >= BATCH_MAX
+                || self
+                    .flushed
+                    .is_none_or(|t| now.duration_since(t) >= COALESCE))
+    }
+    /// Feeds the model what was collected and publishes the one delta for it.
+    fn flush(&mut self, core: &mut Core, now: Instant) -> Result<()> {
+        if self.bytes.is_empty() {
+            return Ok(());
+        }
+        let fed = core.model.feed(&self.bytes);
+        self.bytes.clear();
+        self.flushed = Some(now);
+        fed.map_err(|_| Error::StateFailed)?;
+        core.state_changed()
+    }
+    /// How long the pump may sleep: a waiting batch is looked at again soon.
+    fn nap(&self) -> Duration {
+        Duration::from_millis(if self.bytes.is_empty() { 2 } else { 1 })
     }
 }
 struct Session {
@@ -540,7 +580,6 @@ pub struct SpawnPreparation<'a> {
     epoch: SessionEpoch,
     profile: SpawnProfile,
     model: Option<TerminalState>,
-    last: Option<Snapshot>,
     control: Arc<SpawnControl>,
 }
 impl SpawnPreparation<'_> {
@@ -742,7 +781,6 @@ impl TerminalService {
                 epoch,
             )
             .map_err(|_| Error::InvalidArgument)?;
-            let last = model.snapshot().map_err(|_| Error::StateFailed)?;
             let control = Arc::new(SpawnControl {
                 cancelled: AtomicBool::new(false),
                 gate: Arc::new(Mutex::new(())),
@@ -753,7 +791,6 @@ impl TerminalService {
                 epoch,
                 profile: profile.clone(),
                 model: Some(model),
-                last: Some(last),
                 control: control.clone(),
             };
             sessions.pending.insert(id, control);
@@ -810,7 +847,6 @@ impl TerminalService {
             };
             let profile = materialized.as_ref().unwrap_or(&preparation.profile);
             let model = preparation.model.take().ok_or(Error::StateFailed)?;
-            let last = preparation.last.take().ok_or(Error::StateFailed)?;
             if preparation.control.cancelled.load(Ordering::Acquire) {
                 return Err(Error::SpawnFailed);
             }
@@ -877,7 +913,6 @@ impl TerminalService {
             let core = Arc::new(Mutex::new(Core {
                 epoch,
                 model,
-                last,
                 subscribers: HashMap::new(),
                 lease: None,
                 lease_version: 0,
@@ -1045,7 +1080,8 @@ impl TerminalService {
         session.stop()?;
         Ok(true)
     }
-    pub fn snapshot(&self, id: TerminalSessionId, epoch: SessionEpoch) -> Result<Snapshot> {
+    /// Where the session stands: the model's sequence and size.
+    pub fn state(&self, id: TerminalSessionId, epoch: SessionEpoch) -> Result<SessionState> {
         let session = self.session(id)?;
         let _gate = session
             .retirement_gate
@@ -1053,7 +1089,11 @@ impl TerminalService {
             .unwrap_or_else(|p| p.into_inner());
         let core = session.core.lock().map_err(|_| Error::StateFailed)?;
         core.check_read(epoch)?;
-        Ok(core.last.clone())
+        Ok(SessionState {
+            sequence: core.model.sequence(),
+            rows: core.model.rows(),
+            cols: core.model.cols(),
+        })
     }
     pub fn attach(
         &self,
@@ -1090,7 +1130,7 @@ impl TerminalService {
         }
         let attachment = Uuid::new_v4();
         let queue = Arc::new(Mutex::new(Queue::default()));
-        let snapshot = core.last.clone();
+        let snapshot = core.model.snapshot().map_err(|_| Error::StateFailed)?;
         let working_directory = core
             .model
             .working_directory()
@@ -1100,19 +1140,18 @@ impl TerminalService {
         // its initial snapshot remains the checkpoint before that event.
         if core.exited {
             core.model.feed(&[]).map_err(|_| Error::StateFailed)?;
-            core.last = core.model.snapshot().map_err(|_| Error::StateFailed)?;
         }
         core.subscribers.insert(
             attachment,
             Subscriber {
                 connection: connection.clone(),
                 queue: queue.clone(),
-                snapshot_seq: snapshot.sequence.0,
+                snapshot_seq: snapshot.through_seq,
                 ack: None,
             },
         );
         if core.exited {
-            let sequence = core.last.sequence.0;
+            let sequence = core.model.sequence();
             core.publish(TerminalEvent::Exited { sequence }, 128);
         }
         Ok(Attachment {
@@ -1163,7 +1202,7 @@ impl TerminalService {
             .filter(|(_, s)| {
                 &s.connection == connection
                     && s.ack
-                        .is_some_and(|ack| core.last.sequence.0.saturating_sub(ack) <= 64)
+                        .is_some_and(|ack| core.model.sequence().saturating_sub(ack) <= 64)
             })
             .max_by_key(|(_, s)| s.ack)
             .map(|(id, _)| *id)
@@ -1715,3 +1754,43 @@ pub fn internal_pty_coalition_recover(profile_dir: &std::path::Path) -> Result<(
 // Source-authored pure admission tests: no PTY, command, socket, or backend.
 
 // Pure lock/gate regressions: inert backend, no PTY, worker, process or socket.
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    #[test]
+    fn output_after_a_quiet_spell_is_due_at_once_and_a_burst_waits_for_the_window() {
+        let t0 = Instant::now();
+        let mut batch = Batch::default();
+        assert!(!batch.due(t0), "nothing collected, nothing due");
+        batch.push(b"a");
+        assert!(batch.due(t0), "the first bytes after quiet go out at once");
+        batch.bytes.clear();
+        batch.flushed = Some(t0);
+        // A burst: more reads inside the window collect into one delta.
+        for _ in 0..10 {
+            batch.push(&[b'x'; 8192][..64]);
+        }
+        assert!(!batch.due(t0 + Duration::from_millis(1)));
+        assert!(!batch.due(t0 + COALESCE - Duration::from_micros(1)));
+        assert!(batch.due(t0 + COALESCE));
+        assert_eq!(batch.bytes.len(), 640, "one feed carries the whole burst");
+    }
+    #[test]
+    fn a_full_batch_is_due_before_the_window_ends_and_stays_below_the_feed_limit() {
+        let t0 = Instant::now();
+        let mut batch = Batch {
+            flushed: Some(t0),
+            ..Batch::default()
+        };
+        while !batch.due(t0) {
+            batch.push(&[0; 8192]);
+        }
+        assert!(batch.bytes.len() >= BATCH_MAX);
+        assert!(
+            batch.bytes.len() <= lomi_terminal_state::MAX_OUTPUT_CHUNK,
+            "one feed may not exceed the model's chunk limit"
+        );
+    }
+}

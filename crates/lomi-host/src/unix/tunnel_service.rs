@@ -1,6 +1,6 @@
 //! The Host side of the device tunnel streams (plan-1.0 P3a.9): `rpc` on stream 0, `directory`,
-//! `terminal`, `chat`, `files.watch` and `transfer`. Messages are today's frames (JSON), carried
-//! as stream messages; the binary encodings are P4.
+//! `terminal`, `chat`, `files.watch` and `transfer`. `terminal` messages are binary (postcard,
+//! `terminal_wire`); the other streams still carry JSON frames.
 //!
 //! Threads. The engine calls this service on the uplink thread, where nothing may block, so a
 //! callback only hands bytes to the tunnel's workers and returns:
@@ -53,7 +53,7 @@ use super::{
     remote_chat::{self, ChatSub, Grant, Scope},
     remote_files,
     remote_files_watch::RemoteWatch,
-    remote_terminal::{fault, lease_result, terminal as terminal_error},
+    remote_terminal::{fault, terminal as terminal_error},
     rpc::{ConnectionState, dispatch},
     tunnel_authz::{Denied, DeviceAccess, Granted, Target, authorize, call_workspace},
     tunnel_consent::{ControlError, DeviceConsent, Mode},
@@ -64,6 +64,7 @@ use lomi_host_http::uplink::{
 };
 use lomi_host_store::ProjectRecord;
 use lomi_remote_crypto::Identity;
+use lomi_remote_protocol::terminal_wire::{TerminalClientMessage, TerminalHostMessage};
 use lomi_remote_protocol::{
     rpc::*,
     streams::*,
@@ -76,7 +77,9 @@ use lomi_remote_protocol::{
     },
     *,
 };
-use lomi_terminal::{Attachment, AuthenticatedConnection, ControlLease, TerminalEvent};
+use lomi_terminal::{
+    Attachment, AuthenticatedConnection, ControlLease, LEASE_TTL, TerminalEvent, Update,
+};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     sync::{
@@ -92,7 +95,6 @@ const DIRECTORY: u32 = 2;
 /// Bytes handed to the engine for one stream and not yet sent.
 const FLIGHT: usize = 128 * 1024;
 const JOBS: usize = 256;
-const CHUNK: usize = 16384;
 const VIEW_TTL: Duration = Duration::from_secs(1);
 const DIRECTORY_EVERY: Duration = Duration::from_secs(2);
 /// How often an open tunnel looks at what has no wake-up: the view, the directory, file watches.
@@ -795,82 +797,6 @@ impl Pipe {
     }
 }
 
-struct Emission {
-    bytes: Vec<u8>,
-    position: usize,
-    /// `None` for a snapshot.
-    previous: Option<u64>,
-    through: u64,
-    offset: u64,
-    header: bool,
-    snapshot: Option<TerminalSnapshotMetadata>,
-    working_directory: Option<WorkingDirectory>,
-}
-impl Emission {
-    fn next(
-        &mut self,
-        terminal: &TerminalContext,
-        id: &SubscriptionId,
-    ) -> (TerminalStreamFrame, bool) {
-        let (terminal, subscription_id) = (terminal.clone(), id.clone());
-        if let Some(meta) = self.snapshot.take() {
-            return (TerminalStreamFrame::SnapshotMetadata(meta), false);
-        }
-        if let (true, Some(previous)) = (std::mem::take(&mut self.header), self.previous) {
-            return (
-                TerminalStreamFrame::DeltaMetadata(TerminalDeltaMetadata {
-                    terminal,
-                    subscription_id,
-                    previous_seq: TerminalSeq(DecimalU64(previous)),
-                    through_seq: TerminalSeq(DecimalU64(self.through)),
-                    chunk_count: ChunkCount(self.bytes.len().div_ceil(CHUNK) as u32),
-                    total_bytes: DecimalU64(self.bytes.len() as u64),
-                    working_directory: self.working_directory.clone().into(),
-                }),
-                false,
-            );
-        }
-        if self.position < self.bytes.len() {
-            let index = ChunkIndex((self.position / CHUNK) as u32);
-            let end = (self.position + CHUNK).min(self.bytes.len());
-            let bytes = BoundedList(self.bytes[self.position..end].to_vec());
-            self.position = end;
-            let frame = if self.previous.is_some() {
-                TerminalStreamFrame::DeltaChunk(TerminalDeltaChunk {
-                    terminal,
-                    subscription_id,
-                    index,
-                    bytes,
-                })
-            } else {
-                TerminalStreamFrame::SnapshotChunk(TerminalSnapshotChunk {
-                    terminal,
-                    subscription_id,
-                    index,
-                    bytes,
-                })
-            };
-            return (frame, false);
-        }
-        let through_seq = TerminalSeq(DecimalU64(self.through));
-        let frame = if self.previous.is_some() {
-            TerminalStreamFrame::DeltaComplete(TerminalDeltaComplete {
-                terminal,
-                subscription_id,
-                through_seq,
-            })
-        } else {
-            TerminalStreamFrame::SnapshotComplete(TerminalSnapshotComplete {
-                terminal,
-                subscription_id,
-                through_seq,
-                output_offset: DecimalU64(self.offset),
-            })
-        };
-        (frame, true)
-    }
-}
-
 struct Term {
     open: OpenParams,
     terminal: TerminalContext,
@@ -878,8 +804,8 @@ struct Term {
     wake: Waker,
     /// The size the device opened with, applied once with its first claim.
     size: Option<(u32, u32)>,
-    id: SubscriptionId,
-    emission: Option<Emission>,
+    /// The encoded snapshot not yet produced: at open and after a resync.
+    first: Option<Vec<u8>>,
     /// `None` until the snapshot has been handed over; control messages wait until then.
     sent_through: Option<u64>,
     lease: Option<ControlLease>,
@@ -1200,16 +1126,14 @@ impl Hub {
             attachment,
             wake,
             size: Some((p.cols.0, p.rows.0)),
-            id: SubscriptionId::try_from(format!("terminal-{}", uuid::Uuid::new_v4().simple()))
-                .map_err(|_| RESET_UNAVAILABLE)?,
-            emission: None,
+            first: None,
             sent_through: None,
             lease: None,
             held: VecDeque::new(),
         };
         // The device is already current when it names the model's sequence: no snapshot, the
         // deltas follow. The model keeps no history, so any other `afterSeq` gets a snapshot.
-        let current = term.attachment.snapshot.sequence.0;
+        let current = term.attachment.snapshot.through_seq;
         if p.after_seq == Some(current)
             && term
                 .attachment
@@ -1336,39 +1260,27 @@ impl Hub {
         }
     }
 
-    /// One control message (ack, claim, renew, release, input, resize) and its reply.
+    /// One control message (claim, renew, release, input, resize) and its reply.
     fn terminal_message(&mut self, stream: u32, data: &[u8]) -> Result<Vec<u8>, u16> {
-        let envelope = RpcEnvelope::decode(data).map_err(|_| RESET_INVALID)?;
-        let call = envelope.call;
-        let context = match &call {
-            RpcCall::TerminalAck(p) => &p.terminal,
-            RpcCall::TerminalClaim(p) => &p.terminal,
-            RpcCall::TerminalRenew(p) | RpcCall::TerminalRelease(p) => &p.terminal,
-            RpcCall::TerminalInput(p) => &p.terminal,
-            RpcCall::TerminalResize(p) => &p.terminal,
-            _ => return Err(RESET_INVALID),
-        }
-        .clone();
+        let message = TerminalClientMessage::decode(data).map_err(|_| RESET_INVALID)?;
         let Some(Sub::Terminal(term)) = self.subs.get_mut(&stream) else {
             return Err(RESET_GONE);
         };
-        if context != term.terminal {
-            return Err(RESET_INVALID);
-        }
         let ctx = self.ctx.clone();
         let result = (|| {
             let mut view = ctx.view(false)?;
             let ws = term.terminal.workspace.workspace_id;
-            ctx.check(&mut view, &Target::message(&ws, call.method()))
+            ctx.check(&mut view, &Target::message(&ws, client_method(&message)))
                 .map_err(denied)?;
-            term.control(&ctx, &call)
+            term.control(&ctx, &message)
         })();
-        encode(&response(
-            &envelope.request_id,
-            call.chat_operation_id(),
-            result,
-        ))
-        .ok_or(RESET_UNAVAILABLE)
+        let reply = result.unwrap_or_else(|e| TerminalHostMessage::Error {
+            code: serde_json::to_value(e.code())
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+        });
+        reply.encode().map_err(|_| RESET_UNAVAILABLE)
     }
 
     // -- output ---------------------------------------------------------------------------
@@ -1438,7 +1350,7 @@ impl Hub {
                 None => return Ok(false),
             },
             Sub::Terminal(t) => match t.next(&ctx)? {
-                Some((frame, end)) => (json(serde_json::to_vec(&frame))?, end),
+                Some((bytes, end)) => (bytes, end),
                 None => return Ok(false),
             },
             Sub::Transfer(t) => {
@@ -1690,172 +1602,116 @@ fn attach(
 }
 
 impl Term {
-    /// Snapshot of the current attachment, sent as metadata, chunks and a completion.
+    /// Encodes the snapshot of the current attachment; `next` hands it out.
     fn begin(&mut self) -> Result<(), u16> {
-        let snapshot = &self.attachment.snapshot;
-        let bytes = serde_json::to_vec(snapshot).map_err(|_| RESET_UNAVAILABLE)?;
-        if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
-            return Err(RESET_BUSY);
-        }
-        let wd = self.attachment.working_directory.clone();
-        self.id = SubscriptionId::try_from(format!("terminal-{}", uuid::Uuid::new_v4().simple()))
-            .map_err(|_| RESET_UNAVAILABLE)?;
-        let meta = TerminalSnapshotMetadata {
-            terminal: self.terminal.clone(),
-            subscription_id: self.id.clone(),
-            through_seq: TerminalSeq(snapshot.sequence),
-            output_offset: snapshot.output_offset,
-            columns: TerminalDimension(snapshot.cols as u32),
-            rows: TerminalDimension(snapshot.rows as u32),
-            chunk_count: ChunkCount(bytes.len().div_ceil(CHUNK) as u32),
-            total_bytes: DecimalU64(bytes.len() as u64),
-            working_directory: wd.into(),
-        };
+        let bytes = TerminalHostMessage::Snapshot(self.attachment.snapshot.clone())
+            .encode()
+            .map_err(|_| RESET_BUSY)?;
         self.sent_through = None;
-        self.emission = Some(Emission {
-            bytes,
-            position: 0,
-            previous: None,
-            through: snapshot.sequence.0,
-            offset: snapshot.output_offset.0,
-            header: false,
-            snapshot: Some(meta),
-            working_directory: None,
-        });
+        self.first = Some(bytes);
         Ok(())
     }
 
-    /// The next frame: the rest of an emission first, then queued terminal events.
-    fn next(&mut self, ctx: &Ctx) -> Result<Option<(TerminalStreamFrame, bool)>, u16> {
-        if let Some(e) = &mut self.emission {
-            let (frame, done) = e.next(&self.terminal, &self.id);
-            if done {
-                // Credit is the renderer's acknowledgement in a tunnel (spec 8): what the engine
-                // has taken is acknowledged here, so a claim never waits for a separate ack.
-                let through = e.through;
-                let _ = self
-                    .attachment
-                    .acknowledge_checked(&ctx.principal, through, || true);
-                self.sent_through = Some(through);
-                self.emission = None;
-            }
-            return Ok(Some((frame, false)));
+    /// What the device has taken is acknowledged here (credit is its acknowledgement in a
+    /// tunnel), so a claim never waits for a separate ack.
+    fn sent(&mut self, ctx: &Ctx, through: u64) {
+        let _ = self
+            .attachment
+            .acknowledge_checked(&ctx.principal, through, || true);
+        self.sent_through = Some(through);
+    }
+
+    /// The next message: the snapshot first, then queued terminal events.
+    fn next(&mut self, ctx: &Ctx) -> Result<Option<(Vec<u8>, bool)>, u16> {
+        if let Some(bytes) = self.first.take() {
+            self.sent(ctx, self.attachment.snapshot.through_seq);
+            return Ok(Some((bytes, false)));
         }
         let Some(queued) = self.attachment.try_next_with_metadata() else {
             return Ok(None);
         };
-        let (terminal, id) = (self.terminal.clone(), self.id.clone());
-        let delta_frame = |change| {
-            TerminalStreamFrame::Delta(TerminalDelta {
-                terminal: terminal.clone(),
-                subscription_id: id.clone(),
-                seq: TerminalSeq(DecimalU64(0)),
-                change,
-            })
-        };
-        match &*queued.event {
-            TerminalEvent::State(delta) => {
-                let bytes = serde_json::to_vec(delta).map_err(|_| RESET_UNAVAILABLE)?;
-                if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
-                    return self.resync(ctx);
-                }
-                self.emission = Some(Emission {
-                    bytes,
-                    position: 0,
-                    previous: Some(delta.previous_sequence().0),
-                    through: delta.sequence().0,
-                    offset: delta.output_offset().0,
-                    header: true,
-                    snapshot: None,
-                    working_directory: queued.working_directory.clone(),
-                });
-                self.next(ctx)
-            }
+        let (message, through, end) = match &*queued.event {
+            TerminalEvent::State(update) => match &**update {
+                Update::Delta(d) => (TerminalHostMessage::Delta((**d).clone()), d.seq, false),
+                Update::Snapshot(s) => (
+                    TerminalHostMessage::Snapshot((**s).clone()),
+                    s.through_seq,
+                    false,
+                ),
+            },
             TerminalEvent::ControlChanged {
                 sequence,
                 version,
                 controlled,
-            } => {
-                let mut frame =
-                    delta_frame(TerminalChange::ControlChanged(TerminalControlChanged {
-                        terminal: self.terminal.clone(),
-                        lease_version: DecimalU64(*version),
-                        controlled: *controlled,
-                    }));
-                if let TerminalStreamFrame::Delta(d) = &mut frame {
-                    d.seq = TerminalSeq(DecimalU64(*sequence));
-                }
-                let _ = self
-                    .attachment
-                    .acknowledge_checked(&ctx.principal, *sequence, || true);
-                self.sent_through = Some(*sequence);
-                Ok(Some((frame, false)))
-            }
-            TerminalEvent::Exited { sequence } => {
-                let mut frame = delta_frame(TerminalChange::Exit(TerminalExit { exit_code: None }));
-                if let TerminalStreamFrame::Delta(d) = &mut frame {
-                    d.seq = TerminalSeq(DecimalU64(*sequence));
-                }
-                Ok(Some((frame, true)))
-            }
-            TerminalEvent::ResyncRequired => self.resync(ctx),
-        }
+            } => (
+                TerminalHostMessage::Control {
+                    seq: *sequence,
+                    version: *version,
+                    controlled: *controlled,
+                },
+                *sequence,
+                false,
+            ),
+            TerminalEvent::Exited { sequence } => (
+                TerminalHostMessage::Exit {
+                    seq: *sequence,
+                    code: None,
+                },
+                *sequence,
+                true,
+            ),
+            TerminalEvent::ResyncRequired => return self.resync(ctx),
+        };
+        let Ok(bytes) = message.encode() else {
+            return self.resync(ctx);
+        };
+        self.sent(ctx, through);
+        Ok(Some((bytes, end)))
     }
 
     /// Overflow: tell the device, then start again from a fresh snapshot on the same stream.
-    fn resync(&mut self, ctx: &Ctx) -> Result<Option<(TerminalStreamFrame, bool)>, u16> {
-        let frame = TerminalStreamFrame::ResyncRequired(TerminalResync {
-            terminal: self.terminal.clone(),
-            subscription_id: self.id.clone(),
+    fn resync(&mut self, ctx: &Ctx) -> Result<Option<(Vec<u8>, bool)>, u16> {
+        let bytes = TerminalHostMessage::Resync {
             reason: ResyncReason::SubscriberOverflow,
-        });
+        }
+        .encode()
+        .map_err(|_| RESET_UNAVAILABLE)?;
         let coordinator = ctx.coordinator().map_err(|_| RESET_UNAVAILABLE)?;
         self.attachment = attach(&coordinator, &ctx.principal, &self.terminal, &self.wake)?;
         self.begin()?;
-        Ok(Some((frame, false)))
+        Ok(Some((bytes, false)))
     }
 
-    fn lease(&self, binding: &LeaseBinding) -> Result<ControlLease, RemoteError> {
+    fn held(&self) -> Result<ControlLease, RemoteError> {
         self.lease
             .clone()
-            .filter(|l| {
-                l.wire_token() == String::from(binding.token.clone())
-                    && l.version == binding.version.0
-            })
             .ok_or_else(|| fault(ErrorCode::ControlRequired))
     }
 
-    fn ack(&self, ctx: &Ctx, id: &SubscriptionId, through: u64) -> Result<(), RemoteError> {
-        if *id != self.id || self.sent_through.is_none_or(|sent| through > sent) {
-            return Err(fault(ErrorCode::ResyncRequired));
-        }
-        self.attachment
-            .acknowledge_checked(&ctx.principal, through, || true)
-            .map_err(terminal_error)
-    }
-
-    fn control(&mut self, ctx: &Ctx, call: &RpcCall) -> Result<RpcResult, RemoteError> {
+    fn control(
+        &mut self,
+        ctx: &Ctx,
+        message: &TerminalClientMessage,
+    ) -> Result<TerminalHostMessage, RemoteError> {
         let coordinator = ctx.coordinator()?;
         let terminals = &coordinator.terminals;
         let (session, epoch) = (self.terminal.session_id, self.terminal.session_epoch);
         let principal = &ctx.principal;
-        Ok(match call {
-            RpcCall::TerminalAck(p) => {
-                self.ack(ctx, &p.subscription_id, p.through_seq.0.0)?;
-                RpcResult::TerminalAck(TerminalAckResult {
-                    subscription_id: p.subscription_id.clone(),
-                    through_seq: p.through_seq,
-                })
-            }
-            RpcCall::TerminalClaim(_) => {
-                // `renderedThroughSeq` is not needed: the Host acknowledged what it sent.
+        let reply = |l: &ControlLease| TerminalHostMessage::Lease {
+            version: l.version,
+            expires_in_ms: LEASE_TTL.as_millis() as u32,
+            next_input_seq: l.next_input_seq,
+            next_resize_seq: l.next_resize_seq,
+        };
+        Ok(match message {
+            TerminalClientMessage::Claim => {
                 let mut lease = terminals
                     .claim_checked(session, epoch, principal, || true)
                     .map_err(terminal_error)?;
                 // The size the device opened with, once: resizing needs the lease. A refusal
                 // leaves the claim as it is.
                 if let Some((cols, rows)) = self.size.take()
-                    && let Ok(now) = terminals.snapshot(session, epoch)
+                    && let Ok(now) = terminals.state(session, epoch)
                     && (now.cols as u32, now.rows as u32) != (cols, rows)
                     && terminals
                         .resize(
@@ -1874,82 +1730,86 @@ impl Term {
                 {
                     lease = renewed;
                 }
-                let result = lease_result(self.terminal.clone(), &lease);
+                let message = reply(&lease);
                 self.lease = Some(lease);
-                RpcResult::TerminalClaim(result)
+                message
             }
-            RpcCall::TerminalRenew(p) => {
-                let lease = self.lease(&p.lease)?;
+            TerminalClientMessage::Renew => {
+                let lease = self.held()?;
                 let renewed = terminals
                     .renew_checked(session, epoch, principal, &lease, || true)
                     .map_err(terminal_error)?;
-                let result = lease_result(self.terminal.clone(), &renewed);
+                let message = reply(&renewed);
                 self.lease = Some(renewed);
-                RpcResult::TerminalRenew(result)
+                message
             }
-            RpcCall::TerminalRelease(p) => {
-                let lease = self.lease(&p.lease)?;
+            TerminalClientMessage::Release => {
+                let lease = self.held()?;
                 terminals
                     .release_checked(session, epoch, principal, &lease, || true)
                     .map_err(terminal_error)?;
                 self.lease = None;
-                RpcResult::TerminalRelease(TerminalReleaseResult {
-                    terminal: self.terminal.clone(),
-                    released: true,
-                })
+                TerminalHostMessage::Released
             }
-            RpcCall::TerminalInput(p) => {
-                let lease = self.lease(&p.lease)?;
+            TerminalClientMessage::Input { input_seq, bytes } => {
+                let lease = self.held()?;
+                // Sequence and id advance together, so the id follows from the sequence.
+                let input_id = input_seq
+                    .checked_sub(lease.next_input_seq)
+                    .and_then(|n| lease.next_input_id.checked_add(n))
+                    .ok_or_else(|| fault(ErrorCode::InvalidArgument))?;
                 let receipt = terminals
                     .input(
                         session,
                         epoch,
                         principal,
                         &lease,
-                        p.input_id.0,
-                        p.input_seq.0.0,
-                        &p.bytes.0,
+                        input_id,
+                        *input_seq,
+                        bytes,
                         || true,
                     )
                     .map_err(terminal_error)?;
-                let bytes = |n: usize| {
-                    InputBytes::new(n as u64).map_err(|_| fault(ErrorCode::InvalidArgument))
-                };
-                RpcResult::TerminalInput(
-                    InputReceipt::new(
-                        session,
-                        epoch,
-                        p.input_id,
-                        p.input_seq.0,
-                        bytes(receipt.submitted_bytes)?,
-                        bytes(receipt.accepted_bytes)?,
-                    )
-                    .map_err(|_| fault(ErrorCode::ServiceUnavailable))?,
-                )
+                TerminalHostMessage::InputAck {
+                    input_seq: *input_seq,
+                    accepted: receipt.accepted_bytes as u32,
+                }
             }
-            RpcCall::TerminalResize(p) => {
-                let lease = self.lease(&p.lease)?;
+            TerminalClientMessage::Resize {
+                resize_seq,
+                cols,
+                rows,
+            } => {
+                let lease = self.held()?;
                 terminals
                     .resize(
                         session,
                         epoch,
                         principal,
                         &lease,
-                        p.resize_seq.0.0,
-                        p.rows.0 as u16,
-                        p.columns.0 as u16,
+                        *resize_seq,
+                        *rows,
+                        *cols,
                         || true,
                     )
                     .map_err(terminal_error)?;
-                RpcResult::TerminalResize(TerminalResizeResult {
-                    terminal: self.terminal.clone(),
-                    resize_seq: p.resize_seq,
-                    columns: p.columns,
-                    rows: p.rows,
-                })
+                TerminalHostMessage::ResizeAck {
+                    resize_seq: *resize_seq,
+                    cols: *cols,
+                    rows: *rows,
+                }
             }
-            _ => return Err(fault(ErrorCode::UnsupportedCapability)),
         })
+    }
+}
+
+fn client_method(message: &TerminalClientMessage) -> Method {
+    match message {
+        TerminalClientMessage::Input { .. } => Method::TerminalInput,
+        TerminalClientMessage::Resize { .. } => Method::TerminalResize,
+        TerminalClientMessage::Claim => Method::TerminalClaim,
+        TerminalClientMessage::Renew => Method::TerminalRenew,
+        TerminalClientMessage::Release => Method::TerminalRelease,
     }
 }
 

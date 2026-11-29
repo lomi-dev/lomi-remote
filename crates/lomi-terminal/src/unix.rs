@@ -453,21 +453,19 @@ fn size(rows: u16, cols: u16) -> PtySize {
         pixel_height: 0,
     }
 }
-fn finish(core: &mut Core) {
+fn finish(core: &mut Core, batch: &mut Batch) {
     if core.exited {
         return;
     }
+    // Output read but not yet fed is part of the final screen.
+    let _ = batch.flush(core, Instant::now());
     core.revoke();
-    if core.model.feed(&[]).is_ok()
-        && let Ok(snapshot) = core.model.snapshot()
-    {
-        core.last = snapshot;
-    }
+    let _ = core.model.feed(&[]);
     core.exited = true;
     core.exited_at.get_or_insert_with(Instant::now);
     core.publish(
         TerminalEvent::Exited {
-            sequence: core.last.sequence.0,
+            sequence: core.model.sequence(),
         },
         128,
     );
@@ -502,6 +500,7 @@ pub(super) fn pump(
     mut reader: Box<dyn Read + Send>,
 ) {
     let mut bytes = [0; 8192];
+    let mut batch = Batch::default();
     // A cleanup ACK may coexist with a surviving slave writer on macOS. Bound
     // final output after ACK so that writer cannot retain the model/control.
     let mut final_drain: Option<(Instant, usize)> = None;
@@ -518,7 +517,7 @@ pub(super) fn pump(
             Err(_) => {
                 core.closing = true;
                 core.revoke();
-                finish(&mut core);
+                finish(&mut core, &mut batch);
                 break;
             }
             Ok(true) if final_drain.is_none() => {
@@ -531,17 +530,17 @@ pub(super) fn pump(
         if final_drain
             .is_some_and(|(deadline, remaining)| Instant::now() >= deadline || remaining == 0)
         {
-            finish(&mut core);
+            finish(&mut core, &mut batch);
             break;
         }
         let expired = core.model.expire_sync(Instant::now());
         if expired.is_err() || (expired == Ok(true) && core.state_changed().is_err()) {
-            finish(&mut core);
+            finish(&mut core, &mut batch);
             break;
         }
         match read {
             Ok(0) => {
-                finish(&mut core);
+                finish(&mut core, &mut batch);
                 break;
             }
             Ok(count) => {
@@ -549,28 +548,29 @@ pub(super) fn pump(
                     *remaining = remaining.saturating_sub(count);
                 }
                 core.stats.output_bytes = core.stats.output_bytes.saturating_add(count as u64);
-                if core.model.feed(&bytes[..count]).is_err() || core.state_changed().is_err() {
-                    finish(&mut core);
-                    break;
-                }
+                batch.push(&bytes[..count]);
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 if final_drain.is_some() {
-                    finish(&mut core);
+                    finish(&mut core, &mut batch);
                     break;
                 }
             }
             Err(error) if error.raw_os_error() == Some(libc::EIO) => {
-                finish(&mut core);
+                finish(&mut core, &mut batch);
                 break;
             }
             Err(_) => {
-                finish(&mut core);
+                finish(&mut core, &mut batch);
                 break;
             }
         }
+        if batch.due(Instant::now()) && batch.flush(&mut core, Instant::now()).is_err() {
+            finish(&mut core, &mut batch);
+            break;
+        }
         if final_drain.is_none() && replies(&mut core, &stopping).is_err() {
-            finish(&mut core);
+            finish(&mut core, &mut batch);
             break;
         }
         if core
@@ -581,10 +581,10 @@ pub(super) fn pump(
             core.revoke();
         }
         drop(core);
-        thread::sleep(Duration::from_millis(2));
+        thread::sleep(batch.nap());
     }
     drop(reader);
     let mut core = shared.lock().unwrap_or_else(|p| p.into_inner());
-    finish(&mut core);
+    finish(&mut core, &mut batch);
     let _ = core.pty.stop();
 }

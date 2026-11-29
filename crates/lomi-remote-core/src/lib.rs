@@ -5,6 +5,7 @@
 //! * [`session`]: the `POST /remote/session` startup request and response.
 //! * [`bridge`]: the one handle-based byte/JSON boundary every platform binds (WASM, C ABI in
 //!   [`ffi`], JNI).
+//! * [`terminal`]: renderer-ready decoding of `terminal` stream messages (flat typed-array buffers).
 //! * [`tunnel`]: client tunnel (Noise handshake, streams, resume cursors) over a link circuit.
 //! * [`directory`]: on-device Host directory, merged with server data, sealed at rest.
 
@@ -16,6 +17,7 @@ pub mod frame;
 pub mod json;
 pub mod link;
 pub mod session;
+pub mod terminal;
 pub mod tunnel;
 
 /// Core version, identical to the crate version.

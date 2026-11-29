@@ -7,8 +7,8 @@ use crossterm::{
     },
     execute,
 };
+use lomi_remote_protocol::terminal_wire::{self as wire, Screen, TerminalHostMessage};
 use lomi_remote_protocol::{ipc::*, rpc::*, streams::*, *};
-use lomi_terminal_state::{Color as GridColor, GridPatch, Snapshot};
 use ratatui::{
     Frame,
     buffer::{Buffer, CellDiffOption},
@@ -40,7 +40,7 @@ enum Pending {
 }
 pub struct View {
     pub context: TerminalContext,
-    pub model: Option<Snapshot>,
+    pub model: Option<Screen>,
     pub subscription: Option<SubscriptionId>,
     pub through: Option<TerminalSeq>,
     pub changed: bool,
@@ -103,26 +103,22 @@ impl View {
             Ok(())
         }
     }
-    fn validate_model(&self, model: &Snapshot) -> Result<(), &'static str> {
-        model.validate()?;
-        if model.session_epoch.as_bytes() != &self.context.session_epoch.to_bytes()
-            || model.profile != lomi_terminal_state::PROFILE
-        {
-            return Err("RESYNC_REQUIRED");
+    /// One opaque delta payload: the Host's binary message, a delta or (when the geometry
+    /// changed) a fresh snapshot.
+    fn apply_payload(&mut self, bytes: &[u8], through: TerminalSeq) -> Result<(), &'static str> {
+        let model = self.model.as_mut().ok_or("RESYNC_REQUIRED")?;
+        match TerminalHostMessage::decode(bytes).map_err(|_| "GRID_PATCH_INVALID")? {
+            TerminalHostMessage::Delta(d) if d.seq == through.0.0 => {
+                model.apply(&d).map_err(|_| "RESYNC_REQUIRED")?
+            }
+            TerminalHostMessage::Snapshot(s)
+                if s.through_seq == through.0.0
+                    && self.through.and_then(|t| t.0.0.checked_add(1)) == Some(s.through_seq) =>
+            {
+                *model = Screen::from_snapshot(&s).map_err(|_| "RESYNC_REQUIRED")?;
+            }
+            _ => return Err("RESYNC_REQUIRED"),
         }
-        Ok(())
-    }
-    fn apply_patch(&mut self, patch: GridPatch, through: TerminalSeq) -> Result<(), &'static str> {
-        if self.through != Some(TerminalSeq(patch.previous_sequence()))
-            || TerminalSeq(patch.sequence()) != through
-            || patch.session_epoch().as_bytes() != &self.context.session_epoch.to_bytes()
-        {
-            return Err("RESYNC_REQUIRED");
-        }
-        let previous = self.model.as_ref().ok_or("RESYNC_REQUIRED")?;
-        let model = patch.apply(previous).map_err(|_| "GRID_PATCH_INVALID")?;
-        self.validate_model(&model)?;
-        self.model = Some(model);
         self.through = Some(through);
         self.changed = true;
         Ok(())
@@ -155,13 +151,14 @@ impl View {
                 p.chunks
                     .complete(&complete.subscription_id)
                     .map_err(|_| "RESYNC_REQUIRED")?;
-                let model: Snapshot =
-                    serde_json::from_slice(&p.bytes).map_err(|_| "RESYNC_REQUIRED")?;
-                self.validate_model(&model)?;
+                let Ok(TerminalHostMessage::Snapshot(snapshot)) =
+                    TerminalHostMessage::decode(&p.bytes)
+                else {
+                    return Err("RESYNC_REQUIRED");
+                };
+                let model = Screen::from_snapshot(&snapshot).map_err(|_| "RESYNC_REQUIRED")?;
                 if complete.through_seq != p.meta.through_seq
-                    || complete.output_offset != p.meta.output_offset
-                    || model.sequence != complete.through_seq.0
-                    || model.output_offset != complete.output_offset
+                    || model.seq != complete.through_seq.0.0
                     || model.rows != p.meta.rows.0 as usize
                     || model.cols != p.meta.columns.0 as usize
                 {
@@ -201,11 +198,10 @@ impl View {
                     .chunks
                     .complete(&complete)
                     .map_err(|_| "RESYNC_REQUIRED")?;
-                let patch = GridPatch::from_json(&bytes).map_err(|_| "GRID_PATCH_INVALID")?;
-                if patch.previous_sequence() != p.meta.previous_seq.0 {
+                if self.through != Some(p.meta.previous_seq) {
                     return Err("RESYNC_REQUIRED");
                 }
-                self.apply_patch(patch, complete.through_seq)?;
+                self.apply_payload(&bytes, complete.through_seq)?;
             }
             TerminalStreamFrame::Delta(delta) => {
                 self.binding(&delta.terminal, &delta.subscription_id)?;
@@ -215,22 +211,19 @@ impl View {
                     return Err("RESYNC_REQUIRED");
                 }
                 match delta.change {
-                    TerminalChange::Grid(bytes) => self.apply_patch(
-                        GridPatch::from_json(&bytes.0).map_err(|_| "GRID_PATCH_INVALID")?,
-                        delta.seq,
-                    )?,
+                    TerminalChange::Grid(bytes) => self.apply_payload(&bytes.0, delta.seq)?,
                     TerminalChange::ControlChanged(control) => {
                         self.control = Some((control.lease_version, control.controlled));
                         self.through = Some(delta.seq);
                         if let Some(model) = &mut self.model {
-                            model.sequence = delta.seq.0;
+                            model.seq = delta.seq.0.0;
                         }
                         self.changed = true;
                     }
                     TerminalChange::Exit(_) => {
                         self.through = Some(delta.seq);
                         if let Some(model) = &mut self.model {
-                            model.sequence = delta.seq.0;
+                            model.seq = delta.seq.0.0;
                         }
                         self.exited = true;
                         self.changed = true;
@@ -244,26 +237,20 @@ impl View {
         Ok(())
     }
 }
-fn color(color: &GridColor) -> Color {
+fn color(color: wire::Color) -> Color {
     match color {
-        GridColor::Default => Color::Reset,
-        GridColor::Indexed { index } => Color::Indexed(*index as u8),
-        GridColor::Rgb { r, g, b } => Color::Rgb(*r, *g, *b),
+        wire::Color::Default => Color::Reset,
+        wire::Color::Indexed(index) => Color::Indexed(index),
+        wire::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
     }
 }
-pub struct Grid<'a>(pub &'a Snapshot);
+pub struct Grid<'a>(pub &'a Screen);
 impl Widget for Grid<'_> {
     fn render(self, area: Rect, buffer: &mut Buffer) {
         let model = self.0;
-        let grid = if model.active == "alternate" {
-            &model.alternate
-        } else {
-            &model.normal
-        };
-        for (row, line) in grid
-            .lines
+        for (row, line) in model
+            .visible()
             .iter()
-            .skip(grid.base_y)
             .take(area.height as usize)
             .enumerate()
         {
@@ -277,19 +264,23 @@ impl Widget for Grid<'_> {
                     target.set_symbol(" ");
                     continue;
                 }
-                let mut style = Style::default().fg(color(&cell.fg)).bg(color(&cell.bg));
-                for flag in &cell.flags {
-                    style = match flag.as_str() {
-                        "bold" => style.add_modifier(Modifier::BOLD),
-                        "dim" => style.add_modifier(Modifier::DIM),
-                        "italic" => style.add_modifier(Modifier::ITALIC),
-                        "inverse" => style.add_modifier(Modifier::REVERSED),
-                        "hidden" => style.add_modifier(Modifier::HIDDEN),
-                        "strike" => style.add_modifier(Modifier::CROSSED_OUT),
-                        _ => style,
-                    };
+                let wire_style = model.style(cell);
+                let mut style = Style::default()
+                    .fg(color(wire_style.fg))
+                    .bg(color(wire_style.bg));
+                for (bit, modifier) in [
+                    (wire::FLAG_BOLD, Modifier::BOLD),
+                    (wire::FLAG_DIM, Modifier::DIM),
+                    (wire::FLAG_ITALIC, Modifier::ITALIC),
+                    (wire::FLAG_INVERSE, Modifier::REVERSED),
+                    (wire::FLAG_HIDDEN, Modifier::HIDDEN),
+                    (wire::FLAG_STRIKE, Modifier::CROSSED_OUT),
+                ] {
+                    if wire_style.flags & bit != 0 {
+                        style = style.add_modifier(modifier);
+                    }
                 }
-                if cell.underline_style != 0 {
+                if wire_style.underline != 0 {
                     style = style.add_modifier(Modifier::UNDERLINED)
                 }
                 let text = cell
@@ -321,19 +312,12 @@ pub fn draw(frame: &mut Frame, view: &View, status: &str) {
     );
     if let Some(model) = &view.model {
         frame.render_widget(Grid(model), body);
-        let grid = if model.active == "alternate" {
-            &model.alternate
-        } else {
-            &model.normal
-        };
-        if model.modes.cursor_visible
-            && grid.cursor.x < body.width as usize
-            && grid.cursor.y < body.height as usize
+        let state = &model.state;
+        if state.modes & wire::MODE_CURSOR_VISIBLE != 0
+            && state.cursor_x < body.width
+            && state.cursor_y < body.height
         {
-            frame.set_cursor_position((
-                body.x + grid.cursor.x as u16,
-                body.y + grid.cursor.y as u16,
-            ));
+            frame.set_cursor_position((body.x + state.cursor_x, body.y + state.cursor_y));
         }
     } else {
         frame.render_widget(Paragraph::new("Validating terminal snapshot..."), body);
@@ -429,7 +413,7 @@ fn local_quit(key: KeyEvent) -> bool {
             && key.modifiers.contains(KeyModifiers::CONTROL))
     // Crossterm decodes the legacy Ctrl-] byte (0x1d) as Ctrl-5.
 }
-fn key_bytes(key: KeyEvent, model: &Snapshot) -> Option<Vec<u8>> {
+fn key_bytes(key: KeyEvent, model: &Screen) -> Option<Vec<u8>> {
     let mut bytes = match key.code {
         KeyCode::Char(ch) if key.modifiers.contains(KeyModifiers::CONTROL) => {
             let lower = ch.to_ascii_lowercase();
@@ -459,7 +443,7 @@ fn key_bytes(key: KeyEvent, model: &Snapshot) -> Option<Vec<u8>> {
             };
             vec![
                 27,
-                if model.modes.application_cursor_keys {
+                if model.state.modes & wire::MODE_APP_CURSOR != 0 {
                     b'O'
                 } else {
                     b'['
@@ -785,7 +769,11 @@ pub fn run(
             Event::Paste(text) => {
                 if let Some(l) = &mut lease {
                     let mut bytes = text.into_bytes();
-                    if view.model.as_ref().is_some_and(|m| m.modes.bracketed_paste) {
+                    if view
+                        .model
+                        .as_ref()
+                        .is_some_and(|m| m.state.modes & wire::MODE_BRACKETED_PASTE != 0)
+                    {
                         let mut wrapped = b"\x1b[200~".to_vec();
                         wrapped.append(&mut bytes);
                         wrapped.extend(b"\x1b[201~");

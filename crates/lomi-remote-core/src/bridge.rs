@@ -210,11 +210,39 @@ fn dispatch(h: u32, op: &str, args: &[u8], payload: &[u8]) -> R {
             let m = DirectoryMessage::decode(payload).map_err(|_| fail("malformed"))?;
             serde_json::to_vec(&m).map_err(|_| fail("malformed"))
         }
+        // A Host `terminal` stream message (postcard) as flat typed-array words (see README).
+        "terminal.decode" => {
+            let out = crate::terminal::decode(payload).map_err(|_| fail("malformed"))?;
+            Ok(out)
+        }
+        // A client `terminal` message (postcard) to send with `tunnel.send` on a terminal stream.
+        "terminal.encode" => terminal_encode(&a, payload),
         _ if op.starts_with("tunnel.") => tunnel_op(h, op, &a, payload),
         _ if op.starts_with("link.") => link_op(h, op, &a, payload),
         _ if op.starts_with("directory.") => directory_op(h, op, &a, payload),
         _ => Err(fail("unknownOp")),
     }
+}
+
+fn terminal_encode(a: &Object, payload: &[u8]) -> R {
+    use lomi_remote_protocol::terminal_wire::TerminalClientMessage as M;
+    let dim = |k| -> R<u16> { u16::try_from(arg_u64(a, k)?).map_err(|_| fail("badArgs")) };
+    let message = match arg_str(a, "kind")? {
+        "input" => M::Input {
+            input_seq: arg_u64(a, "inputSeq")?,
+            bytes: payload.to_vec(),
+        },
+        "resize" => M::Resize {
+            resize_seq: arg_u64(a, "resizeSeq")?,
+            cols: dim("cols")?,
+            rows: dim("rows")?,
+        },
+        "claim" => M::Claim,
+        "renew" => M::Renew,
+        "release" => M::Release,
+        _ => return Err(fail("badArgs")),
+    };
+    crate::terminal::encode(&message).map_err(|_| fail("badArgs"))
 }
 
 fn dir_of(a: &Object) -> R<Direction> {

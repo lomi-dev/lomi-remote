@@ -1,4 +1,5 @@
 use lomi_remote_protocol::ipc::*;
+use lomi_remote_protocol::terminal_wire::{TerminalClientMessage, TerminalHostMessage};
 use lomi_remote_protocol::tunnel::{
     ChatOpen, DirectoryMessage, DirectorySnapshot, DirectoryUpdate, FilesWatchOpen, Hello,
     HostGreeting, RpcEnvelope, RpcTransferResponse, TerminalOpen, TransferOpen,
@@ -132,7 +133,9 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
         RpcTransferResponse,
         DirectorySnapshot,
         DirectoryUpdate,
-        DirectoryMessage
+        DirectoryMessage,
+        TerminalHostMessage,
+        TerminalClientMessage
     );
     let mut paths = serde_json::Map::new();
     for route in HTTP_ROUTES {

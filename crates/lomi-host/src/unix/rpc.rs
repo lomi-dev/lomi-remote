@@ -8,9 +8,10 @@ use super::{
 use lomi_host_store::{
     DefaultShellProfile, HostStore, OperationBinding, ProjectRecord, StoreError, parameter_hash,
 };
+use lomi_remote_protocol::terminal_wire::TerminalHostMessage;
 use lomi_remote_protocol::{ipc::*, rpc::*, streams::*, *};
 use lomi_terminal::{
-    Attachment, AuthenticatedConnection, ControlLease, SpawnProfile, TerminalEvent,
+    Attachment, AuthenticatedConnection, ControlLease, SpawnProfile, TerminalEvent, Update,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -337,10 +338,16 @@ impl ConnectionState {
             }
             if let Some(queued) = subscription.attachment.try_next_with_metadata() {
                 match &*queued.event {
-                    TerminalEvent::State(delta) => {
+                    TerminalEvent::State(update) => {
                         let working_directory = queued.working_directory.clone();
-                        if let Ok(bytes) = serde_json::to_vec(&**delta)
-                            && !bytes.is_empty()
+                        // The opaque chunk bytes are the same binary message the tunnel sends.
+                        let (message, through) = match &**update {
+                            Update::Delta(d) => (TerminalHostMessage::Delta((**d).clone()), d.seq),
+                            Update::Snapshot(s) => {
+                                (TerminalHostMessage::Snapshot((**s).clone()), s.through_seq)
+                            }
+                        };
+                        if let Ok(bytes) = message.encode()
                             && bytes.len().saturating_add(
                                 working_directory
                                     .as_ref()
@@ -350,9 +357,9 @@ impl ConnectionState {
                             subscription.stream = Some(Emission {
                                 bytes,
                                 position: 0,
-                                previous: Some(delta.previous_sequence().0),
-                                through: delta.sequence().0,
-                                offset: delta.output_offset().0,
+                                previous: Some(through.saturating_sub(1)),
+                                through,
+                                offset: 0,
                                 metadata: true,
                                 working_directory,
                             });
@@ -446,8 +453,9 @@ impl ConnectionState {
         context: TerminalContext,
         attachment: Attachment,
     ) -> Result<TerminalSnapshotMetadata, RemoteError> {
-        let bytes = serde_json::to_vec(&attachment.snapshot)
-            .map_err(|_| fault(ErrorCode::ServiceUnavailable))?;
+        let bytes = TerminalHostMessage::Snapshot(attachment.snapshot.clone())
+            .encode()
+            .map_err(|_| fault(ErrorCode::ResourceExhausted))?;
         let working_directory = attachment.working_directory.clone();
         let pending: usize = self
             .subscriptions
@@ -478,8 +486,8 @@ impl ConnectionState {
         let result = TerminalSnapshotMetadata {
             terminal: context.clone(),
             subscription_id,
-            through_seq: TerminalSeq(snapshot.sequence),
-            output_offset: snapshot.output_offset,
+            through_seq: TerminalSeq(DecimalU64(snapshot.through_seq)),
+            output_offset: DecimalU64(0),
             columns: TerminalDimension(snapshot.cols as u32),
             rows: TerminalDimension(snapshot.rows as u32),
             chunk_count: ChunkCount(bytes.len().div_ceil(16384) as u32),
@@ -495,8 +503,8 @@ impl ConnectionState {
                     bytes,
                     position: 0,
                     previous: None,
-                    through: snapshot.sequence.0,
-                    offset: snapshot.output_offset.0,
+                    through: snapshot.through_seq,
+                    offset: 0,
                     metadata: false,
                     working_directory: None,
                 }),
