@@ -89,7 +89,7 @@
       "src/chat.rs": "6c05d2fa0b01e0faf927bc648f9017b809a8fa1e5724e678aaf9800dd031119b",
       "src/errors.rs": "fad6947d8a44a5d77484afbe4e83cccc512d93fcb9dac59a4ecaa703055a0075",
       "src/http.rs": "cb752c8d2e1a4191947e52228e93113fa36e9a5de1c1e55e39cc732d2e0ad538",
-      "src/ipc.rs": "fa84c683567e7477340b410a4c809ce83359e21041c8827302e5a576e280ee94",
+      "src/ipc.rs": "55dfbeb884c1ee1115016af5d5143ae73b5c1daedb1a1d27211f7aef413150fc",
       "src/json_wire.rs": "27aa02cd33ac1533ea38ba7b1ada3eaea9734ee7060f5b1feb1d60e376499e9f",
       "src/lib.rs": "38d4992649d151fd4bcc781e00faf7d70962efc0a105f05a5f2fa71b38de9e8d",
       "src/limits.rs": "d9820fdb6cb5b3d36b269d319177ec3516c0a4fa277a0871a44fabde0bc75a2e",
@@ -498,7 +498,7 @@
       "src/chat.rs": "6c05d2fa0b01e0faf927bc648f9017b809a8fa1e5724e678aaf9800dd031119b",
       "src/errors.rs": "fad6947d8a44a5d77484afbe4e83cccc512d93fcb9dac59a4ecaa703055a0075",
       "src/http.rs": "cb752c8d2e1a4191947e52228e93113fa36e9a5de1c1e55e39cc732d2e0ad538",
-      "src/ipc.rs": "fa84c683567e7477340b410a4c809ce83359e21041c8827302e5a576e280ee94",
+      "src/ipc.rs": "55dfbeb884c1ee1115016af5d5143ae73b5c1daedb1a1d27211f7aef413150fc",
       "src/json_wire.rs": "27aa02cd33ac1533ea38ba7b1ada3eaea9734ee7060f5b1feb1d60e376499e9f",
       "src/lib.rs": "38d4992649d151fd4bcc781e00faf7d70962efc0a105f05a5f2fa71b38de9e8d",
       "src/limits.rs": "d9820fdb6cb5b3d36b269d319177ec3516c0a4fa277a0871a44fabde0bc75a2e",
@@ -546,7 +546,7 @@
       "workspace-presentation.ts": "a05a18e99054184df3927a3b235b03510fd0df27a00a7a2952c7f42190d72361",
       "workspace-selection.ts": "9e28a10281669f52bb0dc39f8d58debc5c06020376c09a398b2828515441fa0d"
     },
-    "mobileModuleProvenanceSha256": "5d67ce2ffc122399a0518a55da8a30c2f8c38f84bc8f60448f25c6ef57fe7595",
+    "mobileModuleProvenanceSha256": "f49c91ff411c54e47243e33214879b07fc68448f9e3784dc5214551cb8d7ce61",
     "mobileBuildInputs": {
       ".easignore": "de1e0a166472f6e3eab5fc38897f9ee3a0d6473b7c784da0bd39dfdbb3594e6b",
       "app.config.ts": "e79e8b7fad6fea6b72c82d3085184e07818b6279bb648473614a7ba0b1330235",
