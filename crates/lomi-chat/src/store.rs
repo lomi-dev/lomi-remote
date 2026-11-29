@@ -61,6 +61,8 @@ pub struct ThreadSummary {
     pub created_ms: u64,
     pub updated_ms: u64,
     pub streaming: bool,
+    /// The newest message ended in `failed` (the last reply did not complete).
+    pub last_failed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -576,7 +578,8 @@ fn enum_from<T: DeserializeOwned>(text: String) -> rusqlite::Result<T> {
 
 const THREAD_COLUMNS: &str = "id,project,kind,instance_id,model,title,cwd,revision,created_ms,updated_ms,\
     EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=threads.id AND m.state IN('dispatching','streaming')),\
-    effort,permissions,workspace,workspace_id";
+    effort,permissions,workspace,workspace_id,\
+    COALESCE((SELECT m.state='failed' FROM messages m WHERE m.thread_id=threads.id ORDER BY m.seq DESC LIMIT 1),0)";
 const MESSAGE_COLUMNS: &str = "id,seq,role,content,state,instance_id,model,stream_seq,stop_reason,error,created_ms,activity,usage,changes,error_kind,retry_at_ms";
 
 fn summary_row(r: &rusqlite::Row) -> rusqlite::Result<ThreadSummary> {
@@ -596,6 +599,7 @@ fn summary_row(r: &rusqlite::Row) -> rusqlite::Result<ThreadSummary> {
         permissions: enum_from(r.get(12)?)?,
         workspace: enum_from(r.get(13)?)?,
         workspace_id: r.get(14)?,
+        last_failed: r.get(15)?,
     })
 }
 
@@ -1514,9 +1518,6 @@ impl Store {
         if changes_target {
             if thread.streaming {
                 return Err("Wait for the response to finish first.".into());
-            }
-            if thread.kind == ThreadKind::Cli && req.model.is_some() {
-                return Err("A CLI thread keeps the model it was created with.".into());
             }
             check(&thread)?;
         }

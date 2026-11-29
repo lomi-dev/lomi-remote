@@ -504,6 +504,7 @@ fn is_chat(call: &RpcCall) -> bool {
             | ChatThreadGet(_)
             | ChatThreadCreate(_)
             | ChatThreadUpdate(_)
+            | ChatThreadSetPermissions(_)
             | ChatThreadDelete(_)
             | ChatSend(_)
             | ChatAttachmentBegin(_)
@@ -2091,6 +2092,13 @@ fn build_directory(ctx: &Ctx, view: &View) -> Vec<DirectoryWorkspace> {
                     title: tab.name.clone(),
                     state: pane.state,
                     session_epoch: pane.session.as_ref().map(|s| s.session_epoch),
+                    // Rounded to 1 s by the terminal, so the directory changes at most that often.
+                    last_activity_at: pane
+                        .session
+                        .as_ref()
+                        .zip(coordinator.as_ref())
+                        .and_then(|(s, c)| c.terminals.stats(s.session_id).ok())
+                        .map_or(0, |st| st.last_activity_ms),
                 });
             }
         }
@@ -2113,6 +2121,8 @@ fn build_directory(ctx: &Ctx, view: &View) -> Vec<DirectoryWorkspace> {
                         mode: thread.permissions,
                         state: if t.streaming {
                             DirectoryChatState::Generating
+                        } else if t.last_failed {
+                            DirectoryChatState::Error
                         } else {
                             DirectoryChatState::Idle
                         },

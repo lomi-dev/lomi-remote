@@ -185,6 +185,7 @@ pub(super) fn pump(
                     }
                 }
                 core.stats.output_bytes = core.stats.output_bytes.saturating_add(count as u64);
+                core.stats.touch();
                 batch.push(&bytes[..count]);
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => (),

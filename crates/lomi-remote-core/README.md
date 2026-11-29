@@ -97,6 +97,13 @@ records. The tunnel's own call results are not shown as `callDone`; unclaimed `c
   decided by the Host from the content (images 10 MB, PDFs 20 MB, text 512 KB, at most 8 MiB on this stream, 10
   per thread and message). Pass the ids in `chat.send {attachments: [...]}`; an id works only in the thread it was
   uploaded for, and unsent uploads are deleted after 24 h or with the thread. Up to 4 uploads run at once per tunnel. A stream that sends nothing for 30 s is reset with 408. The Host stores at most 2 GiB of attachments per profile, sent ones included (they live as long as their thread); past it `chat.attachment.begin` and the upload answer `RESOURCE_EXHAUSTED`.
+* `chat.thread.setPermissions {operationId, threadId, expectedRevision, permissions}` sets the mode of a thread
+  (`read-only|edit|full`; the result is the thread, every device gets a `thread` event). Raising needs the
+  mode's `chat.permissions.*` right and workspace ceiling (`SCOPE_DENIED`); lowering needs `chat.send` only.
+  A running reply gives `CHAT_BUSY`; an API thread stays `read-only` (`INVALID_ARGUMENT`). `chat.thread.update`
+  also changes the `model` of a CLI thread between replies, if the provider lists it. In the directory a chat
+  state is `Idle|Generating|Error` (`Error`: the last reply failed) and a terminal has `lastActivityAt` (unix ms,
+  1 s steps, 0 without a live session).
 * Events (type, `tunnel` = handle): `tunnelState {state}` with `opening`, `handshake`, `awaitingGreeting`,
   `approvalPending` (+`code`, `deadline` = monotonic ms), `open` (+`directory`), `closed` (+`reason`);
   `controlPending {code, deadline}` (the owner is asked on the Host to confirm control: the Host sent a `Control`

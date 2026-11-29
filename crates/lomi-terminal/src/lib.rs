@@ -279,6 +279,15 @@ pub struct SessionStats {
     pub host_replies: u64,
     pub output_bytes: u64,
     pub subscriber_overflows: u64,
+    /// Unix milliseconds of the last output or accepted input, rounded down to 1 s.
+    pub last_activity_ms: u64,
+}
+impl SessionStats {
+    fn touch(&mut self) {
+        self.last_activity_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() * 1000);
+    }
 }
 struct Core {
     epoch: SessionEpoch,
@@ -936,7 +945,11 @@ impl TerminalService {
                 exited_at: None,
                 retired: false,
                 retirement: None,
-                stats: SessionStats::default(),
+                stats: {
+                    let mut stats = SessionStats::default();
+                    stats.touch();
+                    stats
+                },
                 pty,
             }));
             let stopping = Arc::new(AtomicBool::new(false));
@@ -1402,6 +1415,9 @@ impl TerminalService {
         if receipt.accepted_bytes == bytes.len() {
             receipt.outcome = InputOutcome::Accepted;
         }
+        if receipt.accepted_bytes > 0 {
+            core.stats.touch();
+        }
         if core.inputs.len() == RECEIPT_LIMIT {
             core.inputs.pop_front();
         }
@@ -1785,6 +1801,18 @@ mod batch_tests {
         assert!(!batch.due(t0 + COALESCE - Duration::from_micros(1)));
         assert!(batch.due(t0 + COALESCE));
         assert_eq!(batch.bytes.len(), 640, "one feed carries the whole burst");
+    }
+    #[test]
+    fn activity_time_is_whole_seconds_and_follows_the_clock() {
+        let mut stats = SessionStats::default();
+        assert_eq!(stats.last_activity_ms, 0);
+        stats.touch();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        assert_eq!(stats.last_activity_ms % 1000, 0);
+        assert!(stats.last_activity_ms <= now && now - stats.last_activity_ms < 2000);
     }
     #[test]
     fn a_full_batch_is_due_before_the_window_ends_and_stays_below_the_feed_limit() {

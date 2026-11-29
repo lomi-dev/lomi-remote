@@ -176,6 +176,7 @@ fn map_failure(message: &str) -> RemoteError {
     } else if message.contains("already waiting")
         || message.contains("Wait for the response")
         || message.contains("Stop the response")
+        || message.contains("Stop the reply")
     {
         ErrorCode::ChatBusy
     } else if message.contains(FULL) {
@@ -963,6 +964,28 @@ impl Ctx {
         Ok(thread)
     }
 
+    /// The provider with this id from the cached list (probed once when nothing is cached yet).
+    async fn provider(&self, id: &str) -> Option<lomi_remote_protocol::ChatProvider> {
+        let find = || {
+            self.providers.lock().ok().and_then(|c| {
+                c.list
+                    .iter()
+                    .find(|x| x.provider_id.as_str() == id)
+                    .cloned()
+            })
+        };
+        let known = find();
+        if self
+            .providers
+            .lock()
+            .map(|c| c.at.is_none())
+            .unwrap_or(true)
+        {
+            self.refresh_providers().await;
+        }
+        known.or_else(find)
+    }
+
     async fn refresh_providers(&self) {
         let began = Instant::now();
         let _flight = self.refresh.lock().await;
@@ -1620,6 +1643,7 @@ async fn run(ctx: &Ctx, grant: &Grant, scope: &Scope, call: RpcCall) -> Result<R
     let target = match &call {
         RpcCall::ChatSend(p) => Some((p.thread_id, p.expected_revision.0)),
         RpcCall::ChatThreadUpdate(p) => Some((p.thread_id, p.expected_revision.0)),
+        RpcCall::ChatThreadSetPermissions(p) => Some((p.thread_id, p.expected_revision.0)),
         RpcCall::ChatThreadDelete(p) => Some((p.thread_id, p.expected_revision.0)),
         _ => None,
     };
@@ -1814,27 +1838,7 @@ async fn run_call(
                 return Err(ctx.deny(grant, &ws, "create", "permission not granted"));
             }
             let provider = p.provider_id.as_str().to_owned();
-            let known = ctx
-                .providers
-                .lock()
-                .map(|c| {
-                    c.list
-                        .iter()
-                        .find(|x| x.provider_id.as_str() == provider)
-                        .cloned()
-                })
-                .unwrap_or(None);
-            if ctx.providers.lock().map(|c| c.at.is_none()).unwrap_or(true) {
-                ctx.refresh_providers().await;
-            }
-            let known = known.or_else(|| {
-                ctx.providers.lock().ok().and_then(|c| {
-                    c.list
-                        .iter()
-                        .find(|x| x.provider_id.as_str() == provider)
-                        .cloned()
-                })
-            });
+            let known = ctx.provider(&provider).await;
             let Some(known) = known else {
                 return Err(error(ErrorCode::InvalidArgument));
             };
@@ -1904,6 +1908,16 @@ async fn run_call(
             if !permits(grant, level, thread_permission(thread.permissions)) {
                 return Err(ctx.deny(grant, &ws, "update", "thread permission above grant"));
             }
+            if let Some(model) = &p.model {
+                // Between replies only (the store refuses a running one); the next reply
+                // resumes the native session with the new model.
+                let known = ctx.provider(&thread.instance_id).await;
+                if known.is_none_or(|k| {
+                    !k.models.0.is_empty() && !k.models.0.iter().any(|m| m.model_id == *model)
+                }) {
+                    return Err(error(ErrorCode::InvalidArgument));
+                }
+            }
             let op = String::from(p.operation_id);
             let request =
                 serde_json::to_string(&p).map_err(|_| error(ErrorCode::InvalidArgument))?;
@@ -1931,6 +1945,49 @@ async fn run_call(
             );
             ctx.router.thread_changed(&updated);
             ok(RpcResult::ChatThreadUpdate(
+                lomi_remote_protocol::ChatThreadResult {
+                    thread: to_thread(&updated)?,
+                },
+            ))
+        }
+        RpcCall::ChatThreadSetPermissions(p) => {
+            let thread = ctx.scoped_thread(&ws, &p.thread_id).await?;
+            let (from, to) = (thread_permission(thread.permissions), p.permissions);
+            // Raising needs the target mode's right and ceiling; lowering never does.
+            if permission_level(to) > permission_level(from) && !permits(grant, level, to) {
+                return Err(ctx.deny(grant, &ws, "setPermissions", "permission not granted"));
+            }
+            // An API thread runs no tools (see create).
+            if thread.kind == ThreadKind::Api && to != ChatPermissions::ReadOnly {
+                return Err(error(ErrorCode::InvalidArgument));
+            }
+            if ctx.engine.is_active(&thread.thread_id).unwrap_or(true) {
+                return Err(error(ErrorCode::ChatBusy));
+            }
+            let op = String::from(p.operation_id);
+            let request =
+                serde_json::to_string(&p).map_err(|_| error(ErrorCode::InvalidArgument))?;
+            let update = store::ThreadUpdate {
+                thread_id: thread.thread_id.clone(),
+                expected_revision: p.expected_revision.0,
+                title: None,
+                instance_id: None,
+                model: None,
+                effort: None,
+                permissions: Some(store_permission(to)),
+            };
+            let e = ctx.engine.clone();
+            let updated = blk(move || {
+                e.with(|i| i.store.update_receipted(&op, &request, &update, |_| Ok(())))
+            })
+            .await?;
+            ctx.audit(
+                grant,
+                &ws,
+                serde_json::json!({"op": "permissions", "thread": updated.thread_id, "provider": updated.instance_id, "from": perm_text(from), "to": perm_text(to), "outcome": "ok"}),
+            );
+            ctx.router.thread_changed(&updated);
+            ok(RpcResult::ChatThreadSetPermissions(
                 lomi_remote_protocol::ChatThreadResult {
                     thread: to_thread(&updated)?,
                 },
@@ -2456,6 +2513,209 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    fn set_permissions(
+        fx: &Fx,
+        grant: &Grant,
+        scope: &Scope,
+        t: &ChatThread,
+        rev: u64,
+        to: &str,
+    ) -> Result<ChatThread, RemoteError> {
+        let call = rpc(
+            "chat.thread.setPermissions",
+            json!({"operationId":op(),"threadId":String::from(t.thread_id),
+                "expectedRevision":rev.to_string(),"permissions":to}),
+        );
+        match fx.run_as(grant, scope, call, &mut None)? {
+            R::ChatThreadSetPermissions(r) => Ok(r.thread),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn set_permissions_checks_grant_ceiling_and_direction() {
+        let script = format!("printf '%s\\n' \"$@\" > '{}'\n{HELLO}", "$ARGV_OUT");
+        let fx = fx("", ChatLevel::Full);
+        let out = fx.dir.join("argv.txt");
+        std::fs::write(
+            fx.dir.join("bin/claude"),
+            format!(
+                "#!/bin/sh\n{}",
+                script.replace("$ARGV_OUT", out.to_str().unwrap())
+            ),
+        )
+        .unwrap();
+        let (g, s) = (&fx.grant, &fx.scope);
+        let t = fx.create("read-only").unwrap();
+        // A grant with chat.send only cannot raise, whatever the ceiling.
+        let send_only = Grant {
+            capabilities: ChatLevel::Send.ceiling().unwrap(),
+            ..fx.grant.clone()
+        };
+        for to in ["edit", "full"] {
+            let e = set_permissions(&fx, &send_only, s, &t, t.revision.0, to).unwrap_err();
+            assert_eq!(e.code(), ErrorCode::ScopeDenied, "{to}");
+        }
+        // An edit grant reaches edit but not full; a ceiling below the mode refuses too.
+        let edit_only = Grant {
+            capabilities: ChatLevel::Edit.ceiling().unwrap(),
+            ..fx.grant.clone()
+        };
+        let low = Scope {
+            level: ChatLevel::Edit,
+            ..s.clone()
+        };
+        assert_eq!(
+            set_permissions(&fx, g, &low, &t, t.revision.0, "full")
+                .unwrap_err()
+                .code(),
+            ErrorCode::ScopeDenied
+        );
+        assert_eq!(
+            set_permissions(&fx, &edit_only, s, &t, t.revision.0, "full")
+                .unwrap_err()
+                .code(),
+            ErrorCode::ScopeDenied
+        );
+        let edit = set_permissions(&fx, &edit_only, s, &t, t.revision.0, "edit").unwrap();
+        assert_eq!(edit.permissions, P::Edit);
+        assert_eq!(edit.revision.0, t.revision.0 + 1);
+        // A stale revision is a conflict.
+        assert_eq!(
+            set_permissions(&fx, g, s, &t, t.revision.0, "full")
+                .unwrap_err()
+                .code(),
+            ErrorCode::RevisionConflict
+        );
+        let full = set_permissions(&fx, g, s, &edit, edit.revision.0, "full").unwrap();
+        assert_eq!(full.permissions, P::Full);
+        // The next reply carries the new mode's flags.
+        fx.send_with(&full, full.revision.0, &op()).unwrap();
+        fx.wait_idle();
+        assert!(
+            std::fs::read_to_string(&out)
+                .unwrap()
+                .contains("bypassPermissions")
+        );
+        // Lowering needs chat.send only, even from a mode the grant cannot set, and even when
+        // the ceiling dropped below the thread's mode.
+        let now = fx.threads().remove(0);
+        let down =
+            set_permissions(&fx, &send_only, &low, &full, now.revision, "read-only").unwrap();
+        assert_eq!(down.permissions, P::ReadOnly);
+        let audit = fx.audit();
+        assert!(audit.contains("\"op\":\"permissions\""), "{audit}");
+        assert!(
+            audit.contains("\"from\":\"full\",\"to\":\"read-only\""),
+            "{audit}"
+        );
+        assert!(
+            audit.matches("\"denied\":\"setPermissions\"").count() >= 3,
+            "{audit}"
+        );
+    }
+
+    #[test]
+    fn set_permissions_is_refused_while_a_reply_runs_and_replays_by_operation() {
+        let fx = fx("cat >/dev/null\nsleep 60", ChatLevel::Full);
+        let t = fx.create("read-only").unwrap();
+        let params = |rev: u64, id: &str| {
+            json!({"operationId":id,"threadId":String::from(t.thread_id),
+                "expectedRevision":rev.to_string(),"permissions":"edit"})
+        };
+        let id = op();
+        let (R::ChatThreadSetPermissions(a), R::ChatThreadSetPermissions(b)) = (
+            fx.run(rpc("chat.thread.setPermissions", params(t.revision.0, &id)))
+                .unwrap(),
+            fx.run(rpc("chat.thread.setPermissions", params(t.revision.0, &id)))
+                .unwrap(),
+        ) else {
+            panic!()
+        };
+        assert_eq!(a.thread.revision, b.thread.revision);
+        let sent = fx.send_with(&a.thread, a.thread.revision.0, &op()).unwrap();
+        let R::ChatSend(sent) = sent else { panic!() };
+        std::thread::sleep(Duration::from_millis(300));
+        let busy = fx
+            .run(rpc(
+                "chat.thread.setPermissions",
+                json!({"operationId":op(),"threadId":String::from(t.thread_id),
+                    "expectedRevision":sent.thread.revision.0.to_string(),"permissions":"read-only"}),
+            ))
+            .unwrap_err();
+        assert_eq!(busy.code(), ErrorCode::ChatBusy);
+        assert_eq!(fx.threads()[0].permissions, Permissions::Edit);
+    }
+
+    #[test]
+    fn an_api_thread_cannot_leave_read_only_and_a_model_stays_in_the_provider_list() {
+        let (port, _) = provider(200, "text/event-stream", SSE.into());
+        let fx = with_provider(port);
+        let t = create_api(&fx, "read-only").unwrap();
+        assert_eq!(
+            set_permissions(&fx, &fx.grant, &fx.scope, &t, t.revision.0, "edit")
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        let update = |model: &str| {
+            fx.run(rpc(
+                "chat.thread.update",
+                json!({"operationId":op(),"threadId":String::from(t.thread_id),
+                    "expectedRevision":t.revision.0.to_string(),"model":model}),
+            ))
+        };
+        assert_eq!(
+            update("not-listed").unwrap_err().code(),
+            ErrorCode::InvalidArgument
+        );
+        assert!(update("gpt-test").is_ok());
+    }
+
+    #[test]
+    fn a_cli_thread_changes_model_between_replies_and_resumes_its_session() {
+        let script = format!("printf '%s\\n' \"$@\" > '{}'\n{HELLO}", "$ARGV_OUT");
+        let fx = fx("", ChatLevel::Full);
+        let out = fx.dir.join("argv.txt");
+        std::fs::write(
+            fx.dir.join("bin/claude"),
+            format!(
+                "#!/bin/sh\n{}",
+                script.replace("$ARGV_OUT", out.to_str().unwrap())
+            ),
+        )
+        .unwrap();
+        let t = fx.create("read-only").unwrap();
+        let update = |t: &ThreadSummary, model: &str| {
+            fx.run(rpc(
+                "chat.thread.update",
+                json!({"operationId":op(),"threadId":t.thread_id,
+                    "expectedRevision":t.revision.to_string(),"model":model}),
+            ))
+        };
+        let R::ChatThreadUpdate(r) = update(&fx.threads()[0], "other-model").unwrap() else {
+            panic!()
+        };
+        assert_eq!(r.thread.model.as_str(), "other-model");
+        fx.send_with(&r.thread, r.thread.revision.0, &op()).unwrap();
+        fx.wait_idle();
+        let argv = std::fs::read_to_string(&out).unwrap();
+        assert!(argv.lines().any(|l| l == "other-model"), "{argv}");
+        let _ = t;
+    }
+
+    #[test]
+    fn a_failed_reply_marks_the_thread_for_the_directory() {
+        let body = format!(r#"{{"error":{{"message":"bad {KEY}"}}}}"#);
+        let (port, _) = provider(400, "application/json", body);
+        let fx = with_provider(port);
+        let t = create_api(&fx, "read-only").unwrap();
+        assert!(!fx.threads()[0].last_failed);
+        fx.send_with(&t, t.revision.0, &op()).unwrap();
+        fx.wait_idle();
+        assert!(fx.threads()[0].last_failed);
     }
 
     #[test]

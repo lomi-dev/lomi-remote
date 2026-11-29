@@ -777,6 +777,8 @@ pub enum RpcCall {
     ChatThreadCreate(ChatThreadCreateParams),
     #[serde(rename = "chat.thread.update")]
     ChatThreadUpdate(ChatThreadUpdateParams),
+    #[serde(rename = "chat.thread.setPermissions")]
+    ChatThreadSetPermissions(ChatThreadSetPermissionsParams),
     #[serde(rename = "chat.thread.delete")]
     ChatThreadDelete(ChatThreadDeleteParams),
     #[serde(rename = "chat.send")]
@@ -879,6 +881,8 @@ pub enum RpcResult {
     ChatThreadCreate(ChatThreadResult),
     #[serde(rename = "chat.thread.update")]
     ChatThreadUpdate(ChatThreadResult),
+    #[serde(rename = "chat.thread.setPermissions")]
+    ChatThreadSetPermissions(ChatThreadResult),
     #[serde(rename = "chat.thread.delete")]
     ChatThreadDelete(ChatThreadDeleteResult),
     #[serde(rename = "chat.send")]
@@ -970,6 +974,7 @@ impl RpcCall {
             Self::ChatSubscribe(_) => Method::ChatSubscribe,
             Self::ChatThreadCreate(_) => Method::ChatThreadCreate,
             Self::ChatThreadUpdate(_) => Method::ChatThreadUpdate,
+            Self::ChatThreadSetPermissions(_) => Method::ChatThreadSetPermissions,
             Self::ChatThreadDelete(_) => Method::ChatThreadDelete,
             Self::ChatSend(_) => Method::ChatSend,
             Self::ChatStop(_) => Method::ChatStop,
@@ -1085,6 +1090,7 @@ impl RpcResult {
             Self::ChatSubscribe(_) => Method::ChatSubscribe,
             Self::ChatThreadCreate(_) => Method::ChatThreadCreate,
             Self::ChatThreadUpdate(_) => Method::ChatThreadUpdate,
+            Self::ChatThreadSetPermissions(_) => Method::ChatThreadSetPermissions,
             Self::ChatThreadDelete(_) => Method::ChatThreadDelete,
             Self::ChatSend(_) => Method::ChatSend,
             Self::ChatStop(_) => Method::ChatStop,
@@ -1123,6 +1129,7 @@ impl RpcCall {
         match self {
             Self::ChatThreadCreate(p) => Some(p.operation_id),
             Self::ChatThreadUpdate(p) => Some(p.operation_id),
+            Self::ChatThreadSetPermissions(p) => Some(p.operation_id),
             Self::ChatThreadDelete(p) => Some(p.operation_id),
             Self::ChatSend(p) => Some(p.operation_id),
             _ => None,
@@ -1392,6 +1399,14 @@ impl RpcResponse {
                     }
                     (RpcCall::ChatThreadUpdate(p), RpcResult::ChatThreadUpdate(r))
                         if p.thread_id != r.thread.thread_id =>
+                    {
+                        return Err("chat thread mismatch");
+                    }
+                    (
+                        RpcCall::ChatThreadSetPermissions(p),
+                        RpcResult::ChatThreadSetPermissions(r),
+                    ) if p.thread_id != r.thread.thread_id
+                        || p.permissions != r.thread.permissions =>
                     {
                         return Err("chat thread mismatch");
                     }

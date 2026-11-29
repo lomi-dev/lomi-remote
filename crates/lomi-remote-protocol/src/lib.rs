@@ -304,6 +304,7 @@ methods! {
     ChatSubscribe => "chat.subscribe",
     ChatThreadCreate => "chat.thread.create",
     ChatThreadUpdate => "chat.thread.update",
+    ChatThreadSetPermissions => "chat.thread.setPermissions",
     ChatThreadDelete => "chat.thread.delete",
     ChatSend => "chat.send",
     ChatStop => "chat.stop",
@@ -371,6 +372,7 @@ impl Method {
             // Mode-specific chat.permissions.* rights are checked by the Host at runtime.
             Method::ChatThreadCreate
             | Method::ChatThreadUpdate
+            | Method::ChatThreadSetPermissions
             | Method::ChatThreadDelete
             | Method::ChatSend
             | Method::ChatAttachmentBegin

@@ -326,6 +326,13 @@ fn set_or_clear<'de, D: serde::Deserializer<'de>>(
     Option::<ChatEffort>::deserialize(d).map(Some)
 }
 
+dto!(ChatThreadSetPermissionsParams {
+    operation_id: OperationId,
+    thread_id: ChatThreadId,
+    expected_revision: DecimalU64,
+    permissions: ChatPermissions
+});
+
 dto!(ChatThreadDeleteParams {
     operation_id: OperationId,
     thread_id: ChatThreadId,
@@ -363,6 +370,7 @@ pub fn is_chat_mutation(method: Method) -> bool {
         method,
         Method::ChatThreadCreate
             | Method::ChatThreadUpdate
+            | Method::ChatThreadSetPermissions
             | Method::ChatThreadDelete
             | Method::ChatSend
     )
@@ -566,6 +574,10 @@ mod tests {
                 json!({"operationId":OP,"threadId":TID,"expectedRevision":"1","effort":null}),
             ),
             (
+                "chat.thread.setPermissions",
+                json!({"operationId":OP,"threadId":TID,"expectedRevision":"1","permissions":"edit"}),
+            ),
+            (
                 "chat.thread.delete",
                 json!({"operationId":OP,"threadId":TID,"expectedRevision":"1"}),
             ),
@@ -586,6 +598,15 @@ mod tests {
                 "{method} accepted unknown field"
             );
         }
+    }
+
+    #[test]
+    fn set_permissions_needs_a_known_mode_and_chat_send() {
+        let params = |mode: &str| json!({"operationId":OP,"threadId":TID,"expectedRevision":"1","permissions":mode});
+        assert!(request("chat.thread.setPermissions", params("full")).is_ok());
+        assert!(request("chat.thread.setPermissions", params("root")).is_err());
+        let needs = crate::required_capabilities("chat.thread.setPermissions");
+        assert_eq!(needs, crate::required_capabilities("chat.send"));
     }
 
     #[test]

@@ -913,11 +913,16 @@ pub struct DirectoryTerminal {
     pub state: PaneState,
     /// `None` while the pane has no live session.
     pub session_epoch: Option<SessionEpoch>,
+    /// Unix milliseconds of the last output or input, rounded to 1 s; 0 while there is no live
+    /// session.
+    pub last_activity_at: u64,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum DirectoryChatState {
     Idle,
     Generating,
+    /// The last reply failed.
+    Error,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1684,6 +1689,7 @@ mod tests {
                 title: text("main"),
                 state: PaneState::Running,
                 session_epoch: Some(SessionEpoch::try_from(id(U)).unwrap()),
+                last_activity_at: 1_700_000_000_000,
             }],
             chats: Vec::new(),
         };

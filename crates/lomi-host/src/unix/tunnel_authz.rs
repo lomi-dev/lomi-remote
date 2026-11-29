@@ -256,6 +256,7 @@ pub(super) fn needs_control(method: Method) -> bool {
         | Method::GitPull
         | Method::ChatThreadCreate
         | Method::ChatThreadUpdate
+        | Method::ChatThreadSetPermissions
         | Method::ChatThreadDelete
         | Method::ChatSend
         | Method::ChatAttachmentBegin
@@ -307,6 +308,7 @@ pub(super) fn call_workspace(call: &RpcCall) -> Option<&WorkspaceId> {
         | ChatSubscribe(_)
         | ChatThreadCreate(_)
         | ChatThreadUpdate(_)
+        | ChatThreadSetPermissions(_)
         | ChatThreadDelete(_)
         | ChatSend(_)
         | ChatStop(_)

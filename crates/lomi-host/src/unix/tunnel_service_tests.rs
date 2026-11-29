@@ -766,6 +766,10 @@ fn directory_is_the_first_message_lists_only_shared_workspaces_and_follows_chang
             ws.terminals[0].session_epoch,
             Some(fx.terminal().session_epoch)
         );
+        // a live session carries its last activity (whole seconds, never 0)
+        assert!(
+            ws.terminals[0].last_activity_at > 0 && ws.terminals[0].last_activity_at % 1000 == 0
+        );
     }
 
     // sharing the second workspace shows up as a change; unsharing the first removes it
@@ -874,12 +878,37 @@ fn directory_lists_chat_sessions_and_follows_their_state_without_content() {
         assert!(!String::from_utf8_lossy(&m).contains("done"));
     }
 
-    let listed = ctl.request(
+    // a reply that fails shows as `Error` until the next one starts
+    let list = |ctl: &mut Rig, id: &str| {
+        ctl.request(
+            0,
+            id,
+            Some(&ws),
+            json!({"method": "chat.threads.list", "params": {"cursor": null, "limit": 50}}),
+        )
+    };
+    fs::write(
+        fx._dir.0.join("bin/claude"),
+        "#!/bin/sh\ncat >/dev/null\nexit 3\n",
+    )
+    .unwrap();
+    let revision = list(&mut ctl, "list")["result"]["params"]["threads"][0]["revision"].clone();
+    let sent = ctl.request(
         0,
-        "list",
+        "send",
         Some(&ws),
-        json!({"method": "chat.threads.list", "params": {"cursor": null, "limit": 50}}),
+        json!({"method": "chat.send", "params": {
+            "operationId": uuid::Uuid::new_v4().to_string(), "threadId": thread["threadId"],
+            "expectedRevision": revision, "text": "again", "attachments": []}}),
     );
+    assert_eq!(sent["type"], "result", "{sent}");
+    obs.wait("error", |r| {
+        chats(r)
+            .first()
+            .is_some_and(|c| c.state == DirectoryChatState::Error)
+    });
+
+    let listed = list(&mut ctl, "list-2");
     let revision = listed["result"]["params"]["threads"][0]["revision"].clone();
     let deleted = ctl.request(
         0,
