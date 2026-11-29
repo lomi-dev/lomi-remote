@@ -748,3 +748,25 @@ fn a_stuck_uplink_thread_does_not_keep_a_direct_tunnel_past_the_freshness_limit(
     c.pump_until(port, |c| c.events.iter().any(|e| e["type"] == "pathLost"));
     assert!(t.world.log().iter().any(|l| l.starts_with("close")));
 }
+
+#[test]
+fn turning_the_listener_off_closes_every_connection_and_the_sockets() {
+    let t = Setup::new();
+    let raw = t.raw();
+    let port = t.world.port();
+    let mut s = t.world.connect();
+    s.write_all(&raw.first_frame(TunnelPath::Direct, [1; 16], [2; 16]).0)
+        .unwrap();
+    assert!(read_frame(&mut s).is_some());
+    let d = t.world.direct.get().unwrap();
+    d.set_enabled(false);
+    assert!(wait_closed(&mut s, 3), "open connections end at once");
+    // the supervisor drops its listeners within a rescan
+    let end = Instant::now() + Duration::from_secs(5);
+    while d.status().port.is_some() {
+        assert!(Instant::now() < end, "still listening");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+    assert!(!d.status().enabled);
+}

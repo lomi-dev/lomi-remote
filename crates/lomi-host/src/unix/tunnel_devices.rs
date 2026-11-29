@@ -85,6 +85,48 @@ fn notice(n: Notice) -> LocalDeviceNotice {
     }
 }
 
+/// The listener as `direct.*` sees it: the uplink's, or a double in tests.
+pub(super) trait DirectListener {
+    fn set_enabled(&self, on: bool);
+    fn status(&self) -> Option<uplink::direct::Status>;
+}
+struct UplinkListener;
+impl DirectListener for UplinkListener {
+    fn set_enabled(&self, on: bool) {
+        uplink::direct_set_enabled(on);
+    }
+    fn status(&self) -> Option<uplink::direct::Status> {
+        uplink::direct_status()
+    }
+}
+
+/// `direct.status` and `direct.set`: the switch is stored first, then applied to the listener
+/// (which closes its connections when turned off). A store that cannot write refuses the change.
+pub(super) fn direct_reply(
+    consent: &DeviceConsent,
+    call: LocalCall,
+    listener: &dyn DirectListener,
+) -> Result<LocalResult, LocalError> {
+    if let LocalCall::DirectSet(s) = &call {
+        if !consent.set_direct_enabled(s.enabled) {
+            return Err(LocalError::Unavailable);
+        }
+        listener.set_enabled(s.enabled);
+    }
+    let live = listener.status();
+    Ok(LocalResult::Direct(LocalDirectStatus {
+        enabled: consent.direct_enabled(),
+        listening: live.as_ref().is_some_and(|s| s.port.is_some()),
+        port: live.as_ref().and_then(|s| s.port),
+        addresses: BoundedList(
+            live.as_ref()
+                .map(|s| s.addresses.iter().map(ToString::to_string).collect())
+                .unwrap_or_default(),
+        ),
+        connections: live.map_or(0, |s| s.connections as u16),
+    }))
+}
+
 impl Coordinator {
     fn consent(&self) -> Result<DeviceConsent, LocalError> {
         self.consent
@@ -105,25 +147,7 @@ impl Coordinator {
     }
     /// `direct.status` and `direct.set`: the direct listener's switch (stored) and what it serves.
     pub(super) fn direct_call(&self, call: LocalCall) -> Result<LocalResult, LocalError> {
-        let consent = self.consent()?;
-        if let LocalCall::DirectSet(s) = &call {
-            if !consent.set_direct_enabled(s.enabled) {
-                return Err(LocalError::Unavailable);
-            }
-            uplink::direct_set_enabled(s.enabled);
-        }
-        let live = uplink::direct_status();
-        Ok(LocalResult::Direct(LocalDirectStatus {
-            enabled: consent.direct_enabled(),
-            listening: live.as_ref().is_some_and(|s| s.port.is_some()),
-            port: live.as_ref().and_then(|s| s.port),
-            addresses: BoundedList(
-                live.as_ref()
-                    .map(|s| s.addresses.iter().map(ToString::to_string).collect())
-                    .unwrap_or_default(),
-            ),
-            connections: live.map_or(0, |s| s.connections as u16),
-        }))
+        direct_reply(&self.consent()?, call, &UplinkListener)
     }
 
     /// Only called for the `devices.*` variants.

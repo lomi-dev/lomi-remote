@@ -280,7 +280,21 @@ impl HostStore {
                 |row| row.get(0),
             )
             .optional()?;
-        Ok(value.is_none_or(|v| v != "false"))
+        // Strict: anything but the two words this code writes is damage, and damage is not "on".
+        match value.as_deref() {
+            None | Some("true") => Ok(true),
+            Some("false") => Ok(false),
+            Some(_) => Err(StoreError::Storage),
+        }
+    }
+    /// Leaves the setting unreadable, for tests of callers that must then fail closed.
+    #[doc(hidden)]
+    pub fn damage_direct_enabled_for_test(&mut self) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO metadata(key,value) VALUES('direct_enabled','maybe') ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [],
+        )?;
+        Ok(())
     }
     pub fn save_direct_enabled(&mut self, enabled: bool) -> Result<()> {
         self.db.execute(
@@ -385,6 +399,16 @@ mod tests {
         assert!(!store.direct_enabled().unwrap());
         store.save_direct_enabled(true).unwrap();
         assert!(store.direct_enabled().unwrap());
+        for bad in ["", "False", "0", "yes", "true "] {
+            store
+                .db
+                .execute(
+                    "UPDATE metadata SET value=?1 WHERE key='direct_enabled'",
+                    [bad],
+                )
+                .unwrap();
+            assert!(store.direct_enabled().is_err(), "{bad:?} is not a setting");
+        }
     }
 
     #[test]

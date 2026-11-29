@@ -185,21 +185,29 @@ round).
 
 - **Where:** one listener per up interface address that is RFC 1918, ULA, IPv4 link-local or
   Tailscale (`lomi_remote_core::direct::allowed`); never a wildcard or a public address, and a peer
-  that is not on such an address is dropped. Port 47615 or the first free one. Interfaces are
+  that is not on such an address is dropped. 100.64.0.0/10 only on a Tailscale interface
+  (`tailscale*`, or `utun*` that also has an fd7a:115c:a1e0::/48 address); Docker, veth, bridge and
+  hypervisor interfaces are skipped (`select`, with the remaining risk). The directory listing is
+  ordered LAN, then Tailscale. Port 47615 or the first free one. Interfaces are
   rescanned every 5 s; a changed address list reaches devices with the next directory snapshot.
   Not built off Unix yet (no interface scan; the listener stays off).
-- **Limits:** 16 connections; 4 not yet live per peer address; 20 attempts per peer address per
-  minute; first frame within 5 s and at most 256 bytes; later frames at most one Noise message
+- **Limits:** 16 connections; 4 not yet live per peer (address, IPv6 per /64); 20 attempts per
+  peer per minute, at most 1024 peers tracked (full: unknown peers are refused), pruned on a timer;
+  direct handshakes have their own budgets in the engine (8 total, 2 per device, 4 live per
+  device) so they never use the relay's; a first-frame nonce is served once (10 min memory, the
+  selector also covers the circuit id); first frame within 5 s and at most 256 bytes; later frames at most one Noise message
   (65 518 B), refused at the length header; handshake 10 s and approval 120 s are the engine's.
   A live connection is watched by TCP keepalive (10 s + 5 s probes), not an idle timer.
 - **Service rule:** only while the relay confirmed the account's authority within 8 s; the engine
-  closes every tunnel, direct included, when that lapses and `link_down` closes all sockets.
+  closes every tunnel, direct included, when that lapses, `link_down` closes all sockets and each
+  connection checks freshness per frame itself, in case the uplink thread is stuck. Service
+  callbacks for direct tunnels therefore run on the connection's thread under the engine lock.
   Only devices on the agreed device list (`Roster::devices`) with a valid authorization are
   admitted: with no relay to attest a device, a revoked, unknown or expired one never reaches the
   engine. The first frame carries a selector (`SHA-256(domain | nonce | hostId | fingerprint)`)
   instead of the fingerprint the prologue needs.
 - **Switch:** `lomiremote direct status|enable|disable` (IPC `direct.status` / `direct.set`),
-  stored in the Host store (`direct_enabled`, default on, decision D6). Disabling closes the
+  stored in the Host store (`direct_enabled`, default on, decision D6; an unreadable value means off). Disabling closes the
   connections at once.
 - **Advertising:** `uplink::direct_endpoints()` fills `DirectoryHost.direct` of the directory
   snapshot, inside the tunnel only.

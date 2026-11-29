@@ -493,9 +493,10 @@ impl DeviceConsent {
         }
         saved
     }
-    /// The owner's switch for the direct listener (D6: on until turned off).
+    /// The owner's switch for the direct listener (D6: on until turned off). A switch that
+    /// cannot be read is off: the listener is the one attack surface this setting guards.
     pub(super) fn direct_enabled(&self) -> bool {
-        self.inner().store().direct_enabled().unwrap_or(true)
+        self.inner().store().direct_enabled().unwrap_or(false)
     }
     pub(super) fn set_direct_enabled(&self, on: bool) -> bool {
         self.inner().store().save_direct_enabled(on).is_ok()
@@ -827,6 +828,69 @@ mod tests {
         r.c.admit_circuit([circuit; 16], &device(n), &hello(5), "123456")
     }
     const READ: Admission = Admission::Welcome { level: Level::Read };
+
+    /// A real listener behind a backend that never serves anyone.
+    struct Idle;
+    impl lomi_host_http::uplink::direct::Backend for Idle {
+        fn fresh(&self) -> bool {
+            false
+        }
+        fn devices(&self) -> Vec<AttestedDevice> {
+            Vec::new()
+        }
+        fn with_engine(&self, _: &mut dyn FnMut(&mut lomi_host_http::uplink::tunnels::Engine)) {}
+        fn wake(&self) {}
+        fn now_ms(&self) -> u64 {
+            0
+        }
+    }
+    impl super::super::tunnel_devices::DirectListener for Arc<lomi_host_http::uplink::direct::Direct> {
+        fn set_enabled(&self, on: bool) {
+            lomi_host_http::uplink::direct::Direct::set_enabled(self, on);
+        }
+        fn status(&self) -> Option<lomi_host_http::uplink::direct::Status> {
+            Some(lomi_host_http::uplink::direct::Direct::status(self))
+        }
+    }
+
+    #[test]
+    fn direct_ipc_sets_persists_and_fails_closed() {
+        use super::super::tunnel_devices::direct_reply;
+        use lomi_host_http::uplink::direct::{Config, Direct};
+        use lomi_remote_protocol::ipc::{LocalCall, LocalDirectState, LocalResult};
+        let r = rig(Mode::Auto);
+        let listener = Direct::new(
+            Arc::new(Idle),
+            Config {
+                addresses: Some(Vec::new()),
+                ..Config::default()
+            },
+            true,
+        );
+        let status = |call| match direct_reply(&r.c, call, &listener) {
+            Ok(LocalResult::Direct(s)) => s,
+            other => panic!("{other:?}"),
+        };
+        let set = |on| LocalCall::DirectSet(LocalDirectState { enabled: on });
+        assert!(
+            status(LocalCall::DirectStatus {}).enabled,
+            "on by default (D6)"
+        );
+        let off = status(set(false));
+        assert!(!off.enabled && !listener.enabled(), "the listener is told");
+        assert!(!r.c.direct_enabled(), "and the store keeps it");
+        assert!(!status(LocalCall::DirectStatus {}).enabled);
+        assert!(status(set(true)).enabled && listener.enabled());
+        // a switch that cannot be read is off, and says so; a change that cannot be stored is refused
+        r.store.lock().unwrap().save_direct_enabled(true).unwrap();
+        r.store
+            .lock()
+            .unwrap()
+            .damage_direct_enabled_for_test()
+            .unwrap();
+        assert!(!r.c.direct_enabled(), "damaged setting: closed");
+        assert!(!status(LocalCall::DirectStatus {}).enabled);
+    }
 
     #[test]
     fn the_roster_lists_only_devices_the_account_still_vouches_for() {
