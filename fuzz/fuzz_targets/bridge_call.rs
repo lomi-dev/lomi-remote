@@ -14,7 +14,7 @@ const OPS: &[&str] = &[
     "tunnel.closeStream", "tunnel.close", "directory.applySession", "directory.applyReadyState",
     "directory.applyEvent", "directory.setHostName", "directory.setWorkspaceName",
     "directory.snapshot", "directory.wipe", "directory.seal", "directory.hostPin", "directory.acceptHostKey", "device.create",
-    "device.bundle", "device.signRegistration", "bogus", "tunnel.", "link.", "",
+    "device.bundle", "device.signRegistration", "terminal.decode", "terminal.encode", "bogus", "tunnel.", "link.", "",
 ];
 
 fn take<'a>(d: &mut &'a [u8], n: usize) -> &'a [u8] {
