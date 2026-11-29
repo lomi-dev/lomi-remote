@@ -7,15 +7,18 @@
 //!   [`ffi`], JNI).
 //! * [`terminal`]: renderer-ready decoding of `terminal` stream messages (flat typed-array buffers).
 //! * [`tunnel`]: client tunnel (Noise handshake, streams, resume cursors) over a link circuit.
+//! * [`direct`], [`race`]: the direct TCP path next to the relay and the choice between them.
 //! * [`directory`]: on-device Host directory, merged with server data, sealed at rest.
 
 pub mod bridge;
+pub mod direct;
 pub mod directory;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ffi;
 pub mod frame;
 pub mod json;
 pub mod link;
+pub mod race;
 pub mod session;
 pub mod terminal;
 pub mod tunnel;

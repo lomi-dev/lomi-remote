@@ -34,6 +34,7 @@
 //! read; with `min_key_id` raised the core also refuses the old blob if a copy of
 //! the old key survived somewhere.
 
+use crate::direct::{self, Endpoints, Path};
 use crate::json::{self, Object};
 use crate::session::{DeviceState, HostEntry, SessionResponse, parse_host};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -130,6 +131,9 @@ pub struct Host {
     pub access_epoch: u64,
     pub runtime_generation: u64,
     pub workspaces: Vec<Workspace>,
+    /// Where the Host takes direct connections, as it said so itself inside a tunnel (never from
+    /// the server) and only while its listener id matches the pinned key.
+    pub direct: Option<Endpoints>,
 }
 
 impl Host {
@@ -153,8 +157,15 @@ pub struct Directory {
     /// Highest revoked epoch per Host id; entries at or below it are ignored.
     revoked: BTreeMap<String, u64>,
     pins: BTreeMap<String, Pin>,
+    /// The path that last completed a tunnel, per `(host id, network)`; the network is an opaque
+    /// label from the platform (for example a hash of the Wi-Fi's gateway).
+    paths: BTreeMap<(String, String), Path>,
     wiped: bool,
 }
+
+/// Remembered paths kept; a new one past it replaces the oldest key.
+const MAX_PATHS: usize = 64;
+const MAX_NETWORK: usize = 64;
 
 fn dec(s: &str) -> Result<u64, Error> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
@@ -198,6 +209,7 @@ fn to_host(e: HostEntry) -> Result<Host, Error> {
         name: e.name,
         online: e.online,
         workspaces,
+        direct: None,
     })
 }
 
@@ -209,6 +221,7 @@ impl Directory {
             hosts: BTreeMap::new(),
             revoked: BTreeMap::new(),
             pins: BTreeMap::new(),
+            paths: BTreeMap::new(),
             wiped: false,
         }
     }
@@ -232,6 +245,7 @@ impl Directory {
         self.hosts.clear();
         self.revoked.clear();
         self.pins.clear();
+        self.paths.clear();
         self.wiped = true;
     }
 
@@ -260,6 +274,37 @@ impl Directory {
         self.pins.get(host_id).map_or((None, false), |p| {
             (Some(p.fingerprint), p.pending.is_some())
         })
+    }
+
+    /// What the Host advertised for the direct path, if its listener id matches the pin.
+    pub fn direct_endpoints(&self, host_id: &str) -> Option<&Endpoints> {
+        self.hosts.get(host_id)?.direct.as_ref()
+    }
+
+    /// The path that last completed a tunnel to the Host on this network.
+    pub fn path_memory(&self, host_id: &str, network: &str) -> Option<Path> {
+        self.paths
+            .get(&(host_id.to_owned(), network.to_owned()))
+            .copied()
+    }
+
+    /// Records the path of a completed tunnel (or restores one the platform stored). False when
+    /// nothing changed, the Host is unknown or the label is not usable.
+    pub fn remember_path(&mut self, host_id: &str, network: &str, path: Path) -> bool {
+        let key = (host_id.to_owned(), network.to_owned());
+        if self.live().is_err()
+            || network.is_empty()
+            || network.len() > MAX_NETWORK
+            || !self.hosts.contains_key(host_id)
+            || self.paths.get(&key) == Some(&path)
+        {
+            return false;
+        }
+        if self.paths.len() >= MAX_PATHS && !self.paths.contains_key(&key) {
+            self.paths.pop_first();
+        }
+        self.paths.insert(key, path);
+        true
     }
 
     /// The user accepts the Host's new key: the pending value becomes the pin. False when
@@ -296,6 +341,7 @@ impl Directory {
                 return false;
             }
             h.name = h.name.or_else(|| old.name.clone());
+            h.direct = old.direct.clone();
             if !h.online {
                 // The server lists no workspaces for an offline Host: keep the last known ones.
                 h.workspaces = old.workspaces.clone();
@@ -344,6 +390,31 @@ impl Directory {
             return Ok(false);
         };
         let mut changed = false;
+        if let DirectoryMessage::Snapshot(s) = &message {
+            // Only a listing bound to the pinned key counts; none (or another key's) clears it.
+            let id = crate::tunnel::unhex::<16>(&host_id.replace('-', ""));
+            let pin = self.pins.get(host_id).map(|p| p.fingerprint);
+            let direct = s
+                .host
+                .direct
+                .as_ref()
+                .zip(id)
+                .zip(pin)
+                .filter(|((d, id), pin)| d.listener == direct::listener_id(id, pin) && d.port != 0)
+                .map(|((d, _), _)| Endpoints {
+                    port: d.port,
+                    addresses: d
+                        .addresses
+                        .0
+                        .iter()
+                        .copied()
+                        .filter(|a| direct::allowed(*a))
+                        .collect(),
+                })
+                .filter(|e| !e.addresses.is_empty());
+            changed |= host.direct != direct;
+            host.direct = direct;
+        }
         let mut set =
             |w: &mut Workspace, chats: Vec<DirectoryChat>, terminals: Vec<DirectoryTerminal>| {
                 changed |= w.chats != chats || w.terminals != terminals;
@@ -473,6 +544,7 @@ impl Directory {
                 access_epoch: dec(str_of(o, "accessEpoch")?)?,
                 runtime_generation: dec(str_of(o, "runtimeGeneration")?)?,
                 workspaces: Vec::new(),
+                direct: None,
             });
         }
         let mut seen = std::collections::BTreeSet::new();
@@ -571,6 +643,12 @@ impl Directory {
             o.insert("online".into(), h.online.into());
             o.insert("epoch".into(), h.access_epoch.to_string().into());
             o.insert("generation".into(), h.runtime_generation.to_string().into());
+            if let Some(d) = &h.direct {
+                o.insert(
+                    "direct".into(),
+                    serde_json::json!({ "port": d.port, "addresses": d.addresses.iter().map(ToString::to_string).collect::<Vec<_>>() }),
+                );
+            }
             let ws = h.workspaces.iter().map(|w| {
                 let mut o = Map::new();
                 o.insert("id".into(), w.id.clone().into());
@@ -602,6 +680,12 @@ impl Directory {
             Value::Object(o)
         });
         let mut root = Map::new();
+        if !self.paths.is_empty() {
+            let paths = self.paths.iter().map(
+                |((h, n), p)| serde_json::json!({ "host": h, "network": n, "path": p.name() }),
+            );
+            root.insert("paths".into(), paths.collect::<Vec<_>>().into());
+        }
         root.insert("hosts".into(), hosts.collect::<Vec<_>>().into());
         root.insert("revoked".into(), revoked.collect::<Vec<_>>().into());
         if !self.pins.is_empty() {
@@ -647,6 +731,30 @@ impl Directory {
                     .ok_or(Error::Malformed)?,
                 access_epoch: dec(str_of(&h, "epoch")?)?,
                 runtime_generation: dec(str_of(&h, "generation")?)?,
+                // Absent in blobs written before the direct path.
+                direct: match h.get("direct") {
+                    None => None,
+                    Some(Value::Object(d)) => Some(Endpoints {
+                        port: d
+                            .get("port")
+                            .and_then(Value::as_u64)
+                            .and_then(|p| u16::try_from(p).ok())
+                            .ok_or(Error::Malformed)?,
+                        addresses: d
+                            .get("addresses")
+                            .and_then(Value::as_array)
+                            .ok_or(Error::Malformed)?
+                            .iter()
+                            .map(|a| {
+                                a.as_str()
+                                    .and_then(|a| a.parse().ok())
+                                    .filter(|a| direct::allowed(*a))
+                                    .ok_or(Error::Malformed)
+                            })
+                            .collect::<Result<_, _>>()?,
+                    }),
+                    Some(_) => return Err(Error::Malformed),
+                },
                 workspaces: list(&h, "workspaces")?
                     .iter()
                     .map(|w| {
@@ -677,6 +785,22 @@ impl Directory {
             let id = str_of(&r, "id")?.to_owned();
             if d.revoked.insert(id, dec(str_of(&r, "epoch")?)?).is_some() {
                 return Err(Error::Malformed);
+            }
+        }
+        // Absent until a path was remembered.
+        if root.contains_key("paths") {
+            for p in list(&root, "paths")? {
+                let path = Path::parse(str_of(&p, "path")?).ok_or(Error::Malformed)?;
+                let (host, network) = (str_of(&p, "host")?, str_of(&p, "network")?);
+                if d.paths.len() >= MAX_PATHS
+                    || network.is_empty()
+                    || network.len() > MAX_NETWORK
+                    || d.paths
+                        .insert((host.to_owned(), network.to_owned()), path)
+                        .is_some()
+                {
+                    return Err(Error::Malformed);
+                }
             }
         }
         // Absent in blobs written before pinning.

@@ -1,7 +1,7 @@
 # lomi-remote-core
 
 Sans-I/O client core (relay link state machine, session request/response, sealed Host directory,
-client tunnel).
+client tunnel, the relay/direct race).
 One boundary serves every platform: `bridge::call(handle, op, args, payload)` and `bridge::free(handle)`.
 
 | Platform | Binding | Artifact |
@@ -127,6 +127,52 @@ records. The tunnel's own call results are not shown as `callDone`; unclaimed `c
 * Resume: the core cannot read stream payloads, so the platform's stream decoder reports cursors with
   `tunnel.cursors {stream, cursor}`; read them back (also after `closed`) to fill `hello.resume` of the next
   `tunnel.new`. A cursor is dropped when its stream closes or resets.
+Direct path and race (P6, `03-protokol.md` section 11; `src/direct.rs`, `src/race.rs`). The Host may take the
+same tunnel over plain TCP on a private or Tailscale address. The core has no sockets: the platform opens them
+(native code, not a WebView) and the core says what to do with them. Once the Host's `directory` stream message
+(`directory.applyHostDirectory`) lists endpoints and their listener id matches the pinned key, `directory.snapshot`
+shows them as `hosts[].direct = {port, addresses}` and they are sealed with the directory (never taken from the
+server; addresses that are not RFC 1918, IPv4 link-local, ULA fc00::/7 or Tailscale 100.64.0.0/10 and
+fd7a:115c:a1e0::/48 are dropped, and refused again when dialled).
+
+* `race.new {link, directory, network, +tunnel.new's arguments}` + the identity seed blob: one relay tunnel and one
+  direct tunnel per listed endpoint (at most 3, from the directory, none if it lists none), plus the race over
+  them. `network` is the platform's label (1..64 chars) for the network it is on, for example a hash of the Wi-Fi
+  gateway. Returns `{handle, relay: <tunnel>, direct: [{tunnel, addr, port}]}`; the pin checks of `tunnel.new` apply.
+  Freeing the race handle frees its tunnels, so keep it while the winner is in use.
+* `race.start {random, +now}` (64 hex chars, as `tunnel.start`) starts the members in the order the remembered path
+  asks for (below); `race.close {+now}` closes whatever runs. Members that wait start from `link.tick`
+  (`link.nextDeadline` covers them, as it covers tunnels). **The first member whose Host greeting arrives wins**
+  (`open`, or `approvalPending`: the Host has shown its pinned key); the others are closed. A member that fails,
+  times out or shows another key loses without the platform seeing a closed tunnel; only if every member
+  fails does the last `tunnelState closed` reach it.
+* A direct member asks for a socket with the event `directConnect {tunnel, addr, port, timeoutMs}`. The platform
+  connects (`timeoutMs` is also enforced by `tunnel.tick`: `connectTimeout`) and calls `tunnel.directOpened {+now}`
+  on that tunnel handle, then `tunnel.directData {+now}` + payload with every chunk it reads (any chunking; the core
+  reassembles the `length(u32 BE) | bytes` frames and closes the tunnel on an empty or oversize one, reason `frame`),
+  and `tunnel.directClosed {reason: connectFailed|socketClosed|socketError, +now}` when the socket failed or ended.
+  Everything the core wants on the socket arrives as **record tag 7**, `tunnel u32 BE | framed bytes`, and the event
+  `directClose {tunnel}` means close it. **Record order is part of the protocol** for tag 7 as for tag 2: write the
+  records of a tunnel in the order the core produced them, and queue the records of a nested call behind the list
+  being executed. A direct tunnel ignores the relay link: link loss does not close it, `StaleEpoch` closes it
+  (the Host ends the connection) after the event `staleEpoch`.
+* Race events (`race` = handle): `raceState {state: racing|won|failed, path?, tunnel?}`, `pathFailed {path: "direct",
+  tunnel, reason}` (informational; also what a blocked port looks like), `pathRemembered {host, network, path}`
+  (reseal the directory) and `pathLost {path, tunnel, reason, cursors}` when the winner closed after winning for any
+  reason but `tunnel.close`/`race.close`. `tunnelState`, stream and message events of the winner come unchanged,
+  with its tunnel handle; the losers' are not shown.
+* Memory: the directory keeps the path that last completed a tunnel per `(Host, network)` (`directory.pathMemory
+  {hostId, network}` -> `{path: "relay"|"direct"|null}`; `directory.rememberPath {hostId, network, path}` restores a
+  stored one; sealed with the directory, at most 64). After `direct` both start at once but the relay waits 300 ms,
+  so a working LAN never touches the relay; after `relay` (or nothing) the relay starts at once and direct attempts
+  wait 2 s. When every member that runs has died, those still waiting start at once: a blocked port or a vanished LAN
+  costs the user nothing visible.
+* Fallback keeps no stream state. The race owns no streams: when the winner closes (`pathLost`), reconnect exactly
+  as after a relay loss, a new `race.new` with `hello.resume` built from the `cursors` of the event, and reopen the
+  streams on the winner. In-flight rpc requests of the lost tunnel are `outcomeUnknown` and are not resent. The
+  remembered path decides how fast the replacement relay tunnel starts.
+* Close reasons added: `connectTimeout` (3 s), `connectFailed`, `socketClosed`, `socketError`, `frame`, `badEndpoint`.
+
 * `directory.decodeMessage` (stateless, handle 0) + payload = one `directory` stream message (postcard
   `DirectoryMessage`): its serde JSON (`{"snapshot": {...}}` / `{"change": {...}}`); error `malformed`.
 * `directory.applyHostDirectory {hostId}` + payload = one `directory` stream message (postcard): sets the chat

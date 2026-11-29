@@ -13,10 +13,17 @@
 //! circuit id and nonce are derived (SHA-256) from the platform's 32 random bytes, so a retry needs
 //! no second round trip to the platform. (Noise ephemeral keys come from the OS RNG inside snow.)
 //!
+//! A *direct* tunnel (P6) has the same life cycle on a TCP socket the platform owns instead of a
+//! relay circuit: `start` asks for a connection ([`Out::DirectConnect`]), [`Tunnel::direct_opened`]
+//! sends the first frame, bytes come back through [`Tunnel::on_direct_bytes`]. It ignores the link
+//! entirely and cannot retry a `StaleEpoch` (the Host closes the connection): the platform, or the
+//! race, opens a new one.
+//!
 //! Any failure (decrypt error, protocol violation, `circuit.closed`, link loss, deadline) closes
 //! the tunnel with a reason. Requests in flight on stream 0 are then reported as
 //! [`Event::OutcomeUnknown`] and are never resent: the platform opens a new tunnel explicitly.
 
+use crate::direct::{self, First, FrameReader};
 use crate::json::Object;
 use crate::link::{CallError, LinkEvent, Output};
 use lomi_remote_crypto::{
@@ -32,6 +39,7 @@ use lomi_remote_protocol::tunnel::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
+use std::net::IpAddr;
 
 /// Time from `start` until the Host's greeting.
 pub const HANDSHAKE_MS: u64 = 10_000;
@@ -76,6 +84,8 @@ pub struct Params {
     pub host_id: Id,
     /// Sent in message 3 (epochs known to the client, resume list, ...).
     pub hello: Hello,
+    /// `Some`: a direct tunnel to this endpoint (the address must pass [`direct::allowed`]).
+    pub direct: Option<(IpAddr, u16)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -143,6 +153,17 @@ pub enum Out {
         bytes: Vec<u8>,
     },
     Event(Event),
+    /// Direct tunnels: open a TCP connection to `addr:port` (give up after `timeout_ms`), then
+    /// report it with [`Tunnel::direct_opened`] or [`Tunnel::direct_closed`].
+    DirectConnect {
+        addr: IpAddr,
+        port: u16,
+        timeout_ms: u64,
+    },
+    /// Direct tunnels: bytes for the socket, already framed. Write them in the order given.
+    DirectSend(Vec<u8>),
+    /// Direct tunnels: close the socket.
+    DirectClose,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -181,6 +202,11 @@ pub struct Tunnel {
     cursors: BTreeMap<u32, (StreamKind, u64)>,
     open_call: Option<u32>,
     close_calls: Vec<u32>,
+    direct: Option<(IpAddr, u16)>,
+    reader: FrameReader,
+    /// The direct first frame, held until the socket is connected.
+    first: Option<Vec<u8>>,
+    device_fp: [u8; 32],
 }
 
 fn code(e: impl std::fmt::Debug) -> String {
@@ -213,7 +239,16 @@ impl Tunnel {
             cursors: BTreeMap::new(),
             open_call: None,
             close_calls: Vec::new(),
+            direct: p.direct,
+            reader: FrameReader::new(direct::MAX_FRAME),
+            first: None,
+            device_fp: [0; 32],
         }
+    }
+
+    /// The endpoint of a direct tunnel; `None` for a relay tunnel.
+    pub fn endpoint(&self) -> Option<(IpAddr, u16)> {
+        self.direct
     }
 
     /// `random` (platform RNG) yields circuit id (first 16 bytes) and nonce (last 16).
@@ -235,6 +270,30 @@ impl Tunnel {
             Ok(m) => m,
             Err(_) => return self.finish("handshake", false, out),
         };
+        if let Some((addr, port)) = self.direct {
+            if !direct::allowed(addr) {
+                return self.finish("badEndpoint", false, out);
+            }
+            self.phase = Phase::Opening;
+            self.deadline = Some((now + direct::CONNECT_MS, "connectTimeout"));
+            self.first = Some(
+                First {
+                    circuit: self.circuit,
+                    nonce,
+                    host_id: self.host_id,
+                    selector: direct::selector(&nonce, &self.host_id, &self.device_fp),
+                    message1: m1,
+                }
+                .encode(),
+            );
+            out.push(Out::Event(Event::State("opening")));
+            out.push(Out::DirectConnect {
+                addr,
+                port,
+                timeout_ms: direct::CONNECT_MS,
+            });
+            return;
+        }
         self.phase = Phase::Opening;
         self.deadline = Some((now + HANDSHAKE_MS, "handshakeTimeout"));
         out.push(Out::Event(Event::State("opening")));
@@ -255,16 +314,22 @@ impl Tunnel {
     /// Builds the device handshake for the current circuit and returns Noise message 1.
     fn handshake(&mut self, nonce: [u8; 16]) -> Result<Vec<u8>, String> {
         let id = self.identity.as_ref().ok_or("identity disposed")?;
+        let device_fingerprint = id.public_bundle().bundle.fingerprint()?;
         let prologue = TunnelPrologue {
             contract_hash: self.contract_hash,
-            path: TunnelPath::Relay,
+            path: if self.direct.is_some() {
+                TunnelPath::Direct
+            } else {
+                TunnelPath::Relay
+            },
             circuit_id: self.circuit,
             nonce,
             host_id: self.host_id,
             host_fingerprint: self.pin,
-            device_fingerprint: id.public_bundle().bundle.fingerprint()?,
+            device_fingerprint,
             account_id: self.account_id,
         };
+        self.device_fp = device_fingerprint;
         let mut hs = TunnelHandshake::device(id, &prologue, &self.host, &self.pin)?;
         let m1 = hs.write_message(&[])?;
         self.hs = Some(hs);
@@ -312,6 +377,9 @@ impl Tunnel {
     /// and what to do next. Link loss closes the tunnel but is still shown to the platform.
     pub fn on_link(&mut self, o: &Output, now: u64) -> (bool, Vec<Out>) {
         let mut out = Vec::new();
+        if self.direct.is_some() {
+            return (false, out); // a direct tunnel does not depend on the relay link
+        }
         let live = !matches!(self.phase, Phase::Idle | Phase::Closed);
         let consumed = match o {
             Output::Data { circuit_id, bytes } if live && *circuit_id == self.circuit => {
@@ -368,6 +436,64 @@ impl Tunnel {
         (consumed, out)
     }
 
+    /// The TCP connection is up: sends the first frame (circuit, nonce, Host id, selector and
+    /// Noise message 1) and starts the handshake clock.
+    pub fn direct_opened(&mut self, now: u64) -> Vec<Out> {
+        let mut out = Vec::new();
+        if let (Phase::Opening, Some(first)) = (self.phase, self.first.take()) {
+            self.phase = Phase::Handshake;
+            self.deadline = Some((now + HANDSHAKE_MS, "handshakeTimeout"));
+            out.push(Out::Event(Event::State("handshake")));
+            out.push(Out::DirectSend(direct::frame(&first)));
+        }
+        out
+    }
+
+    /// Bytes read from the socket, in any chunking. A frame the Host should not send (zero or
+    /// oversize) closes the tunnel.
+    pub fn on_direct_bytes(&mut self, bytes: &[u8], now: u64) -> Vec<Out> {
+        let mut out = Vec::new();
+        if self.direct.is_none()
+            || matches!(self.phase, Phase::Idle | Phase::Opening | Phase::Closed)
+        {
+            return out;
+        }
+        self.reader.push(bytes);
+        while self.phase != Phase::Closed {
+            match self.reader.pop() {
+                Ok(Some(frame)) => self.on_data(&frame, now, &mut out),
+                Ok(None) => break,
+                Err(_) => self.finish("frame", true, &mut out),
+            }
+        }
+        out
+    }
+
+    /// The socket failed to connect or ended. `reason` is `connectFailed`, `socketClosed` or
+    /// `socketError`; anything else counts as `socketError`.
+    pub fn direct_closed(&mut self, reason: &str) -> Vec<Out> {
+        let mut out = Vec::new();
+        let reason = match reason {
+            "connectFailed" | "socketClosed" => reason,
+            _ => "socketError",
+        };
+        if self.direct.is_some() {
+            self.finish(reason, false, &mut out);
+        }
+        out
+    }
+
+    fn wire(&self, bytes: Vec<u8>) -> Out {
+        if self.direct.is_some() {
+            Out::DirectSend(direct::frame(&bytes))
+        } else {
+            Out::Data {
+                circuit: self.circuit,
+                bytes,
+            }
+        }
+    }
+
     fn on_data(&mut self, bytes: &[u8], now: u64, out: &mut Vec<Out>) {
         if matches!(self.phase, Phase::Opening | Phase::Handshake) {
             return self.on_message2(bytes, out);
@@ -400,10 +526,7 @@ impl Tunnel {
             return self.finish("handshake", true, out);
         };
         (self.noise, self.code, self.phase) = (Some(noise), Some(c), Phase::Greeting);
-        out.push(Out::Data {
-            circuit: self.circuit,
-            bytes: m3,
-        });
+        out.push(self.wire(m3));
         out.push(Out::Event(Event::State("awaitingGreeting")));
     }
 
@@ -426,6 +549,11 @@ impl Tunnel {
                 self.phase = Phase::Approval;
                 self.deadline = Some((deadline, "approvalTimeout"));
                 out.push(Out::Event(Event::ApprovalPending { code, deadline }));
+            }
+            (HostGreeting::StaleEpoch(s), Phase::Greeting) if self.direct.is_some() => {
+                // The Host ends the connection; the epochs reach the platform for its next try.
+                out.push(Out::Event(Event::StaleEpoch(s)));
+                self.finish("staleEpoch", true, out);
             }
             (HostGreeting::StaleEpoch(s), Phase::Greeting) if !self.retried => {
                 self.retried = true;
@@ -680,10 +808,7 @@ impl Tunnel {
 
     fn seal(&mut self, plain: &[u8], out: &mut Vec<Out>) {
         match self.noise.as_mut().map(|n| n.encrypt(plain)) {
-            Some(Ok(bytes)) => out.push(Out::Data {
-                circuit: self.circuit,
-                bytes,
-            }),
+            Some(Ok(bytes)) => out.push(self.wire(bytes)),
             _ => self.finish("encrypt", true, out),
         }
     }
@@ -706,7 +831,11 @@ impl Tunnel {
             detail: self.detail.take(),
         }));
         if notify && started {
-            out.push(self.close_call());
+            out.push(if self.direct.is_some() {
+                Out::DirectClose
+            } else {
+                self.close_call()
+            });
         }
     }
 }

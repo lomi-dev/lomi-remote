@@ -1762,6 +1762,7 @@ fn snapshot_bytes(host: Option<String>, workspaces: Vec<DirectoryWorkspace>, seq
             name: text(host.unwrap_or_else(|| "Lomi Host".to_owned())),
             platform: text(std::env::consts::OS.to_owned()),
             version: text(env!("CARGO_PKG_VERSION").to_owned()),
+            direct: None,
         },
         workspaces,
     })

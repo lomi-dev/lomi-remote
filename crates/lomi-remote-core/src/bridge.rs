@@ -16,13 +16,18 @@
 //! message of a tunnel stream). So frames travel as raw bytes and only events are JSON.
 //! Tunnels (`Tunnel`) sit on a link: every link operation also routes the link's circuit traffic
 //! into the attached tunnels and returns their records in the same list (`settle`).
+//! Tag 7 `Direct send` (body = `tunnel u32 BE | framed bytes`) is what a *direct* tunnel (P6)
+//! wants on its TCP socket; a race (`race.*`) runs one relay tunnel and the direct ones side by
+//! side and shows the platform only the winner (`race.rs`).
 
+use crate::direct::{self, Path};
 use crate::directory::{self, Directory, Key, NONCE_LEN};
 use crate::frame::{Direction, MAX_FRAME_BYTES, decode_frame, encode_frame, frame_to_json};
 use crate::json::{self, Object};
 use crate::link::{
     CallError, DisconnectCause, Link, LinkConfig, LinkEvent, Now, Output, StopReason,
 };
+use crate::race::{Action, Race, Verdict};
 use crate::session::{
     self, Credential, DeviceState, HostEntry, RelayToken, SessionError, SessionOutcome,
     SessionResponse,
@@ -31,6 +36,7 @@ use crate::tunnel::{self, Tunnel};
 use lomi_remote_crypto::{Identity, Role, SignedBundle};
 use lomi_remote_protocol::tunnel::{DirectoryMessage, Hello};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use zeroize::{Zeroize, Zeroizing};
@@ -44,6 +50,15 @@ enum Slot {
     Dir(Box<Directory>),
     /// Link handle it runs on, and the tunnel.
     Tunnel(u32, Box<Tunnel>),
+    Race(Box<RaceSlot>),
+}
+
+struct RaceSlot {
+    link: u32,
+    dir: u32,
+    /// The platform's 32 random bytes; each member's own come from them.
+    random: [u8; 32],
+    race: Race,
 }
 
 struct Registry {
@@ -85,7 +100,13 @@ pub fn call(handle: u32, op: &str, args: &[u8], payload: &[u8]) -> Vec<u8> {
 
 /// Drops an instance. Unknown handles are ignored.
 pub fn free(handle: u32) {
-    registry().slots.remove(&handle);
+    let mut r = registry();
+    // A race owns its member tunnels: keep it for as long as the winner is in use.
+    if let Some(Slot::Race(rs)) = r.slots.remove(&handle) {
+        for t in rs.race.tunnels() {
+            r.slots.remove(&t);
+        }
+    }
 }
 
 fn registry() -> std::sync::MutexGuard<'static, Registry> {
@@ -94,13 +115,18 @@ fn registry() -> std::sync::MutexGuard<'static, Registry> {
 
 fn insert(slot: Slot) -> R {
     let mut r = registry();
+    let h = insert_in(&mut r, slot)?;
+    Ok(to_bytes(&json!({ "handle": h })))
+}
+
+fn insert_in(r: &mut Registry, slot: Slot) -> R<u32> {
     if r.slots.len() >= MAX_HANDLES {
         return Err(fail("handleLimit"));
     }
     let h = r.next;
     r.next = r.next.wrapping_add(1).max(1);
     r.slots.insert(h, slot);
-    Ok(to_bytes(&json!({ "handle": h })))
+    Ok(h)
 }
 
 fn with_dir<T>(h: u32, f: impl FnOnce(&mut Directory) -> R<T>) -> R<T> {
@@ -205,6 +231,7 @@ fn dispatch(h: u32, op: &str, args: &[u8], payload: &[u8]) -> R {
         "device.bundle" => device_bundle(&a, payload),
         "device.signRegistration" => device_sign_registration(&a, payload),
         "tunnel.new" => tunnel_new(&a, payload),
+        "race.new" => race_new(&a, payload),
         // The Host's `directory` stream message (postcard) as JSON for the platform UI.
         "directory.decodeMessage" => {
             let m = DirectoryMessage::decode(payload).map_err(|_| fail("malformed"))?;
@@ -218,6 +245,7 @@ fn dispatch(h: u32, op: &str, args: &[u8], payload: &[u8]) -> R {
         // A client `terminal` message (postcard) to send with `tunnel.send` on a terminal stream.
         "terminal.encode" => terminal_encode(&a, payload),
         _ if op.starts_with("tunnel.") => tunnel_op(h, op, &a, payload),
+        _ if op.starts_with("race.") => race_op(h, op, &a),
         _ if op.starts_with("link.") => link_op(h, op, &a, payload),
         _ if op.starts_with("directory.") => directory_op(h, op, &a, payload),
         _ => Err(fail("unknownOp")),
@@ -500,6 +528,11 @@ fn link_op(h: u32, op: &str, a: &Object, payload: &[u8]) -> R {
             let d = tunnels_of(&r, h)
                 .into_iter()
                 .filter_map(|t| tunnel_ref(&r, t)?.next_deadline())
+                .chain(
+                    races_of(&r, h)
+                        .into_iter()
+                        .filter_map(|x| race_ref(&r, x)?.race.next_deadline()),
+                )
                 .chain(own)
                 .min();
             return Ok(to_bytes(&json!({ "deadline": d })));
@@ -514,13 +547,24 @@ fn link_op(h: u32, op: &str, a: &Object, payload: &[u8]) -> R {
     };
     let t = now(a).unwrap_or(NO_TIME);
     let mut ticks = Vec::new();
+    let mut res = prefix;
     if tick {
         for th in tunnels_of(&r, h) {
             let outs = tunnel_mut(&mut r, th).map(|x| x.tick(t.mono_ms));
             ticks.extend(outs.into_iter().flatten().map(|o| (th, o)));
         }
+        for rh in races_of(&r, h) {
+            let actions = race_mut(&mut r, rh).map(|x| x.race.tick(t.mono_ms));
+            run_actions(
+                &mut r,
+                rh,
+                actions.unwrap_or_default(),
+                t,
+                &mut res,
+                &mut ticks,
+            );
+        }
     }
-    let mut res = prefix;
     res.extend(settle(&mut r, h, t, outs, ticks));
     Ok(res)
 }
@@ -532,6 +576,27 @@ fn tunnels_of(r: &Registry, link: u32) -> Vec<u32> {
         .iter()
         .filter_map(|(h, s)| matches!(s, Slot::Tunnel(l, _) if *l == link).then_some(*h))
         .collect()
+}
+
+fn races_of(r: &Registry, link: u32) -> Vec<u32> {
+    r.slots
+        .iter()
+        .filter_map(|(h, s)| matches!(s, Slot::Race(x) if x.link == link).then_some(*h))
+        .collect()
+}
+
+fn race_ref(r: &Registry, h: u32) -> Option<&RaceSlot> {
+    match r.slots.get(&h) {
+        Some(Slot::Race(x)) => Some(x),
+        _ => None,
+    }
+}
+
+fn race_mut(r: &mut Registry, h: u32) -> Option<&mut RaceSlot> {
+    match r.slots.get_mut(&h) {
+        Some(Slot::Race(x)) => Some(x),
+        _ => None,
+    }
 }
 
 fn tunnel_ref(r: &Registry, h: u32) -> Option<&Tunnel> {
@@ -629,7 +694,47 @@ fn settle(
         for (th, o) in std::mem::take(&mut tun_out) {
             let sent = match &o {
                 tunnel::Out::Event(e) => {
-                    tunnel_record(&mut rec, th, e);
+                    let race = r.slots.iter().find_map(|(h, s)| {
+                        matches!(s, Slot::Race(x) if x.race.owns(th)).then_some(*h)
+                    });
+                    let mut actions = Vec::new();
+                    let mut show = true;
+                    if let Some(rh) = race
+                        && let Some(x) = race_mut(r, rh)
+                    {
+                        let (verdict, a) = x.race.on_event(th, e, now.mono_ms);
+                        show = verdict == Verdict::Pass;
+                        actions = a;
+                    }
+                    if show {
+                        tunnel_record(&mut rec, th, e);
+                    }
+                    if let Some(rh) = race {
+                        run_actions(r, rh, actions, now, &mut rec, &mut tun_out);
+                    }
+                    continue;
+                }
+                tunnel::Out::DirectConnect {
+                    addr,
+                    port,
+                    timeout_ms,
+                } => {
+                    let v = json!({ "type": "directConnect", "tunnel": th, "addr": addr.to_string(), "port": port, "timeoutMs": timeout_ms });
+                    record(&mut rec, 4, &to_bytes(&v));
+                    continue;
+                }
+                tunnel::Out::DirectSend(bytes) => {
+                    let mut body = th.to_be_bytes().to_vec();
+                    body.extend_from_slice(bytes);
+                    record(&mut rec, 7, &body);
+                    continue;
+                }
+                tunnel::Out::DirectClose => {
+                    record(
+                        &mut rec,
+                        4,
+                        &to_bytes(&json!({ "type": "directClose", "tunnel": th })),
+                    );
                     continue;
                 }
                 tunnel::Out::Call { name, args } => match link_mut(r, lh) {
@@ -737,29 +842,27 @@ fn device_sign_registration(a: &Object, payload: &[u8]) -> R {
     Ok(to_bytes(&json!({ "signature": tunnel::hex(&sig) })))
 }
 
-/// `tunnel.new` payload: the 97-byte device identity seed blob (the platform wipes its copy).
-/// `directory` (handle) is the pin store: the tunnel is refused unless the directory has a pin for
-/// the Host that equals `hostFingerprint` and reports no key change.
-fn tunnel_new(a: &Object, payload: &[u8]) -> R {
-    let lh = u32::try_from(arg_u64(a, "link")?).map_err(|_| fail("badArgs"))?;
-    let dh = u32::try_from(arg_u64(a, "directory")?).map_err(|_| fail("badArgs"))?;
-    let host_uuid = tunnel::uuid_text(&hex_arg(a, "hostId")?);
-    let pin: [u8; 32] = hex_arg(a, "hostFingerprint")?;
-    {
-        let r = registry();
-        if !matches!(r.slots.get(&lh), Some(Slot::Link(_))) {
-            return Err(fail("badHandle"));
-        }
-        let Some(Slot::Dir(d)) = r.slots.get(&dh) else {
-            return Err(fail("badHandle"));
-        };
-        match d.host_pin(&host_uuid) {
-            (_, true) => return Err(fail("hostKeyChanged")),
-            (None, _) => return Err(fail("hostNotPinned")),
-            (Some(p), _) if p != pin => return Err(fail("pinMismatch")),
-            _ => {}
-        }
+/// The pin check of `tunnel.new` and `race.new`.
+fn check_pin(r: &Registry, lh: u32, dh: u32, host_uuid: &str, pin: [u8; 32]) -> R<()> {
+    if !matches!(r.slots.get(&lh), Some(Slot::Link(_))) {
+        return Err(fail("badHandle"));
     }
+    let Some(Slot::Dir(d)) = r.slots.get(&dh) else {
+        return Err(fail("badHandle"));
+    };
+    match d.host_pin(host_uuid) {
+        (_, true) => Err(fail("hostKeyChanged")),
+        (None, _) => Err(fail("hostNotPinned")),
+        (Some(p), _) if p != pin => Err(fail("pinMismatch")),
+        _ => Ok(()),
+    }
+}
+
+fn tunnel_params(
+    a: &Object,
+    payload: &[u8],
+    direct: Option<(std::net::IpAddr, u16)>,
+) -> R<tunnel::Params> {
     let (device, host) = (bundle_arg(a, "deviceBundle")?, bundle_arg(a, "hostBundle")?);
     let identity =
         Identity::import_secret_seed_blob(payload, &device).map_err(|_| fail("badIdentity"))?;
@@ -768,7 +871,7 @@ fn tunnel_new(a: &Object, payload: &[u8]) -> R {
     let mut hello: Hello =
         serde_json::from_value(Value::Object(hello)).map_err(|_| fail("badArgs"))?;
     hello.device_bundle.0 = serde_json::to_vec(&device).map_err(|_| fail("badArgs"))?;
-    let t = Tunnel::new(tunnel::Params {
+    Ok(tunnel::Params {
         identity,
         host,
         pinned_host_fingerprint: hex_arg(a, "hostFingerprint")?,
@@ -776,8 +879,200 @@ fn tunnel_new(a: &Object, payload: &[u8]) -> R {
         account_id: hex_arg(a, "accountId")?,
         host_id: hex_arg(a, "hostId")?,
         hello,
-    });
-    insert(Slot::Tunnel(lh, Box::new(t)))
+        direct,
+    })
+}
+
+fn link_dir_args(a: &Object) -> R<(u32, u32)> {
+    Ok((
+        u32::try_from(arg_u64(a, "link")?).map_err(|_| fail("badArgs"))?,
+        u32::try_from(arg_u64(a, "directory")?).map_err(|_| fail("badArgs"))?,
+    ))
+}
+
+/// `tunnel.new` payload: the 97-byte device identity seed blob (the platform wipes its copy).
+/// `directory` (handle) is the pin store: the tunnel is refused unless the directory has a pin for
+/// the Host that equals `hostFingerprint` and reports no key change.
+fn tunnel_new(a: &Object, payload: &[u8]) -> R {
+    let (lh, dh) = link_dir_args(a)?;
+    let host_uuid = tunnel::uuid_text(&hex_arg(a, "hostId")?);
+    check_pin(
+        &registry(),
+        lh,
+        dh,
+        &host_uuid,
+        hex_arg(a, "hostFingerprint")?,
+    )?;
+    insert(Slot::Tunnel(
+        lh,
+        Box::new(Tunnel::new(tunnel_params(a, payload, None)?)),
+    ))
+}
+
+/// `race.new`: `tunnel.new`'s arguments plus `network` (1..=64 chars, the platform's label for the
+/// network it is on). Creates the relay tunnel and one direct tunnel per endpoint the Host
+/// advertised (and the pin vouches for), and the race over them.
+fn race_new(a: &Object, payload: &[u8]) -> R {
+    let (lh, dh) = link_dir_args(a)?;
+    let host_uuid = tunnel::uuid_text(&hex_arg(a, "hostId")?);
+    let network = arg_str(a, "network")?;
+    if network.is_empty() || network.len() > 64 {
+        return Err(fail("badArgs"));
+    }
+    let (endpoints, memory) = {
+        let r = registry();
+        check_pin(&r, lh, dh, &host_uuid, hex_arg(a, "hostFingerprint")?)?;
+        let Some(Slot::Dir(d)) = r.slots.get(&dh) else {
+            return Err(fail("badHandle"));
+        };
+        let e = d.direct_endpoints(&host_uuid).cloned();
+        (e, d.path_memory(&host_uuid, network))
+    };
+    let mut targets: Vec<(std::net::IpAddr, u16)> = Vec::new();
+    for ip in endpoints
+        .iter()
+        .flat_map(|e| e.addresses.iter().map(|ip| (*ip, e.port)))
+    {
+        if direct::allowed(ip.0) && !targets.contains(&ip) && targets.len() < direct::MAX_ATTEMPTS {
+            targets.push(ip);
+        }
+    }
+    let mut tunnels = vec![Tunnel::new(tunnel_params(a, payload, None)?)];
+    for t in &targets {
+        tunnels.push(Tunnel::new(tunnel_params(a, payload, Some(*t))?));
+    }
+    let mut r = registry();
+    if r.slots.len() + tunnels.len() + 1 > MAX_HANDLES {
+        return Err(fail("handleLimit"));
+    }
+    let handles = tunnels
+        .into_iter()
+        .map(|t| insert_in(&mut r, Slot::Tunnel(lh, Box::new(t))))
+        .collect::<R<Vec<u32>>>()?;
+    let race = Race::new(
+        host_uuid,
+        network.to_owned(),
+        handles[0],
+        &handles[1..],
+        memory,
+    );
+    let rh = insert_in(
+        &mut r,
+        Slot::Race(Box::new(RaceSlot {
+            link: lh,
+            dir: dh,
+            random: [0; 32],
+            race,
+        })),
+    )?;
+    let direct: Vec<Value> = targets
+        .iter()
+        .zip(&handles[1..])
+        .map(|((ip, port), t)| json!({ "tunnel": t, "addr": ip.to_string(), "port": port }))
+        .collect();
+    Ok(to_bytes(
+        &json!({ "handle": rh, "relay": handles[0], "direct": direct }),
+    ))
+}
+
+/// `random` of member `tunnel`: SHA-256 over the race's 32 bytes and the handle.
+fn member_random(random: &[u8; 32], tunnel: u32) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"lomi-remote/race")
+        .chain_update(random)
+        .chain_update(tunnel.to_be_bytes())
+        .finalize()
+        .into()
+}
+
+fn cursors_json(t: &Tunnel) -> Value {
+    json!(
+        t.cursors()
+            .into_iter()
+            .map(|(s, k, c)| json!({ "stream": s, "kind": tunnel::kind_name(k), "cursor": c }))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// Carries out what a race decided: starts and closes members (their outputs join `tun_out`),
+/// remembers the path and writes the race's own event records.
+fn run_actions(
+    r: &mut Registry,
+    rh: u32,
+    actions: Vec<Action>,
+    now: Now,
+    rec: &mut Vec<u8>,
+    tun_out: &mut Vec<(u32, tunnel::Out)>,
+) {
+    let event = |rec: &mut Vec<u8>, mut v: Value| {
+        v["race"] = json!(rh);
+        record(rec, 4, &to_bytes(&v));
+    };
+    for action in actions {
+        match action {
+            Action::Start(t) => {
+                let Some(random) = race_ref(r, rh).map(|x| member_random(&x.random, t)) else {
+                    continue;
+                };
+                let outs = tunnel_mut(r, t).and_then(|x| x.start(random, now.mono_ms).ok());
+                tun_out.extend(outs.into_iter().flatten().map(|o| (t, o)));
+            }
+            Action::Close(t) => {
+                let outs = tunnel_mut(r, t).map(Tunnel::close);
+                tun_out.extend(outs.into_iter().flatten().map(|o| (t, o)));
+            }
+            Action::Emit(v) => event(rec, v),
+            Action::Remember(path) => {
+                let Some((dh, host, network)) =
+                    race_ref(r, rh).map(|x| (x.dir, x.race.host.clone(), x.race.network.clone()))
+                else {
+                    continue;
+                };
+                if let Some(Slot::Dir(d)) = r.slots.get_mut(&dh)
+                    && d.remember_path(&host, &network, path)
+                {
+                    event(
+                        rec,
+                        json!({ "type": "pathRemembered", "host": host, "network": network, "path": path.name() }),
+                    );
+                }
+            }
+            Action::PathLost {
+                tunnel,
+                path,
+                reason,
+            } => {
+                let cursors = tunnel_ref(r, tunnel).map_or(json!([]), cursors_json);
+                event(
+                    rec,
+                    json!({ "type": "pathLost", "path": path.name(), "tunnel": tunnel, "reason": reason, "cursors": cursors }),
+                );
+            }
+        }
+    }
+}
+
+/// `race.start {random, +now}` and `race.close {+now}`.
+fn race_op(h: u32, op: &str, a: &Object) -> R {
+    let mut r = registry();
+    let n = now(a)?;
+    let Some(x) = race_mut(&mut r, h) else {
+        return Err(fail("badHandle"));
+    };
+    let lh = x.link;
+    let actions = match op {
+        "race.start" => {
+            x.random = hex_arg(a, "random")?;
+            x.race.start(n.mono_ms)
+        }
+        "race.close" => x.race.close(),
+        _ => return Err(fail("unknownOp")),
+    };
+    let mut rec = Vec::new();
+    let mut outs = Vec::new();
+    run_actions(&mut r, h, actions, n, &mut rec, &mut outs);
+    rec.extend(settle(&mut r, lh, n, Vec::new(), outs));
+    Ok(rec)
 }
 
 fn stream_arg(a: &Object) -> R<u32> {
@@ -828,6 +1123,12 @@ fn tunnel_op(h: u32, op: &str, a: &Object, payload: &[u8]) -> R {
         "tunnel.send" => t.send(stream_arg(a)?, payload).map_err(err)?,
         "tunnel.closeStream" => t.close_stream(stream_arg(a)?).map_err(err)?,
         "tunnel.close" => t.close(),
+        // Direct tunnels (P6): the platform reports what happened to the socket it opened.
+        "tunnel.directOpened" => t.direct_opened(n.mono_ms),
+        "tunnel.directData" => t.on_direct_bytes(payload, n.mono_ms),
+        "tunnel.directClosed" => {
+            t.direct_closed(a.get("reason").and_then(Value::as_str).unwrap_or(""))
+        }
         _ => return Err(fail("unknownOp")),
     };
     prefix.extend(settle(
@@ -889,15 +1190,25 @@ fn effect(e: directory::Effect) -> Vec<u8> {
 fn snapshot(d: &Directory) -> Value {
     json!({
         "wiped": d.is_wiped(),
-        "hosts": d.hosts().map(|h| json!({
-            "id": h.id, "name": h.name, "online": h.online,
-            "pinMismatch": d.host_pin(&h.id).1,
-            "accessEpoch": h.access_epoch.to_string(),
-            "runtimeGeneration": h.runtime_generation.to_string(),
-            "workspaces": h.workspaces.iter()
-                .map(|w| json!({ "id": w.id, "name": w.name, "epoch": w.epoch, "chats": w.chats, "terminals": w.terminals }))
-                .collect::<Vec<_>>(),
-        })).collect::<Vec<_>>(),
+        "hosts": d.hosts().map(|h| {
+            let mut v = json!({
+                "id": h.id, "name": h.name, "online": h.online,
+                "pinMismatch": d.host_pin(&h.id).1,
+                "accessEpoch": h.access_epoch.to_string(),
+                "runtimeGeneration": h.runtime_generation.to_string(),
+                "workspaces": h.workspaces.iter()
+                    .map(|w| json!({ "id": w.id, "name": w.name, "epoch": w.epoch, "chats": w.chats, "terminals": w.terminals }))
+                    .collect::<Vec<_>>(),
+            });
+            // Only while the Host advertises a listener the pin vouches for.
+            if let Some(e) = &h.direct {
+                v["direct"] = json!({
+                    "port": e.port,
+                    "addresses": e.addresses.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                });
+            }
+            v
+        }).collect::<Vec<_>>(),
     })
 }
 
@@ -931,6 +1242,13 @@ fn directory_op(h: u32, op: &str, a: &Object, payload: &[u8]) -> R {
                     &json!({ "fingerprint": fp.map(|f| tunnel::hex(&f)), "mismatch": mismatch }),
                 )
             }
+            // The last path that completed a tunnel on this network, or `null`.
+            "directory.pathMemory" => to_bytes(&json!({ "path":
+                d.path_memory(arg_str(a, "hostId")?, arg_str(a, "network")?).map(Path::name) })),
+            // Restores what the platform stored; the race records new ones itself (`pathRemembered`).
+            "directory.rememberPath" => to_bytes(&json!({ "changed": d.remember_path(
+                arg_str(a, "hostId")?, arg_str(a, "network")?,
+                Path::parse(arg_str(a, "path")?).ok_or_else(|| fail("badArgs"))?) })),
             "directory.acceptHostKey" => {
                 to_bytes(&json!({ "changed": d.accept_host_key(arg_str(a, "hostId")?) }))
             }

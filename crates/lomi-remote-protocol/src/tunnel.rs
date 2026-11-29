@@ -849,6 +849,20 @@ pub struct DirectoryHost {
     pub name: DisplayText,
     pub platform: DisplayText,
     pub version: DisplayText,
+    /// Where the Host takes direct connections (P6.2); `None` while the listener is off. Travels
+    /// only here, inside the tunnel: the server never sees an address.
+    pub direct: Option<DirectEndpoints>,
+}
+/// Addresses the Host may advertise (private or Tailscale ones, see the core's `direct::allowed`).
+pub const MAX_DIRECT_ADDRS: usize = 4;
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectEndpoints {
+    /// `SHA-256("lomi-remote/direct-listener" | hostId | hostFingerprint)[..16]`: binds the listing
+    /// to the Host key, so one cached for another key is dropped.
+    pub listener: [u8; 16],
+    pub port: u16,
+    pub addresses: BoundedList<std::net::IpAddr, MAX_DIRECT_ADDRS>,
 }
 /// Nesting a decoded `DirectoryLayout` may have (a deeper one would only be an attack on the
 /// decoder's stack).
@@ -1700,6 +1714,14 @@ mod tests {
                     name: text("Mac"),
                     platform: text("macos"),
                     version: text("0.1.0"),
+                    direct: Some(DirectEndpoints {
+                        listener: [7; 16],
+                        port: 4000,
+                        addresses: BoundedList(vec![
+                            "192.168.1.2".parse().unwrap(),
+                            "fd7a:115c:a1e0::1".parse().unwrap(),
+                        ]),
+                    }),
                 },
                 workspaces: vec![ws.clone()],
             }),
