@@ -79,25 +79,6 @@ impl SignedBundle {
         Ok(signed)
     }
 }
-/// `approved_account_id` and `window_id` come from authenticated authority state.
-pub fn verify_consumer_window_identity(
-    value: &EnrollmentProof,
-    approved_account_id: [u8; 16],
-    window_id: [u8; 16],
-) -> Result<SignedBundle> {
-    let signed = SignedBundle::from_wire(value)?;
-    let b = &signed.bundle;
-    if approved_account_id == [0; 16]
-        || window_id == [0; 16]
-        || b.account_id != approved_account_id
-        || b.subject_id != window_id
-        || b.role != Role::Device
-        || [b.identity_key, b.channel_key, b.mailbox_key].contains(&[0; 32])
-    {
-        return Err("consumer window identity context mismatch".into());
-    }
-    Ok(signed)
-}
 /// Verify the finalized account-bound self-signature against the independently
 /// retained init commitment, deriving every public field inside Rust.
 pub fn verify_registered_host_identity(

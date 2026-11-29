@@ -70,19 +70,16 @@ uuid_ids!(
     HostAuthorizationId,
     ConsumerAuthorizationId,
     WindowIdentityId,
-    GrantId,
     WorkspaceId,
     WorkspaceEpoch,
     RuntimeId,
     OperationId,
-    ChannelId,
     PaneId,
     TerminalSessionId,
     SessionEpoch,
     TabId,
     EntryId,
     RepositoryId,
-    PairingId,
     EnrollmentId
 );
 

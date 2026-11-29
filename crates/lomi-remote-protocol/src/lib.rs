@@ -2,24 +2,17 @@
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-pub mod admission;
-#[cfg(all(target_arch = "wasm32", feature = "browser"))]
-mod browser_codec;
-#[cfg(all(target_arch = "wasm32", feature = "browser"))]
-mod browser_framing;
 mod chat;
 mod errors;
 pub mod http;
 pub mod ipc;
 mod json_wire;
 mod limits;
-pub mod message_framing;
 mod operations;
 mod primitives;
 pub mod rpc;
 pub mod streams;
 pub mod tunnel;
-pub use admission::*;
 pub use chat::*;
 pub use errors::*;
 pub use http::*;

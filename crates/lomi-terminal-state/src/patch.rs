@@ -529,22 +529,6 @@ impl Serialize for CellsView<'_> {
     }
 }
 impl GridPatch {
-    /// trimmed-rows-v1 copy of a checkpoint patch; `None` for sparse
-    /// updates, which already carry only changed runs.
-    pub fn trimmed_rows(&self) -> Option<Self> {
-        let GridUpdate::Checkpoint { .. } = &self.update else {
-            return None;
-        };
-        let mut patch = self.clone();
-        if let GridUpdate::Checkpoint { state } = &mut patch.update {
-            state.trim_rows();
-        }
-        Some(patch)
-    }
-    /// compact-cells-v1 bytes; callers trim checkpoints first.
-    pub fn to_compact_json(&self) -> serde_json::Result<Vec<u8>> {
-        crate::compact_cells_json(self)
-    }
     pub fn previous_sequence(&self) -> DecimalU64 {
         self.previous_sequence
     }

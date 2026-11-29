@@ -18,7 +18,6 @@ pub enum HttpSurface {
     HostRefresh,
     HostAccess,
     ConsumerSession,
-    EitherOwnPeer,
     SelfHostOrOwnerAccount,
     OrdinarySession,
     ConsumerIdentity,
@@ -32,13 +31,12 @@ pub struct HttpRouteContract {
     pub method: HttpMethod,
     pub path: &'static str,
     pub surface: HttpSurface,
-    pub window_identity_header: bool,
 }
 macro_rules! routes {
     ($($name:ident: $method:ident, $path:literal, $surface:ident;)+) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum HttpRoute { $($name),+ }
-        pub const HTTP_ROUTES: &[HttpRouteContract] = &[$(HttpRouteContract { route: HttpRoute::$name, method: HttpMethod::$method, path: $path, surface: HttpSurface::$surface, window_identity_header: matches!(HttpRoute::$name, HttpRoute::ChannelGet) }),+];
+        pub const HTTP_ROUTES: &[HttpRouteContract] = &[$(HttpRouteContract { route: HttpRoute::$name, method: HttpMethod::$method, path: $path, surface: HttpSurface::$surface }),+];
         impl HttpRoute { pub fn contract(self) -> &'static HttpRouteContract { HTTP_ROUTES.iter().find(|r| r.route == self).expect("exhaustive route registry") } }
     }
 }
@@ -58,16 +56,6 @@ routes! {
     Heartbeat: Post, "/hosts/{hostId}/heartbeat", HostAccess;
     Publication: Put, "/hosts/{hostId}/publication", HostAccess;
     Inventory: Get, "/inventory", ConsumerSession;
-    PairingCreate: Post, "/pairings", ConsumerSession;
-    PairingGet: Get, "/pairings/{pairingId}", EitherOwnPeer;
-    PairingPending: Get, "/hosts/{hostId}/pairings/pending", HostAccess;
-    PairingDecision: Post, "/pairings/{pairingId}/decision", HostAccess;
-    ChannelCreate: Post, "/channels", EitherOwnPeer;
-    ChannelGet: Get, "/channels/{channelId}", EitherOwnPeer;
-    ChannelPending: Get, "/hosts/{hostId}/channels/pending", HostAccess;
-    ChannelAdmission: Post, "/channels/{channelId}/admission", HostAccess;
-    ChannelTicket: Post, "/channels/{channelId}/tickets", EitherOwnPeer;
-    GrantRevoke: Post, "/grants/{grantId}/revoke", EitherOwnPeer;
     HostRevoke: Post, "/hosts/{hostId}/revoke", SelfHostOrOwnerAccount;
     HostRevocationAck: Post, "/hosts/{hostId}/revocation-ack", HostRevocationProof;
     HostSelfRetirement: Post, "/hosts/{hostId}/retire", HostRevocationProof;
@@ -103,7 +91,6 @@ macro_rules! secret {
 secret!(HostAccessCredential, 2048, false, false);
 secret!(HostRefreshCredential, 2048, false, false);
 secret!(EnrollmentBootstrapCredential, 2048, false, false);
-secret!(RelayTicket, 2048, false, false);
 secret!(DeviceCode, 256, false, false);
 secret!(UserCode, 64, false, false);
 secret!(PublicClientId, 128, false, false);
@@ -490,202 +477,6 @@ dto!(ConsumerWindow {
     window_identity_id: WindowIdentityId,
     identity: SignedIdentityWire
 });
-dto!(PairingCreateParams {
-    operation_id: OperationId,
-    host_id: HostId,
-    workspace_id: WorkspaceId,
-    workspace_epoch: WorkspaceEpoch,
-    runtime: RuntimeBinding,
-    window_identity_id: WindowIdentityId,
-    requested_capabilities: CapabilitySet
-});
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum PairingStatus {
-    Pending,
-    Approved,
-    Denied,
-    Expired,
-}
-dto!(SignedGrantWire {
-    canonical_cbor: CanonicalCryptoCborHex,
-    signature: SignatureHex
-});
-dto!(SignedChannelAdmissionWire {
-    canonical_cbor: CanonicalCryptoCborHex,
-    signature: SignatureHex
-});
-dto!(PeerIdentities {
-    host: SignedIdentityWire,
-    consumer: SignedIdentityWire,
-    host_fingerprint: IdentityFingerprintHex,
-    consumer_fingerprint: IdentityFingerprintHex
-});
-dto!(ChannelTerminalMembership {
-    pane_id: PaneId,
-    session_id: TerminalSessionId,
-    session_epoch: SessionEpoch,
-    terminal_profile: TerminalProfile
-});
-// Independently assembled from current authority rows in the admission
-// transaction, never echoed from a submitted grant or channel context.
-dto!(CurrentAuthorityBinding {
-    host_authorization_id: HostAuthorizationId,
-    consumer_authorization_id: ConsumerAuthorizationId,
-    account_session_id: AccountSessionId,
-    access_epoch: DecimalU64,
-    grant_revision: DecimalU64,
-    workspace_epoch: WorkspaceEpoch,
-    runtime_id: RuntimeId,
-    runtime_generation: DecimalU64,
-    terminal_membership: Option<ChannelTerminalMembership>
-});
-dto!(PairingProposal {
-    maximum_grant: CanonicalCryptoCborHex,
-    identities: PeerIdentities,
-    authority: CurrentAuthorityBinding
-});
-// This is a public contract DTO: boxing the large payload changes the Rust API
-// without reducing its serialized wire representation.
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "status",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum PairingResult {
-    Pending {
-        pairing_id: PairingId,
-        proposal: PairingProposal,
-    },
-    Approved {
-        pairing_id: PairingId,
-        proposal: PairingProposal,
-        grant: SignedGrantWire,
-        identities: PeerIdentities,
-        authority: CurrentAuthorityBinding,
-    },
-    Denied {
-        pairing_id: PairingId,
-    },
-    Expired {
-        pairing_id: PairingId,
-    },
-}
-dto!(PendingPairing {
-    pairing_id: PairingId,
-    proposal: PairingProposal
-});
-// Server admission caps outstanding pending rows at this bounded poll size.
-pub const MAX_PENDING_PAIRINGS: usize = 64;
-pub const MAX_PENDING_CHANNELS: usize = 64;
-dto!(PairingPendingResult {
-    pairings: PendingPairings
-});
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "decision", rename_all = "lowercase", deny_unknown_fields)]
-pub enum PairingDecisionParams {
-    Approve {
-        grant: SignedGrantWire,
-        runtime: RuntimeBinding,
-    },
-    Deny {
-        runtime: RuntimeBinding,
-    },
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "purpose",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum ChannelTarget {
-    Workspace {
-        workspace_id: WorkspaceId,
-        workspace_epoch: WorkspaceEpoch,
-    },
-    Terminal {
-        workspace_id: WorkspaceId,
-        workspace_epoch: WorkspaceEpoch,
-        pane_id: PaneId,
-        session_id: TerminalSessionId,
-        session_epoch: SessionEpoch,
-    },
-}
-dto!(ChannelCreateParams {
-    operation_id: OperationId,
-    grant_id: GrantId,
-    grant_revision: DecimalU64,
-    runtime: RuntimeBinding,
-    target: ChannelTarget,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    window_identity_id: Option<WindowIdentityId>
-});
-dto!(ChannelAdmissionInputs {
-    expected_context: CanonicalCryptoCborHex,
-    expected_context_json: serde_json::Map<String, serde_json::Value>,
-    grant: SignedGrantWire,
-    identities: PeerIdentities,
-    authority: CurrentAuthorityBinding
-});
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "status",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum ChannelResult {
-    Pending {
-        channel_id: ChannelId,
-        inputs: ChannelAdmissionInputs,
-    },
-    Admitted {
-        channel_id: ChannelId,
-        inputs: ChannelAdmissionInputs,
-        admission: SignedChannelAdmissionWire,
-    },
-    Expired {
-        channel_id: ChannelId,
-    },
-    Closed {
-        channel_id: ChannelId,
-    },
-}
-dto!(ChannelCreateResult {
-    channel: ChannelResult
-});
-dto!(PendingChannel {
-    channel_id: ChannelId,
-    inputs: ChannelAdmissionInputs
-});
-dto!(ChannelPendingResult {
-    channels: PendingChannels
-});
-dto!(ChannelAdmissionParams {
-    runtime: RuntimeBinding,
-    admission: SignedChannelAdmissionWire
-});
-dto!(ChannelTicketParams {
-    runtime: RuntimeBinding,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    window_identity_id: Option<WindowIdentityId>
-});
-dto!(ChannelTicketResult {
-    channel_id: ChannelId,
-    ticket: RelayTicket,
-    expires_in_ms: DecimalU64
-});
-dto!(GrantRevokeParams {
-    expected_grant_revision: DecimalU64
-});
-dto!(GrantRevokeResult {
-    grant_id: GrantId,
-    grant_revision: DecimalU64
-});
 dto!(HostRevokeParams {
     expected_host_access_epoch: DecimalU64
 });
@@ -930,49 +721,6 @@ list_schema!(PublicationTerminals, PublishedTerminal, 4096);
 list_schema!(PublicationWorkspaces, PublishedWorkspace, 256);
 list_schema!(InventoryHosts, InventoryHost, 256);
 
-macro_rules! pending_list {
-    ($name:ident, $item:ty, $vec:literal, $id:ident, $max:literal) => {
-        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-        #[serde(try_from = $vec, into = $vec)]
-        pub struct $name(Vec<$item>);
-        impl TryFrom<Vec<$item>> for $name {
-            type Error = &'static str;
-            fn try_from(values: Vec<$item>) -> Result<Self, Self::Error> {
-                let mut ids = BTreeSet::new();
-                if values.len() > $max || values.iter().any(|v| !ids.insert(v.$id)) {
-                    return Err("invalid bounded pending list");
-                }
-                Ok(Self(values))
-            }
-        }
-        impl From<$name> for Vec<$item> {
-            fn from(value: $name) -> Self {
-                value.0
-            }
-        }
-        impl $name {
-            pub fn as_slice(&self) -> &[$item] {
-                &self.0
-            }
-        }
-        list_schema!($name, $item, $max);
-    };
-}
-pending_list!(
-    PendingPairings,
-    PendingPairing,
-    "Vec<PendingPairing>",
-    pairing_id,
-    64
-);
-pending_list!(
-    PendingChannels,
-    PendingChannel,
-    "Vec<PendingChannel>",
-    channel_id,
-    64
-);
-
 /// Validate bounded original HTTP JSON before dispatch. This checks the wire
 /// schema only: signatures, trusted ownership, freshness and transaction effects
 /// are separate server obligations. Unknown kinds and duplicate fields fail.
@@ -1019,19 +767,6 @@ pub fn validate_http_wire(kind: &str, json: &str) -> Result<(), &'static str> {
         PublicationParams,
         PublicationResult,
         InventoryResult,
-        PairingCreateParams,
-        PairingResult,
-        PairingPendingResult,
-        PairingDecisionParams,
-        ChannelCreateParams,
-        ChannelCreateResult,
-        ChannelResult,
-        ChannelPendingResult,
-        ChannelAdmissionParams,
-        ChannelTicketParams,
-        ChannelTicketResult,
-        GrantRevokeParams,
-        GrantRevokeResult,
         HostRevokeParams,
         HostRevokeResult,
         HostRevocationAckParams,

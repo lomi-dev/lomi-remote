@@ -18,19 +18,16 @@ struct FoundationTypes {
     host_authorization_id: HostAuthorizationId,
     consumer_authorization_id: ConsumerAuthorizationId,
     window_identity_id: WindowIdentityId,
-    grant_id: GrantId,
     workspace_id: WorkspaceId,
     workspace_epoch: WorkspaceEpoch,
     runtime_id: RuntimeId,
     operation_id: OperationId,
-    channel_id: ChannelId,
     pane_id: PaneId,
     terminal_session_id: TerminalSessionId,
     session_epoch: SessionEpoch,
     tab_id: TabId,
     entry_id: EntryId,
     repository_id: RepositoryId,
-    pairing_id: PairingId,
     enrollment_id: EnrollmentId,
     request_id: RequestId,
     account_session_id: AccountSessionId,
@@ -81,7 +78,6 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
     add!("workspace-context", WorkspaceContext);
     add!("terminal-context", TerminalContext);
     add!("mutation-context", MutationContext);
-    add!("wss-admission-frame", WssAdmissionFrame);
     add!("local-client-hello", LocalClientHello);
     add!("local-server-hello", LocalServerHello);
     add!("local-request", LocalRequest);
@@ -118,19 +114,6 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
         PublicationParams,
         PublicationResult,
         InventoryResult,
-        PairingCreateParams,
-        PairingResult,
-        PairingPendingResult,
-        PairingDecisionParams,
-        ChannelCreateParams,
-        ChannelCreateResult,
-        ChannelResult,
-        ChannelPendingResult,
-        ChannelAdmissionParams,
-        ChannelTicketParams,
-        ChannelTicketResult,
-        GrantRevokeParams,
-        GrantRevokeResult,
         HostRevokeParams,
         HostRevokeResult,
         HostRevocationAckParams,
@@ -189,16 +172,6 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
             HttpRoute::Heartbeat => (Some("HeartbeatParams"), "HeartbeatResult"),
             HttpRoute::Publication => (Some("PublicationParams"), "PublicationResult"),
             HttpRoute::Inventory => (None, "InventoryResult"),
-            HttpRoute::PairingCreate => (Some("PairingCreateParams"), "PairingResult"),
-            HttpRoute::PairingGet => (None, "PairingResult"),
-            HttpRoute::PairingPending => (None, "PairingPendingResult"),
-            HttpRoute::PairingDecision => (Some("PairingDecisionParams"), "PairingResult"),
-            HttpRoute::ChannelCreate => (Some("ChannelCreateParams"), "ChannelCreateResult"),
-            HttpRoute::ChannelGet => (None, "ChannelResult"),
-            HttpRoute::ChannelPending => (None, "ChannelPendingResult"),
-            HttpRoute::ChannelAdmission => (Some("ChannelAdmissionParams"), "ChannelResult"),
-            HttpRoute::ChannelTicket => (Some("ChannelTicketParams"), "ChannelTicketResult"),
-            HttpRoute::GrantRevoke => (Some("GrantRevokeParams"), "GrantRevokeResult"),
             HttpRoute::HostRevoke => (Some("HostRevokeParams"), "HostRevokeResult"),
             HttpRoute::HostRevocationAck => (Some("HostRevocationAckParams"), "HostRevokeResult"),
             HttpRoute::HostSelfRetirement => (Some("HostSelfRetirementParams"), "HostRevokeResult"),
@@ -239,19 +212,11 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
         let mut parameters = Vec::new();
         for (name, ty) in [
             ("hostId", "HostId"),
-            ("pairingId", "PairingId"),
-            ("channelId", "ChannelId"),
-            ("grantId", "GrantId"),
             ("consumerAuthorizationId", "ConsumerAuthorizationId"),
         ] {
             if route.path.contains(&format!("{{{name}}}")) {
                 parameters.push(json!({"name":name,"in":"path","required":true,"schema":schemas["FoundationTypes"]["$defs"][ty]}));
             }
-        }
-        if route.window_identity_header {
-            parameters.push(json!({"name":"x-lomi-window-identity","in":"header","required":false,
-                "description":"Required for cookie authentication; omitted for Bearer authentication. Identifies the registered window bound to the approved consumer grant.",
-                "schema":schemas["FoundationTypes"]["$defs"]["WindowIdentityId"]}));
         }
         if !parameters.is_empty() {
             operation["parameters"] = json!(parameters);
@@ -300,7 +265,7 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
             json!(typed.http_status()),
         );
     }
-    artifacts.push(("openapi.json".into(), pretty(&json!({"openapi":"3.1.0","jsonSchemaDialect":"https://json-schema.org/draft/2020-12/schema","info":{"title":"Lomi Remote E0 draft contract","version":"2.0.0-draft","description":"Generated logical contract; not frozen S0.5 or a declaration of deployed endpoints. No production server is specified."},"paths":paths,"components":{"schemas":components},"x-lomi-error-statuses":statuses,"x-lomi-wss-admission":{"schema":"wss-admission-frame.schema.json","transport":"first WSS frame before payload routing; no URL credentials","maxBytes":WSS_ADMISSION_MAX_BYTES,"timeoutMs":WSS_ADMISSION_TIMEOUT_MS}}))?));
+    artifacts.push(("openapi.json".into(), pretty(&json!({"openapi":"3.1.0","jsonSchemaDialect":"https://json-schema.org/draft/2020-12/schema","info":{"title":"Lomi Remote E0 draft contract","version":"2.0.0-draft","description":"Generated logical contract; not frozen S0.5 or a declaration of deployed endpoints. No production server is specified."},"paths":paths,"components":{"schemas":components},"x-lomi-error-statuses":statuses}))?));
     let capabilities: Vec<_> = Capability::ALL.into_iter().map(|c| json!({
         "name": c, "requires": c.dependencies(), "allowsShellExecution": c.allows_shell_execution(),
         "defaultControlWithWorkspaceTools": c != Capability::GitExecute && !c.is_chat(),

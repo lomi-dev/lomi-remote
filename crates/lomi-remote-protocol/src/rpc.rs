@@ -283,23 +283,8 @@ dto!(TerminalRestartParams {
     expected_session: Option<TerminalContext>,
     profile_id: HostProfileId
 });
-/// Opt-in snapshot wire encodings. Absent keeps the full-width row encoding
-/// that older clients require; older Hosts reject the field entirely.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum SnapshotEncoding {
-    /// Rows omit trailing blank default cells; decoders pad them back.
-    #[serde(rename = "trimmed-rows-v1")]
-    TrimmedRowsV1,
-    /// trimmed-rows-v1 plus cells that omit default-valued fields (text " ",
-    /// width 1, default colors, no flags, underline or hyperlink), in
-    /// snapshots and in every state delta. Decoders restore the defaults.
-    #[serde(rename = "compact-cells-v1")]
-    CompactCellsV1,
-}
 dto!(TerminalReadParams {
-    terminal: TerminalContext,
-    #[serde(default)]
-    snapshot_encoding: Option<SnapshotEncoding>
+    terminal: TerminalContext
 });
 dto!(TerminalAckParams {
     terminal: TerminalContext,
