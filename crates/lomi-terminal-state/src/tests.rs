@@ -141,6 +141,22 @@ fn resize_sends_a_snapshot_and_deltas_continue() {
     drive(&mut term, &mut client, &[b"ghi\r\n"]);
 }
 #[test]
+fn a_big_resize_trims_history_instead_of_failing() {
+    // 171x37 with 1000 history rows is far over the cell budget; the screen wins.
+    let (mut term, mut client) = setup(24, 80, 1000);
+    drive(&mut term, &mut client, &[b"abc\r\n"]);
+    term.resize(37, 171).unwrap();
+    match term.take_update().unwrap() {
+        Update::Snapshot(s) => {
+            assert_eq!((s.cols, s.rows), (171, 37));
+            client = Screen::from_snapshot(&s).unwrap();
+        }
+        Update::Delta(_) => panic!("resize must send a snapshot"),
+    }
+    drive(&mut term, &mut client, &[b"ghi\r\n"]);
+    term.resize(24, 80).unwrap();
+}
+#[test]
 fn full_screen_snapshot_sizes() {
     let (mut term, _) = setup(60, 200, 0);
     let empty = w::TerminalHostMessage::Snapshot(term.snapshot().unwrap())

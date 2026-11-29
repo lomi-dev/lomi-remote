@@ -148,6 +148,9 @@ impl TerminalState {
         history: usize,
         _epoch: SessionEpoch,
     ) -> Result<Self, Error> {
+        // `history` is what the caller asked for; the model keeps what fits.
+        let wanted = history;
+        let history = fit_history(rows, cols, wanted);
         Self::check_size(rows, cols, history)?;
         let listener = HostEventListener::default();
         {
@@ -175,7 +178,7 @@ impl TerminalState {
             offset: 0,
             rows,
             cols,
-            history,
+            history: wanted,
             faulted: false,
             published: Default::default(),
             strip: false,
@@ -265,8 +268,19 @@ impl TerminalState {
         if self.faulted {
             return Err(Error::SnapshotTooLarge);
         }
-        Self::check_size(rows, cols, self.history)?;
+        // A large view keeps less history instead of being refused: the cell
+        // budget covers both screens plus history, and the screen wins.
+        let history = fit_history(rows, cols, self.history);
+        Self::check_size(rows, cols, history)?;
         let sequence = self.sequence.checked_add(1).ok_or(Error::CounterOverflow)?;
+        if history != fit_history(self.rows, self.cols, self.history) {
+            self.term.set_options(Config {
+                scrolling_history: history,
+                kitty_keyboard: false,
+                osc52: Osc52::Disabled,
+                ..Config::default()
+            });
+        }
         self.term.resize(Size(rows, cols));
         self.rows = rows;
         self.cols = cols;
@@ -309,6 +323,12 @@ impl TerminalState {
         }
         Ok(())
     }
+}
+/// The largest history up to `wanted` that fits `MAX_CELLS` at this size.
+fn fit_history(rows: usize, cols: usize, wanted: usize) -> usize {
+    (MAX_CELLS / cols.max(1))
+        .saturating_sub(rows.saturating_mul(2))
+        .min(wanted)
 }
 // JavaScript string.length counts UTF-16 units. Rust strings cannot contain
 // lone surrogates; the remaining forbidden code points match the renderer's C0/C1 policy.
