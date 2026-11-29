@@ -6,11 +6,10 @@ Where the code at `792a84d` (and, for the relay, `auth-app` `13ff7d3`) differs f
 
 ## Delivery state
 
-1. **The uplink is debug-only on `main`.** `lomi-host-http/src/uplink.rs:287-300` returns `None`
-   in release builds and reads `LOMI_REMOTE_UPLINK` (the contract hash) only with
-   `debug_assertions`. Tunnels, the direct listener, `devices`, and `direct` commands depend on
-   it, so a release Host has none of them. Plan P2.20 (uplink default in release) is branch
-   `feat/p2-uplink-default` (`b931e19`, not merged).
+1. **The uplink runs in release builds (`feat/g2-uplink-default`).** The contract hash is the
+   build-time pin `LOMI_HOST_RELAY_CONTRACT_HASH` (required by release builds, set by
+   `release/build_release.py` to the manifest sha256); `LOMI_REMOTE_UPLINK` is a debug-only
+   override. HTTP publication is removed from the Host.
 2. **Relay features are not on `auth-app` `main`.** Circuits, `/remote/devices` attestation,
    the metrics route (`13ff7d3`), host push (`feat/p5-host-push`) and legacy route removal
    (`feat/p3e1-server-removal`) live on branches and behind flags

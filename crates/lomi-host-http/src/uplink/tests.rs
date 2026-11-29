@@ -269,7 +269,7 @@ fn chunks_respect_the_size_bound_and_the_relays_continuation_rule() {
         last = entries.last().and_then(Value::as_object).cloned();
     }
     assert_eq!(terminals, 2100);
-    // a publication that cannot fit 32 chunks is left to HTTP
+    // a publication that cannot fit 32 chunks is refused (there is no HTTP fallback)
     assert!(publication_chunks(&params(1, 4000)).is_some());
     assert_eq!(publication_chunks(&params(0, 0)).unwrap().len(), 1);
 }
@@ -299,7 +299,7 @@ fn heartbeat_is_served_only_for_the_admitted_runtime_and_a_fresh_link() {
 }
 
 #[test]
-fn publication_over_the_link_follows_the_http_outcomes() {
+fn publication_over_the_link_maps_relay_outcomes() {
     let run = |reply: fn(u32, usize, usize) -> Frame, p: PublicationParams| {
         let sh = leaked();
         go_live(sh, TOKEN);
@@ -332,8 +332,7 @@ fn publication_over_the_link_follows_the_http_outcomes() {
             }
             panic!("publication never reached the relay");
         });
-        let result =
-            publication_on(sh, host_id(), &p, &access(TOKEN), None).expect("served by the link");
+        let result = publication_on(sh, host_id(), &p, &access(TOKEN), None);
         relay.join().unwrap();
         result
     };
@@ -370,11 +369,20 @@ fn publication_over_the_link_follows_the_http_outcomes() {
 }
 
 #[test]
-fn publication_goes_to_http_while_a_token_update_is_pending() {
+fn publication_is_refused_while_a_token_update_is_pending() {
     let sh = leaked();
     go_live(sh, TOKEN);
     lock(&sh.state).live.as_mut().unwrap().token_current = false;
-    assert!(publication_on(sh, host_id(), &params(1, 1), &access(TOKEN), None).is_none());
+    assert_eq!(
+        publication_on(sh, host_id(), &params(1, 1), &access(TOKEN), None),
+        Err(Error::Network)
+    );
+    // no link at all
+    lock(&sh.state).live = None;
+    assert_eq!(
+        publication_on(sh, host_id(), &params(1, 1), &access(TOKEN), None),
+        Err(Error::Network)
+    );
 }
 
 #[test]
@@ -573,21 +581,13 @@ fn publication_results_other_than_ok_forget_the_sequence() {
             std::thread::sleep(Duration::from_millis(2));
         }
     });
-    assert!(
-        publication_on(sh, host_id(), &params(1, 1), &access(TOKEN), None)
-            .unwrap()
-            .is_err()
-    );
+    assert!(publication_on(sh, host_id(), &params(1, 1), &access(TOKEN), None).is_err());
     relay.join().unwrap();
     assert_eq!(lock(&sh.state).live.as_ref().unwrap().publication_seq, None);
     // a caller that gives up before anything was sent
     go_live(sh, TOKEN);
     let budget = budget::State::new(Instant::now());
-    assert!(
-        publication_on(sh, host_id(), &params(1, 1), &access(TOKEN), Some(&budget))
-            .unwrap()
-            .is_err()
-    );
+    assert!(publication_on(sh, host_id(), &params(1, 1), &access(TOKEN), Some(&budget)).is_err());
     assert_eq!(lock(&sh.state).live.as_ref().unwrap().publication_seq, None);
 }
 
@@ -619,7 +619,7 @@ fn abandon_and_final_chunk_cannot_both_win() {
 fn publication_over_the_link_requires_the_actors_current_token() {
     let sh = leaked();
     go_live(sh, TOKEN);
-    assert!(publication_on(sh, host_id(), &params(1, 1), &access(TOKEN2), None).is_none());
+    assert!(publication_on(sh, host_id(), &params(1, 1), &access(TOKEN2), None).is_err());
 }
 
 #[test]
@@ -844,4 +844,19 @@ fn what_the_uplink_sends_the_relay_holds_no_address() {
         );
     }
     d.shutdown();
+}
+
+#[test]
+fn a_release_configuration_starts_the_uplink_from_the_pin_alone() {
+    let pin = "ab".repeat(32);
+    // release: no override exists, the build-time pin is enough
+    assert_eq!(select_hash(None, Some(&pin)), Some(pin.as_str()));
+    // no pin (and no override): off
+    assert_eq!(select_hash(None, None), None);
+    // a malformed pin or override never starts it
+    assert_eq!(select_hash(None, Some("XY")), None);
+    assert_eq!(select_hash(Some("XY"), Some(&pin)), None);
+    // a debug override replaces the pin
+    let other = "cd".repeat(32);
+    assert_eq!(select_hash(Some(&other), Some(&pin)), Some(other.as_str()));
 }

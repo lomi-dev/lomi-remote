@@ -470,6 +470,13 @@ def public_host_bootstrap_pins() -> dict[str, str]:
     pins = {key: os.environ.get(key, "") for key in keys}
     if any(not value for value in pins.values()):
         fail("release builds require all five public LOMI_HOST_* bootstrap pins")
+    # One source of truth: the relay contract hash is the manifest's sha256 (the relay's
+    # REMOTE_RELAY_CONTRACT_HASH must equal it). An explicit value may only repeat it.
+    contract_hash = sha256(ROOT / "contracts/compatibility-manifest.json")
+    explicit = os.environ.get("LOMI_HOST_RELAY_CONTRACT_HASH", contract_hash)
+    if explicit != contract_hash:
+        fail("LOMI_HOST_RELAY_CONTRACT_HASH must equal the sha256 of contracts/compatibility-manifest.json")
+    pins["LOMI_HOST_RELAY_CONTRACT_HASH"] = contract_hash
     identity = require_public_https_origin(
         pins["LOMI_HOST_IDENTITY_ORIGIN"], "LOMI_HOST_IDENTITY_ORIGIN"
     )

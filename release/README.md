@@ -136,6 +136,12 @@ build requires:
   `LOMI_HOST_CLIENT_ID` and `LOMI_HOST_REMOTE_WEB_ORIGIN`. The independently
   configured HTTPS Web origin is used only to construct a workspace link with
   public IDs; it is never inferred from identity/API/relay responses.
+- The relay contract hash pin `LOMI_HOST_RELAY_CONTRACT_HASH`. The build script
+  sets it to the SHA-256 of `contracts/compatibility-manifest.json` (an explicit
+  value must equal it); the relay's `REMOTE_RELAY_CONTRACT_HASH` and the API's
+  `REMOTE_SESSION_CONTRACT_HASH` must be set to the same value. The `lomiremote`
+  build script refuses a release build without a valid pin, because the Host
+  uplink is the only way a Host publishes and carries the tunnels.
 - An offline, operator supplied **public** TUF root file and its independently
   recorded SHA-256 digest. The root is embedded in `lomi-update-trust`; the
   raw root file is not copied into the bundle.

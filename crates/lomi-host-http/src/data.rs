@@ -227,22 +227,8 @@ impl DataTransport {
         request: &PublicationParams,
         access: &HostAccessCredential,
     ) -> Result<PublicationResult> {
-        if let Some(result) =
-            crate::uplink::publication(host, request, access, self.budget.as_deref())
-        {
-            return result;
-        }
-        let result = self.data_mutate(
-            "PUT",
-            &format!("/remote/hosts/{}/publication", String::from(host)),
-            request,
-            access,
-            LARGE,
-            RESPONSE_LIMIT,
-        );
-        // Success or not, the server's sequence moved or may have: the link's copy is stale.
-        crate::uplink::note_http_publication();
-        result
+        // The uplink is the only publication path: no link for this runtime means no publication.
+        crate::uplink::publication(host, request, access, self.budget.as_deref())
     }
     /// P5.7 (see `push`): one POST, no retry; the answer carries nothing the caller needs.
     pub(super) fn chat_reply_push<T: Serialize>(

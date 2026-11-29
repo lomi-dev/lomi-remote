@@ -8,13 +8,17 @@ polls. It also carries `publication.put` and `token.update`. Code:
 
 ## Switch
 
-Off unless `LOMI_REMOTE_UPLINK=<64 lowercase hex>` (the relay's
-`REMOTE_RELAY_CONTRACT_HASH`) is set in the environment of a **debug build**:
-release builds do not read the variable at all, until a configuration field
-exists. Off means the
-module is never initialised: every hook returns "use HTTP" and the Host behaves
-exactly as before. The relay URL is the configured `--relay-endpoint`. A persistent
-configuration field and a build-time contract hash are open (see Risks).
+On in every build that carries a relay contract hash: the build-time pin
+`LOMI_HOST_RELAY_CONTRACT_HASH` (64 lowercase hex; release builds refuse to build
+without it, and `release/build_release.py` sets it to the sha256 of
+`contracts/compatibility-manifest.json`). Debug builds may override it with
+`LOMI_REMOTE_UPLINK=<hash>` for a local relay; release builds ignore that variable.
+Without a hash the module is never initialised and the Host cannot publish. The
+relay URL is the configured `--relay-endpoint`; the link, the device tunnels and the
+direct listener start once the Host is signed in and the endpoint is set.
+Publication has no HTTP route: `DataTransport::publication` fails with
+`Error::Network` (nothing sent) when no usable link exists. HTTP `heartbeat`, `runtime`
+and the pending polls remain as the fallback while the link is down.
 
 ## Design: the uplink is subordinate to the actor
 
@@ -26,7 +30,7 @@ barrier, peer cutoff) is unchanged. It still calls the same four
 | --- | --- | --- |
 | `heartbeat` | HTTP | answered locally: same runtime, `lease_ms` = relay-confirmed lease left (at least 5 s, else HTTP), `freshness_ms` 5000 |
 | `runtime_get` | HTTP, always | HTTP, except `runtime_get_cached`, used only by the read right after a worker-unit rotation (see below) |
-| `publication` | HTTP | chunked `publication.put` CALLs, same single-attempt rule |
+| `publication` | refused (`Error::Network`, nothing sent) | chunked `publication.put` CALLs, same single-attempt rule |
 
 Consequences:
 
@@ -228,8 +232,8 @@ link requires the caller's token to equal the one the link holds, and
 
 ## Risks
 
-- Contract hash and relay URL derivation are a development switch, not a
-  shipped configuration.
+- The contract hash is a build-time pin; a relay with another hash needs a Host built for it
+  (debug builds can override it with `LOMI_REMOTE_UPLINK`).
 - `lomi-remote-core` enables `serde_json/preserve_order` for the whole Host
   build (key order of `json!` audit lines changes from sorted to insertion).
 - Idle CPU wake-ups of the actor were not reduced.

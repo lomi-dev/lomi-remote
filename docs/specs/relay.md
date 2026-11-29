@@ -87,5 +87,5 @@ Route: `server.ts:283`, series: `metrics.ts` and its callers.
 
 `crates/lomi-host-http/src/uplink.rs` (docs: `docs/implementation/host-uplink.md`). One thread,
 blocking `tungstenite` over the Host's rustls client, reconnect 0.5 s doubling to 30 s with
-jitter. The relay URL is the configured relay endpoint (`relay.rs:102`). The uplink exists only in debug builds with `LOMI_REMOTE_UPLINK=<hash>`;
-release builds never create it (`uplink.rs:287-300`, see differences).
+jitter. The relay URL is the configured relay endpoint (`relay.rs:102`). The uplink exists in every build that has a contract hash (build-time pin
+`LOMI_HOST_RELAY_CONTRACT_HASH`; debug builds may override with `LOMI_REMOTE_UPLINK=<hash>`).

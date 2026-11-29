@@ -72,7 +72,7 @@ backwards compatible (decision D9).
 
 The hash is configuration, not computed in this repository: relay
 `REMOTE_RELAY_CONTRACT_HASH`, API `REMOTE_SESSION_CONTRACT_HASH` (must be equal),
-Host `LOMI_REMOTE_UPLINK` (debug builds only), web/mobile build-time
+Host build-time pin `LOMI_HOST_RELAY_CONTRACT_HASH` (release; debug may override with `LOMI_REMOTE_UPLINK`), web/mobile build-time
 `PUBLIC_REMOTE_CONTRACT_HASH` / `EXPO_PUBLIC_REMOTE_CONTRACT_HASH`.
 `contracts/compatibility-manifest.json` hashes each generated schema file
 (`cargo run -p lomi-remote-protocol --bin generate-contracts -- --check`).
