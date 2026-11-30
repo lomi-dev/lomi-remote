@@ -15,6 +15,7 @@ use lomi_remote_crypto::{Identity, Role, SignedBundle};
 use lomi_remote_protocol::{
     EnrollmentProof, EntryId, WorkspaceId,
     ipc::LocalRelayEndpoint,
+    terminal_wire::{Screen, TerminalClientMessage, TerminalHostMessage},
     tunnel::{DirectoryMessage, DirectoryWorkspace},
 };
 use serde_json::{Value, json};
@@ -535,6 +536,44 @@ impl Client {
         Ok((v, start.elapsed()))
     }
 
+    /// One client message on the binary terminal stream; waits for its reply (a lease, an
+    /// ack or an error: the Host answers in order, deltas and control events may interleave).
+    fn term_call(
+        &mut self,
+        stream: u32,
+        msg: &TerminalClientMessage,
+    ) -> R<(TerminalHostMessage, Duration)> {
+        let from = self.msgs.len();
+        let start = Instant::now();
+        self.op(
+            self.tunnel,
+            "tunnel.send",
+            json!({"stream": stream}),
+            &msg.encode()?,
+        )?;
+        let find = |c: &Self| {
+            c.msgs[from..]
+                .iter()
+                .filter(|(_, s, _)| *s == stream)
+                .filter_map(|(_, _, b)| TerminalHostMessage::decode(b).ok())
+                .find(|m| {
+                    matches!(
+                        m,
+                        TerminalHostMessage::Lease { .. }
+                            | TerminalHostMessage::Released
+                            | TerminalHostMessage::InputAck { .. }
+                            | TerminalHostMessage::ResizeAck { .. }
+                            | TerminalHostMessage::Error { .. }
+                    )
+                })
+        };
+        self.wait("terminal reply", Duration::from_secs(35), |c| {
+            find(c).is_some() || c.state_closed().is_some()
+        })?;
+        let m = find(self).ok_or_else(|| format!("tunnel closed: {:?}", self.state_closed()))?;
+        Ok((m, start.elapsed()))
+    }
+
     /// The payload of a `transfer` answer's stream, once the Host closed it.
     fn transfer(&mut self, answer: &Value) -> R<Vec<u8>> {
         let stream = answer["transferStream"]
@@ -566,6 +605,11 @@ impl Client {
             .map(|s| s as u32)
             .ok_or_else(|| "no streamStarted".into())
     }
+}
+
+fn term_msgs(c: &Client, stream: u32) -> impl Iterator<Item = TerminalHostMessage> + '_ {
+    c.stream_msgs(stream)
+        .filter_map(|(_, _, b)| TerminalHostMessage::decode(b).ok())
 }
 
 fn session(http: &Http, token: &str, hash: &str) -> R<Value> {
@@ -646,11 +690,12 @@ fn register(http: &Http, token: &str, id: &Identity) -> R<Value> {
     Ok(json_of(s, &b, "devices register")?["device"].clone())
 }
 
-fn shell(cmd: &str, fingerprint: &str) -> R<String> {
+fn shell(cmd: &str, fingerprint: &str, code: Option<&str>) -> R<String> {
     let out = std::process::Command::new("sh")
         .arg("-c")
         .arg(cmd)
         .env("PROBE_FINGERPRINT", fingerprint)
+        .env("PROBE_CODE", code.unwrap_or_default())
         .output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -952,7 +997,7 @@ fn scenario(o: &Opts) -> R<()> {
         "revoke-host" => {
             let cmd = o.revoke_cmd.as_deref().ok_or("--revoke-cmd needed")?;
             let at = Instant::now();
-            let out = shell(cmd, &fingerprint)?;
+            let out = shell(cmd, &fingerprint, None)?;
             println!("T revoke.cmd.duration {} ({out})", at.elapsed().as_millis());
             let after = Instant::now();
             c.wait("close after host revoke", Duration::from_secs(10), |c| {
@@ -988,14 +1033,8 @@ fn scenario(o: &Opts) -> R<()> {
         "T terminal.first-frame.duration {}",
         open_at.elapsed().as_millis()
     );
-    let frames = |c: &Client, ty: &str| -> Vec<Value> {
-        c.stream_msgs(ts)
-            .filter_map(|(_, _, b)| serde_json::from_slice::<Value>(b).ok())
-            .filter(|v| v["type"] == ty)
-            .collect()
-    };
     c.wait("snapshot", Duration::from_secs(10), |c| {
-        !frames(c, "snapshotComplete").is_empty()
+        term_msgs(c, ts).any(|m| matches!(m, TerminalHostMessage::Snapshot(_)))
     })?;
     println!(
         "T terminal.snapshot.duration {}",
@@ -1003,22 +1042,9 @@ fn scenario(o: &Opts) -> R<()> {
     );
     let trace: Vec<String> = c
         .stream_msgs(ts)
-        .map(|(ms, _, b)| {
-            let t = serde_json::from_slice::<Value>(b).ok();
-            format!(
-                "{ms}:{}:{}",
-                t.as_ref().and_then(|v| v["type"].as_str()).unwrap_or("?"),
-                b.len()
-            )
-        })
+        .map(|(ms, _, b)| format!("{ms}:{}", b.len()))
         .collect();
     eprintln!("probe: snapshot frames {}", trace.join(" "));
-    let meta = frames(&c, "snapshotMetadata")
-        .first()
-        .cloned()
-        .ok_or("no snapshotMetadata")?;
-    let terminal = meta["data"]["terminal"].clone();
-    let sub = meta["data"]["subscriptionId"].clone();
     let context = workspace_context(&ws);
     if o.scenario == "git" {
         // Local measurement only: first Git calls straight after the terminal snapshot.
@@ -1047,27 +1073,43 @@ fn scenario(o: &Opts) -> R<()> {
         c.op(c.tunnel, "tunnel.close", json!({}), &[])?;
         return Ok(());
     }
-    let claim = json!({"method": "terminal.claim", "params": {
-        "terminal": terminal, "subscriptionId": sub, "renderedThroughSeq": "0"}});
-    let (refused, _) = c.request(ts, None, claim.clone())?;
-    let code = refused["error"]["code"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    println!("I claim.read {} {code}", refused["type"]);
-    let lease = if refused["type"] == "result" {
+    let denied = |m: &TerminalHostMessage| {
+        matches!(m, TerminalHostMessage::Error { code } if code == "SCOPE_DENIED")
+    };
+    let (refused, _) = c.term_call(ts, &TerminalClientMessage::Claim)?;
+    println!(
+        "I claim.read {} {}",
+        if matches!(refused, TerminalHostMessage::Lease { .. }) {
+            "\"result\""
+        } else {
+            "\"error\""
+        },
+        match &refused {
+            TerminalHostMessage::Error { code } => code.as_str(),
+            _ => "",
+        }
+    );
+    let lease = if matches!(refused, TerminalHostMessage::Lease { .. }) {
         println!("WARN claim was granted without approval");
-        (
-            refused["result"]["params"]["lease"].clone(),
-            refused.clone(),
-        )
+        refused
     } else {
-        if code != "SCOPE_DENIED" {
-            return Err(format!("claim at Read: {refused}"));
+        if !denied(&refused) {
+            return Err(format!("claim at Read: {refused:?}"));
         }
         let cmd = o.approve_cmd.as_deref().ok_or("--approve-cmd needed")?;
+        // The Host no longer shows the code: the device gets it in a `controlPending` event
+        // and the owner types it (PROBE_CODE for the command).
+        c.wait("controlPending", Duration::from_secs(5), |c| {
+            c.events.iter().any(|(_, e)| e["type"] == "controlPending")
+        })?;
+        let code = c
+            .events
+            .iter()
+            .find(|(_, e)| e["type"] == "controlPending")
+            .and_then(|(_, e)| e["code"].as_str().map(str::to_owned))
+            .ok_or("controlPending without a code")?;
         let at = Instant::now();
-        let out = shell(cmd, &fingerprint)?;
+        let out = shell(cmd, &fingerprint, Some(&code))?;
         println!(
             "T approve.cmd.duration {} ({out})",
             at.elapsed().as_millis()
@@ -1076,78 +1118,76 @@ fn scenario(o: &Opts) -> R<()> {
         let mut granted = None;
         let at = Instant::now();
         while at.elapsed() < Duration::from_secs(10) {
-            let (v, d) = c.request(ts, None, claim.clone())?;
-            if v["type"] == "result" {
+            let (v, d) = c.term_call(ts, &TerminalClientMessage::Claim)?;
+            if matches!(v, TerminalHostMessage::Lease { .. }) {
                 println!(
                     "T claim.control.duration {} (after approve {} ms)",
                     d.as_millis(),
                     at.elapsed().as_millis()
                 );
-                granted = Some((v["result"]["params"]["lease"].clone(), v.clone()));
+                granted = Some(v);
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
         granted.ok_or("claim still refused after approve")?
     };
-    let (lease, claimed) = lease;
-    let first_seq = find_key(&claimed, "nextInputSeq")
-        .and_then(|v| {
-            v.as_str()
-                .and_then(|s| s.parse::<u64>().ok())
-                .or(v.as_u64())
-        })
-        .unwrap_or(1);
+    let TerminalHostMessage::Lease { next_input_seq, .. } = lease else {
+        unreachable!()
+    };
 
     // input: one echo line, then single keys for the round trip
-    let mut seq = first_seq - 1;
-    // Input ids and sequences carry on across leases of the session: start where the Host says.
-    let next_id = find_key(&claimed, "nextInputId")
-        .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-        .unwrap_or(1);
-    let id_base = next_id - first_seq;
-    let mut input = |c: &mut Client, bytes: &[u8]| -> R<Value> {
+    let mut seq = next_input_seq - 1;
+    let mut input = |c: &mut Client, bytes: &[u8]| -> R<TerminalHostMessage> {
         seq += 1;
-        let call = json!({"method": "terminal.input", "params": {
-            "terminal": terminal, "lease": lease, "inputId": (id_base + seq).to_string(),
-            "inputSeq": seq.to_string(), "bytes": bytes}});
-        Ok(c.request(ts, None, call)?.0)
+        let msg = TerminalClientMessage::Input {
+            input_seq: seq,
+            bytes: bytes.to_vec(),
+        };
+        Ok(c.term_call(ts, &msg)?.0)
     };
-    // Cell texts of the grid patches (JSON in the delta chunk bytes), in order.
-    let delta_text = |c: &Client, from: usize| -> String {
-        let bytes: Vec<u8> = c.msgs[from..]
-            .iter()
-            .filter(|(_, s, _)| *s == ts)
-            .filter_map(|(_, _, b)| serde_json::from_slice::<Value>(b).ok())
-            .filter(|v| v["type"].as_str().is_some_and(|t| t.starts_with("delta")))
-            .filter_map(|v| find_key(&v, "bytes").cloned())
-            .filter_map(|b| b.as_array().cloned())
-            .flatten()
-            .filter_map(|x| x.as_u64().map(|x| x as u8))
-            .collect();
-        let mut out = String::new();
-        // shortcut: chunks are joined per message; a patch split over two deltas still parses per run.
-        let mut d = serde_json::Deserializer::from_slice(&bytes).into_iter::<Value>();
-        while let Some(Ok(v)) = d.next() {
-            cell_texts(&v, &mut out);
+    let screen_text = |c: &Client| -> String {
+        let mut screen = None;
+        for m in term_msgs(c, ts) {
+            match m {
+                TerminalHostMessage::Snapshot(s) => screen = Screen::from_snapshot(&s).ok(),
+                TerminalHostMessage::Delta(d) => {
+                    if let Some(sc) = screen.as_mut() {
+                        if let Err(e) = sc.apply(&d) {
+                            eprintln!("probe: delta {} not applied: {e}", d.seq);
+                        }
+                    }
+                }
+                // control changes take a place in the event sequence too
+                TerminalHostMessage::Control { seq, .. } => {
+                    if let Some(sc) = screen.as_mut() {
+                        sc.seq = seq;
+                    }
+                }
+                _ => {}
+            }
         }
-        out
+        screen.map_or_else(String::new, |sc| {
+            sc.visible()
+                .iter()
+                .map(|l| l.cells.iter().map(|x| x.text.as_str()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
     };
     let marker = format!("probe-{}", u32::from_be_bytes(urandom::<4>()?) % 100_000);
-    let from = c.msgs.len();
     let at = Instant::now();
     let r = input(&mut c, format!("echo {marker}\n").as_bytes())?;
-    if r["type"] != "result" {
-        return Err(format!("input refused: {r}"));
+    if !matches!(r, TerminalHostMessage::InputAck { .. }) {
+        return Err(format!("input refused: {r:?}"));
     }
-    // the command line echo and the output: the marker twice
-    c.wait("echo in deltas", Duration::from_secs(10), |c| {
-        delta_text(c, from).contains(&marker)
+    c.wait("echo in screen", Duration::from_secs(10), |c| {
+        screen_text(c).contains(&marker)
     })
     .map_err(|e| {
         format!(
-            "{e} (delta text: {:?})",
-            delta_text(&c, from).chars().take(4000).collect::<String>()
+            "{e} (screen: {:?})",
+            screen_text(&c).chars().take(4000).collect::<String>()
         )
     })?;
     println!(
@@ -1160,15 +1200,15 @@ fn scenario(o: &Opts) -> R<()> {
         let from = c.msgs.len();
         let at = Instant::now();
         let r = input(&mut c, b"x")?;
-        if r["type"] != "result" {
-            return Err(format!("key refused: {r}"));
+        if !matches!(r, TerminalHostMessage::InputAck { .. }) {
+            return Err(format!("key refused: {r:?}"));
         }
         let deltas = |c: &Client| {
             c.msgs[from..]
                 .iter()
                 .filter(|(_, s, _)| *s == ts)
-                .filter_map(|(_, _, b)| serde_json::from_slice::<Value>(b).ok())
-                .any(|v| v["type"] == "deltaComplete" || v["type"] == "delta")
+                .filter_map(|(_, _, b)| TerminalHostMessage::decode(b).ok())
+                .any(|m| matches!(m, TerminalHostMessage::Delta(_)))
         };
         c.wait("key echo", Duration::from_secs(5), deltas)?;
         rtts.push(at.elapsed().as_secs_f64() * 1000.0);
@@ -1236,7 +1276,7 @@ fn scenario(o: &Opts) -> R<()> {
             .and_then(|a| a.iter().find(|e| e["displayName"] == name))
             .cloned()
     };
-    for (name, transfer) in [("probe-small.txt", false), ("probe-big.txt", true)] {
+    for name in ["probe-small.txt", "probe-big.txt"] {
         let e = entry(name).ok_or_else(|| format!("{name} not listed"))?;
         let (r, d) = c.request(
             0,
@@ -1270,7 +1310,8 @@ fn scenario(o: &Opts) -> R<()> {
             "I files.read {name} type={} bytes={len} size={size}",
             r["type"]
         );
-        if transfer != (r["type"] == "transfer") || size != len.to_string() {
+        // the Host sends every files.read as a transfer, whatever its size
+        if r["type"] != "transfer" || size != len.to_string() {
             return Err(format!("files.read {name}: unexpected answer shape"));
         }
     }
