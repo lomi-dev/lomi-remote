@@ -33,7 +33,8 @@ installed() {
 # the only command to type. LOMI_REMOTE_SKIP_SETUP=1 only prints the command.
 setup_now() {
     [ -z "${LOMI_REMOTE_SKIP_SETUP:-}" ] && [ -t 2 ] && [ "${TERM:-dumb}" != dumb ] || return 1
-    { : </dev/tty; } 2>/dev/null || return 1
+    # A subshell: in dash a redirection error on the special builtin `:` exits the whole script.
+    ( : </dev/tty ) 2>/dev/null || return 1
     printf '\n%s\n' 'Opening Lomi Remote...' >&2
 }
 
