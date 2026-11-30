@@ -13,6 +13,7 @@ pub const MAX_TEXT: usize = 256 * 1024;
 pub const MAX_CONTEXT: usize = 2 * 1024 * 1024;
 pub const REUSED: &str = "Operation ID was reused.";
 pub const GONE: &str = "This thread was deleted.";
+pub const NO_MESSAGE: &str = "That message does not exist.";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -1304,6 +1305,22 @@ impl Store {
     }
 
     /// The newest message of a thread, if any.
+    /// One message of `thread_id`; another thread's message is as unknown as a missing one.
+    pub fn message(&self, thread_id: &str, message_id: &str) -> Result<ThreadMessage, String> {
+        let found: bool = self
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1 AND thread_id=?2)",
+                [message_id, thread_id],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if !found {
+            return Err(NO_MESSAGE.into());
+        }
+        get_message(&self.db, message_id)
+    }
+
     pub fn last_message(&self, thread_id: &str) -> Result<Option<ThreadMessage>, String> {
         Ok(self.messages_page(thread_id, None, 1)?.0.pop())
     }
@@ -1877,9 +1894,10 @@ impl Store {
                     ))
                 },
             )
+            .optional()
             .map_err(db_err)?;
         match row {
-            (Some(changes), Some(before), Some(after)) => Ok(Checkpoint {
+            Some((Some(changes), Some(before), Some(after))) => Ok(Checkpoint {
                 changes: unjson(&changes)?,
                 before,
                 after,

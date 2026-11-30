@@ -2170,6 +2170,10 @@ async fn run_cli(
             splitter.push(&buf[..n])
         };
         for line in lines {
+            // The Host's one-shot Claude reports its `/` commands only in the init line.
+            if run.cli == "claude" {
+                chat.tap_commands(&job.thread_id, session::parse_init_commands, &line);
+            }
             for event in parser.line(&line) {
                 match event {
                     cli::Ev::Text(text) => {

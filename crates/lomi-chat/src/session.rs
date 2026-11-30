@@ -179,6 +179,26 @@ pub fn parse_commands(v: &Value) -> Option<Vec<ThreadCommand>> {
     )
 }
 
+/// Command names of a one-shot stream's `init` line (no descriptions there).
+pub fn parse_init_commands(v: &Value) -> Option<Vec<ThreadCommand>> {
+    if v["type"] != "system" || v["subtype"] != "init" {
+        return None;
+    }
+    Some(
+        v["slash_commands"]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|n| !n.is_empty())
+            .map(|n| ThreadCommand {
+                name: n.into(),
+                description: String::new(),
+                argument_hint: String::new(),
+            })
+            .collect(),
+    )
+}
+
 pub fn line(v: Value) -> String {
     format!("{v}\n")
 }
@@ -767,5 +787,18 @@ mod tests {
             .is_none()
         );
         assert!(parse_commands(&v(r#"{"type":"system","subtype":"init"}"#)).is_none());
+    }
+
+    #[test]
+    fn init_line_names_the_one_shot_commands() {
+        let init =
+            v(r#"{"type":"system","subtype":"init","slash_commands":["compact","",7,"review"]}"#);
+        let names: Vec<_> = parse_init_commands(&init)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, ["compact", "review"]);
+        assert!(parse_init_commands(&v(r#"{"type":"system","subtype":"other"}"#)).is_none());
     }
 }

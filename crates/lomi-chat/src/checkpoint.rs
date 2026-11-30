@@ -157,6 +157,58 @@ fn command_with(dir: &Path, literal: bool) -> Command {
     c
 }
 
+const MENTION_FILE_CAP: usize = 20_000;
+const MENTION_WALK_DEPTH: usize = 8;
+
+/// Files under a thread folder for `@` mentions, relative and sorted: Git's tracked and
+/// untracked-but-not-ignored files, else a bounded walk that never follows links.
+pub fn mention_files(root: &Path) -> Vec<String> {
+    let listed = ok(command(root).args(["ls-files", "-co", "--exclude-standard", "-z"]));
+    let mut files: Vec<String> = match listed {
+        Ok(bytes) => bytes
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .take(MENTION_FILE_CAP)
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect(),
+        Err(_) => walk_files(root),
+    };
+    files.sort_unstable();
+    files.dedup();
+    files
+}
+
+fn walk_files(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), String::new(), 0usize)];
+    while let Some((dir, prefix, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.')
+                || matches!(name.as_str(), "node_modules" | "target" | "dist" | "build")
+            {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let rel = format!("{prefix}{name}");
+            if kind.is_file() {
+                out.push(rel);
+                if out.len() >= MENTION_FILE_CAP {
+                    return out;
+                }
+            } else if kind.is_dir() && depth < MENTION_WALK_DEPTH {
+                stack.push((entry.path(), format!("{rel}/"), depth + 1));
+            }
+        }
+    }
+    out
+}
+
 fn exec(c: &mut Command) -> Result<Output, String> {
     c.output().map_err(|e| format!("failed to run git: {e}"))
 }
@@ -1046,6 +1098,26 @@ mod tests {
             g(p, &["commit", "-q", "-m", "init"]);
         }
         dir
+    }
+
+    #[test]
+    fn mention_files_list_git_files_or_walk_without_ignored_or_hidden() {
+        if !have_git() {
+            return;
+        }
+        let r = repo(true);
+        fs::write(r.path().join("ignored.log"), "x").unwrap();
+        fs::write(r.path().join("new.rs"), "x").unwrap();
+        assert_eq!(
+            mention_files(r.path()),
+            [".gitignore", "a.txt", "b.txt", "new.rs"]
+        );
+        let plain = tempfile::tempdir().unwrap();
+        fs::create_dir_all(plain.path().join("src/node_modules")).unwrap();
+        fs::write(plain.path().join("src/m.rs"), "x").unwrap();
+        fs::write(plain.path().join("src/node_modules/x.js"), "x").unwrap();
+        fs::write(plain.path().join(".env"), "x").unwrap();
+        assert_eq!(mention_files(plain.path()), ["src/m.rs"]);
     }
 
     const R1: &str = "refs/lomi/chat/t1/1-before";
