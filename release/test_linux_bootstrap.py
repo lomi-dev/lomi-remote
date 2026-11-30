@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -50,7 +51,7 @@ def _openssl3() -> Path | None:
         result = subprocess.run(
             [str(candidate), "version"], capture_output=True, text=True, check=False
         )
-        if result.returncode == 0 and result.stdout.startswith("OpenSSL 3."):
+        if result.returncode == 0 and re.match(r"OpenSSL ([3-9]|[1-9][0-9])\.", result.stdout):
             return candidate
     return None
 

@@ -61,8 +61,9 @@ for lomi_argument do
 done
 [ -z "$lomi_expected_option" ] || fail 'installer option is missing its value'
 
-openssl_version=$(openssl version 2>/dev/null) || fail 'OpenSSL 3 is required'
-case "$openssl_version" in OpenSSL\ 3.*) ;; *) fail 'OpenSSL 3 is required' ;; esac
+openssl_version=$(openssl version 2>/dev/null) || fail 'OpenSSL 3 or later is required'
+# Ed25519 pkeyutl -rawin exists from 3.0 on; rolling distributions already ship 4.x.
+case "$openssl_version" in OpenSSL\ [3-9].*|OpenSSL\ [1-9][0-9].*) ;; *) fail 'OpenSSL 3 or later is required' ;; esac
 if command -v unzip >/dev/null 2>&1; then
     archive_extractor=unzip
 elif command -v python3 >/dev/null 2>&1; then
