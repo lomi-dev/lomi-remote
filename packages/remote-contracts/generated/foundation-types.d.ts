@@ -64,6 +64,9 @@ export type Method =
   | "chat.thread.rewind"
   | "chat.thread.commands"
   | "chat.thread.files"
+  | "chat.steer"
+  | "chat.answer"
+  | "chat.respond"
   | "operation.status"
   | "operation.cancel";
 export type OperationId = string;

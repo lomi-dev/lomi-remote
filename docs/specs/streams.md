@@ -123,6 +123,35 @@ deadline is `OUTCOME_UNKNOWN`). `chat.thread.commands {threadId?, providerId}`
 {threadId}` (`chat.send`) lists the thread folder's files for `@` mentions (Git
 `ls-files`, else a bounded walk; `truncated` past 20,000 paths or 1 MiB).
 
+**Running turns** (stage B, no new grant). Each CLI thread keeps one warm process like the
+desktop: Claude Code over bidirectional stream-json with `--permission-prompt-tool stdio`,
+Codex over `codex app-server`, Kimi and Antigravity over ACP. The process is reused while
+model, effort, permissions, system prompt and folder stay the same (else replaced and
+resumed by its native session id); it is killed after 10 idle minutes, when the thread is
+deleted, when access is lowered or revoked (idle ones too, so a session-wide approval never
+outlives access) and when the Host exits. At most 8 warm processes per Host
+(`HOST_MAX_LIVE`): a new one replaces the longest-idle; when all 8 run a turn the send's
+reply fails with a "Too many chats" error. Stop interrupts through the protocol and kills
+the process group after 5 s. Read-only Claude threads run in plan mode with a deny rule for
+`Bash,Edit,Write,NotebookEdit` (plus `--restricted --strict-mcp-config`); `edit` accepts
+edits and asks for everything else; `full` asks nothing.
+`ChatThread.runState` is `idle|running|waiting` (`waiting`: an approval or a question is
+pending) and every change sends a `thread` frame. An activity carries `approval
+{requestId, state: pending|allowed|denied|expired, canRemember}` or `question {requestId,
+items[{id, header, question, options[{label, description}], multiSelect, allowOther,
+secret}], state: pending|answered|declined|expired, answers?[{id, values[]}]}`; a pending
+one expires when the turn ends. All three calls need `chat.send` and the thread mode's
+right (like `chat.send`), return `{}`, and a deadline gives `OUTCOME_UNKNOWN`:
+`chat.steer {threadId, text}` adds text to the running Claude or Codex turn
+(`UNSUPPORTED_CAPABILITY`: no turn or an agent that cannot steer, so the client queues it
+as the next `chat.send`; `OUTCOME_UNKNOWN`: it may have reached the CLI, do not resend; it
+counts against the send rate). `chat.answer {threadId, requestId, answers | null}` answers
+or declines a question; only asked item ids are accepted (`INVALID_ARGUMENT`) and secret
+answers are never stored. `chat.respond {threadId, requestId, decision:
+allow|allow_session|deny}` answers a tool prompt. A request no longer pending is
+`RESOURCE_NOT_FOUND`. The audit log records steer size and hash, answer declined or not,
+and the decision, never prompt or answer text.
+
 **Providers.** `chat.providers` lists CLI providers and API providers (`ChatKind::Api|Cli`,
 OpenAI-compatible instances). API keys sit in the Host's secret storage; no method returns
 a key and errors are redacted. Execution stays on the Host. Rates: 20 sends per minute,

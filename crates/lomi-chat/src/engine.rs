@@ -11,7 +11,7 @@ use crate::{
     http,
     session::{self, ClaudeSession},
     settings::{self, *},
-    storage::{self, Owner},
+    storage::Owner,
     store::{self, *},
 };
 use serde_json::json;
@@ -44,7 +44,13 @@ const NOTE_SIZE: &str = "Response exceeded the size limit and was truncated.";
 const SESSION_IDLE: Duration = Duration::from_secs(600);
 const REAP_EVERY: Duration = Duration::from_secs(30);
 /// How long a stopped turn waits for the CLI's `result` before the process is killed.
-const INTERRUPT_WAIT: Duration = Duration::from_secs(5);
+pub const INTERRUPT_WAIT: Duration = Duration::from_secs(5);
+/// Most warm CLI processes (running or idle) a remote Host keeps; the desktop has no bound.
+/// A new one replaces the longest-idle process without a running turn.
+pub const HOST_MAX_LIVE: usize = 8;
+/// Error of a send that needs a new CLI process while [`HOST_MAX_LIVE`] turns are running.
+pub const TOO_MANY_LIVE: &str =
+    "Too many chats are running on this Host. Wait for one to finish or stop it.";
 
 /// Receives the events of one send. Delivery failures are the sink's to ignore.
 pub trait EventSink: Send + Sync {
@@ -104,6 +110,10 @@ struct Shared {
     root: PathBuf,
     /// Remote Host mode: read-only CLI sends get the hardened argv.
     restricted: bool,
+    /// Bound on warm CLI processes; `usize::MAX` on the desktop.
+    max_live: usize,
+    /// Serializes spawning a warm process with making room for it.
+    admit: Mutex<()>,
     hooks: Hooks,
     inner: Mutex<Option<Inner>>,
     /// Stop tokens of running streams by thread. Never held across `.await`.
@@ -174,7 +184,8 @@ impl Engine {
         Self::build(root, hooks, false)
     }
 
-    /// Like [`Engine::new`], but read-only CLI sends use the restricted argv (remote Host).
+    /// Like [`Engine::new`] for the remote Host: read-only CLI threads get hardened flags
+    /// and at most [`HOST_MAX_LIVE`] CLI processes stay warm.
     pub fn restricted(root: PathBuf, hooks: Hooks) -> Self {
         Self::build(root, hooks, true)
     }
@@ -184,6 +195,12 @@ impl Engine {
         Self(Arc::new(Shared {
             root,
             restricted,
+            max_live: if restricted {
+                HOST_MAX_LIVE
+            } else {
+                usize::MAX
+            },
+            admit: Mutex::new(()),
             hooks,
             inner: Mutex::new(None),
             active: Mutex::new(HashMap::new()),
@@ -349,8 +366,7 @@ impl Engine {
                 Loaded::Valid(s) => (s, None),
                 Loaded::Invalid(message) => (ChatSettings::default(), Some(message)),
             };
-            let mut store = Store::open(&dir)?;
-            store.restricted = self.0.restricted;
+            let store = Store::open(&dir)?;
             *guard = Some(Inner {
                 _owner: owner,
                 dir,
@@ -428,6 +444,7 @@ impl Engine {
         p: &acp::Params,
     ) -> Result<Arc<AcpSession>, String> {
         let key = session::Key::with(&run.spec, p.key_args());
+        let _admit = self.make_room(thread_id)?;
         let mut map = self.acp_sessions()?;
         if let Some(s) = map.get(thread_id) {
             if s.alive() && s.key == key {
@@ -460,6 +477,7 @@ impl Engine {
         p: &codex_server::Params,
     ) -> Result<Arc<CodexSession>, String> {
         let key = session::Key::with(&run.spec, p.key_args());
+        let _admit = self.make_room(thread_id)?;
         let mut map = self.codex_sessions()?;
         if let Some(s) = map.get(thread_id) {
             if s.alive() && s.key == key {
@@ -487,6 +505,7 @@ impl Engine {
     /// The thread's warm Claude process, or a new one when it is missing, dead or its settings changed.
     fn live_session(&self, thread_id: &str, run: &CliJob) -> Result<Arc<ClaudeSession>, String> {
         let key = session::Key::new(&run.spec);
+        let _admit = self.make_room(thread_id)?;
         let mut map = self.sessions()?;
         if let Some(s) = map.get(thread_id) {
             if s.alive() && s.key == key {
@@ -514,6 +533,63 @@ impl Engine {
         {
             map.remove(thread_id);
         }
+    }
+
+    /// Keeps the warm processes of other threads below `max_live`, killing the longest-idle
+    /// (or dead) one without a running turn; [`TOO_MANY_LIVE`] when every one is running.
+    /// The returned guard must be held until the new process is in its map.
+    fn make_room(&self, thread_id: &str) -> Result<MutexGuard<'_, ()>, String> {
+        let admit = self
+            .0
+            .admit
+            .lock()
+            .map_err(|_| "Chat state is unavailable.")?;
+        if self.0.max_live == usize::MAX {
+            return Ok(admit);
+        }
+        // Same order as `reap_idle`.
+        let (mut claude, mut codex, mut acp, active) = (
+            self.sessions()?,
+            self.codex_sessions()?,
+            self.acp_sessions()?,
+            self.active()?,
+        );
+        loop {
+            let (mut count, mut oldest) = (0, None::<(Duration, u8, String)>);
+            let mut see = |kind: u8, id: &String, w: &session::Wire| {
+                // This thread's own process is reused or replaced, so it does not count.
+                if id == thread_id {
+                    return;
+                }
+                count += 1;
+                let idle = if w.alive() { w.idle() } else { Duration::MAX };
+                if !active.contains_key(id) && oldest.as_ref().is_none_or(|o| idle > o.0) {
+                    oldest = Some((idle, kind, id.clone()));
+                }
+            };
+            claude.iter().for_each(|(id, s)| see(0, id, s));
+            codex.iter().for_each(|(id, s)| see(1, id, s));
+            acp.iter().for_each(|(id, s)| see(2, id, s));
+            if count < self.0.max_live {
+                return Ok(admit);
+            }
+            let (_, kind, id) = oldest.ok_or(TOO_MANY_LIVE)?;
+            match kind {
+                0 => claude.remove(&id).map(|s| s.kill()),
+                1 => codex.remove(&id).map(|s| s.kill()),
+                _ => acp.remove(&id).map(|s| s.kill()),
+            };
+        }
+    }
+
+    /// Threads with a warm CLI process, running or idle.
+    pub fn warm_threads(&self) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        if let (Ok(c), Ok(x), Ok(a)) = (self.sessions(), self.codex_sessions(), self.acp_sessions())
+        {
+            ids.extend(c.keys().chain(x.keys()).chain(a.keys()).cloned());
+        }
+        ids
     }
 
     /// Kills the thread's warm session, e.g. after the thread was deleted.
@@ -701,8 +777,9 @@ impl Engine {
         }
     }
 
-    /// Kills idle or dead sessions of threads without a running turn.
-    fn reap_idle(&self, max: Duration) {
+    /// Kills idle or dead sessions of threads without a running turn; the reaper calls it
+    /// every 30 s with the 10-minute idle limit.
+    pub fn reap_idle(&self, max: Duration) {
         let (Ok(mut map), Ok(mut codex), Ok(mut acp), Ok(active)) = (
             self.sessions(),
             self.codex_sessions(),
@@ -867,10 +944,7 @@ impl Engine {
         request: &ThreadSend,
     ) -> Result<(ThreadSendAccepted, Option<Job>), String> {
         let Inner {
-            settings,
-            store,
-            dir,
-            ..
+            settings, store, ..
         } = i;
         let mut provider = None;
         let mut switched = false;
@@ -944,18 +1018,6 @@ impl Engine {
                         let session = store
                             .native_session(&a.thread.thread_id)?
                             .filter(|s| cli::valid_session(s));
-                        // Only the one-shot (Host) path reads the agent file; ACP threads use plan mode.
-                        let agent_file = if id == "kimi"
-                            && self.0.restricted
-                            && session.is_none()
-                            && a.thread.permissions == Permissions::ReadOnly
-                        {
-                            let path = dir.join("kimi-chat-agent.md");
-                            storage::atomic(&path, cli::KIMI_AGENT.as_bytes())?;
-                            Some(path.to_string_lossy().into_owned())
-                        } else {
-                            None
-                        };
                         let rewind = match store.pending_rewind(&a.thread.thread_id)? {
                             Some(p) => Some((
                                 p,
@@ -974,7 +1036,6 @@ impl Engine {
                             &attach_dir,
                             session,
                             &settings.behavior.system_instructions,
-                            agent_file.as_deref(),
                             self.0.restricted,
                             rewind,
                         )))
@@ -1150,7 +1211,6 @@ fn cli_job(
     files_dir: &std::path::Path,
     session: Option<String>,
     system: &str,
-    agent_file: Option<&str>,
     restricted: bool,
     rewind: Option<(PendingRewind, String)>,
 ) -> CliJob {
@@ -1173,9 +1233,9 @@ fn cli_job(
         .collect();
     let mut prompt = cli::attach_prompt(&accepted.user.content, &listed);
     let attach_dir = files_dir.to_string_lossy();
-    let live = cli_id == "claude" && !restricted;
-    let server = cli_id == "codex" && !restricted;
-    let agent = matches!(cli_id, "agy" | "kimi") && !restricted;
+    let live = cli_id == "claude";
+    let server = cli_id == "codex";
+    let agent = matches!(cli_id, "agy" | "kimi");
     let rewinding = rewind.is_some();
     let (mut resume_at, mut revert_before, mut replay) = (None, None, None);
     let mut session = session;
@@ -1199,7 +1259,7 @@ fn cli_job(
         session: session.as_deref(),
         system,
         prompt: &prompt,
-        agent_file,
+        agent_file: None,
         permissions: thread.permissions,
         effort: thread.effort.as_deref(),
         // A persistent process always gets the folder so later attachments need no restart.
@@ -3100,7 +3160,8 @@ mod tests {
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     /// An engine whose "claude" is the shell script `body`, plus a CLI thread.
-    /// `restricted` selects the one-shot path; otherwise the script is a persistent session.
+    /// The script is a persistent session; `restricted` builds a Host engine (hardened
+    /// read-only argv, bounded warm processes).
     fn setup(body: &str, dir: &Path, restricted: bool) -> (Engine, ThreadSummary) {
         setup_cli("claude", body, dir, restricted)
     }
@@ -4646,12 +4707,12 @@ replay() {
     #[tokio::test]
     async fn steer_needs_a_live_claude_or_codex_turn() {
         let dir = tempfile::tempdir().unwrap();
-        let (engine, thread) = setup("exec sleep 60", dir.path(), true);
+        let (engine, thread) = setup_cli("agy", "exec sleep 60", dir.path(), true);
         let tid = thread.thread_id.clone();
         let unsupported = |e: Result<(), String>| assert_eq!(e.unwrap_err(), STEER_UNSUPPORTED);
         unsupported(engine.steer(&tid, "x".into()).await);
-        let (_, mut rx) = send(&engine, &thread).await;
-        // The one-shot (Host) path has no stdin to steer through.
+        let (_, mut rx) = send_as("agy", &engine, &tid, thread.revision, "s1").await;
+        // An ACP turn has no way to take a message mid-turn.
         unsupported(engine.steer(&tid, "x".into()).await);
         let stopper = engine.clone();
         blocking(move || stopper.stop(&tid)).await.unwrap();

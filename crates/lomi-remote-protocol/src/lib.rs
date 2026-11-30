@@ -312,6 +312,9 @@ methods! {
     ChatThreadRewind => "chat.thread.rewind",
     ChatThreadCommands => "chat.thread.commands",
     ChatThreadFiles => "chat.thread.files",
+    ChatSteer => "chat.steer",
+    ChatAnswer => "chat.answer",
+    ChatRespond => "chat.respond",
     OperationStatus => "operation.status",
     OperationCancel => "operation.cancel",
 }
@@ -384,7 +387,10 @@ impl Method {
             | Method::ChatStop
             | Method::ChatTurnUndo
             | Method::ChatThreadRewind
-            | Method::ChatThreadFiles => &[WorkspaceRead, ChatRead, ChatSend],
+            | Method::ChatThreadFiles
+            | Method::ChatSteer
+            | Method::ChatAnswer
+            | Method::ChatRespond => &[WorkspaceRead, ChatRead, ChatSend],
             Method::OperationStatus | Method::OperationCancel => {
                 return MethodRights::StoredOperationRights;
             }

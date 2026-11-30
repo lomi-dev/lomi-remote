@@ -803,6 +803,12 @@ pub enum RpcCall {
     ChatThreadCommands(ChatThreadCommandsParams),
     #[serde(rename = "chat.thread.files")]
     ChatThreadFiles(ChatThreadFilesParams),
+    #[serde(rename = "chat.steer")]
+    ChatSteer(ChatSteerParams),
+    #[serde(rename = "chat.answer")]
+    ChatAnswer(ChatAnswerParams),
+    #[serde(rename = "chat.respond")]
+    ChatRespond(ChatRespondParams),
     #[serde(rename = "operation.status")]
     OperationStatus(OperationStatusParams),
     #[serde(rename = "operation.cancel")]
@@ -917,6 +923,12 @@ pub enum RpcResult {
     ChatThreadCommands(ChatThreadCommandsResult),
     #[serde(rename = "chat.thread.files")]
     ChatThreadFiles(ChatThreadFilesResult),
+    #[serde(rename = "chat.steer")]
+    ChatSteer(ChatAck),
+    #[serde(rename = "chat.answer")]
+    ChatAnswer(ChatAck),
+    #[serde(rename = "chat.respond")]
+    ChatRespond(ChatAck),
     #[serde(rename = "operation.status")]
     OperationStatus(OperationReceipt),
     #[serde(rename = "operation.cancel")]
@@ -1010,6 +1022,9 @@ impl RpcCall {
             Self::ChatThreadRewind(_) => Method::ChatThreadRewind,
             Self::ChatThreadCommands(_) => Method::ChatThreadCommands,
             Self::ChatThreadFiles(_) => Method::ChatThreadFiles,
+            Self::ChatSteer(_) => Method::ChatSteer,
+            Self::ChatAnswer(_) => Method::ChatAnswer,
+            Self::ChatRespond(_) => Method::ChatRespond,
             Self::OperationStatus(_) => Method::OperationStatus,
             Self::OperationCancel(_) => Method::OperationCancel,
         }
@@ -1131,6 +1146,9 @@ impl RpcResult {
             Self::ChatThreadRewind(_) => Method::ChatThreadRewind,
             Self::ChatThreadCommands(_) => Method::ChatThreadCommands,
             Self::ChatThreadFiles(_) => Method::ChatThreadFiles,
+            Self::ChatSteer(_) => Method::ChatSteer,
+            Self::ChatAnswer(_) => Method::ChatAnswer,
+            Self::ChatRespond(_) => Method::ChatRespond,
             Self::OperationStatus(_) => Method::OperationStatus,
             Self::OperationCancel(_) => Method::OperationCancel,
         }

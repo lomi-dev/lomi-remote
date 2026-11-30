@@ -7,22 +7,25 @@ use lomi_chat::{
     attachments::{Attachment, Kind as AttachmentKind},
     checkpoint::ChangeStatus,
     cli,
-    engine::{Engine, EventSink, Hooks},
+    engine::{self as chat_engine, Engine, EventSink, Hooks},
     errors::ErrorKind,
+    session,
     settings::{self, ApiKind, Permissions, Workspace},
-    store::{self, MessageState, Role, ThreadKind, ThreadStreamEvent, ThreadSummary},
+    store::{self, MessageState, Role, RunState, ThreadKind, ThreadStreamEvent, ThreadSummary},
 };
 use lomi_remote_protocol::{
     CHAT_ACTIVITIES_MAX, CHAT_ACTIVITY_TEXT_BYTES, CHAT_ATTACHMENTS_MAX, CHAT_CHANGED_FILES_MAX,
     CHAT_MESSAGE_CONTENT_BYTES, CHAT_STREAM_TEXT_BYTES, CHAT_THREAD_FILES_MAX, Capability,
     CapabilitySet, ChatActivity, ChatActivityDiff, ChatActivityId, ChatActivityKind,
-    ChatActivityStatus, ChatActivityText, ChatAttachment, ChatAttachmentId, ChatAttachmentKind,
-    ChatChangeStatus, ChatCommand, ChatEffort, ChatErrorKind, ChatFileChange, ChatFileName,
-    ChatKind, ChatMessage, ChatMessageContent, ChatMessageId, ChatMessageState, ChatModel,
-    ChatModelId, ChatName, ChatPath, ChatPermissions, ChatProvider, ChatProviderId,
-    ChatRewindContext, ChatRole, ChatSnapshotPart, ChatStopReason, ChatStreamFrame, ChatStreamText,
-    ChatThread, ChatThreadId, ChatTitle, ChatTurnChanges, ChatUsage, ChatWorkspaceMode, DecimalU64,
-    Effect, ErrorCode, ErrorDetails, MAX_FRAGMENT_PAYLOAD_LEN, RemoteError, WorkspaceId,
+    ChatActivityStatus, ChatActivityText, ChatAnswer, ChatApproval, ChatApprovalState,
+    ChatAttachment, ChatAttachmentId, ChatAttachmentKind, ChatChangeStatus, ChatCommand,
+    ChatDecision, ChatEffort, ChatErrorKind, ChatFileChange, ChatFileName, ChatKind, ChatMessage,
+    ChatMessageContent, ChatMessageId, ChatMessageState, ChatModel, ChatModelId, ChatName,
+    ChatPath, ChatPermissions, ChatProvider, ChatProviderId, ChatQuestion, ChatQuestionItem,
+    ChatQuestionOption, ChatQuestionState, ChatRewindContext, ChatRole, ChatRunState,
+    ChatSnapshotPart, ChatStopReason, ChatStreamFrame, ChatStreamText, ChatThread, ChatThreadId,
+    ChatTitle, ChatTurnChanges, ChatUsage, ChatWorkspaceMode, DecimalU64, Effect, ErrorCode,
+    ErrorDetails, MAX_FRAGMENT_PAYLOAD_LEN, RemoteError, WorkspaceId,
     ipc::ChatLevel,
     rpc::{BoundedList, DisplayText, RpcCall, RpcResult, SubscriptionId},
     streams::ResyncReason,
@@ -30,7 +33,7 @@ use lomi_remote_protocol::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     future::Future,
     io::Write,
     path::PathBuf,
@@ -53,7 +56,8 @@ const QUEUE_BYTES: usize = 1024 * 1024;
 const AUDIT_MAX_LINES: usize = 10_000;
 const AUDIT_MAX_AGE_MS: u64 = 30 * 24 * 3600 * 1000;
 const PROVIDERS_TTL: Duration = Duration::from_secs(300);
-const STOP_WAIT: Duration = Duration::from_secs(5);
+/// A stopped CLI gets `INTERRUPT_WAIT` to end its turn before the engine kills it.
+const STOP_WAIT: Duration = chat_engine::INTERRUPT_WAIT.saturating_add(Duration::from_secs(3));
 
 /// Identity of the grant behind a request (limits and audit; never an authority).
 #[derive(Clone, Debug)]
@@ -175,6 +179,7 @@ fn map_failure(message: &str) -> RemoteError {
     error(
         if message == store::GONE
             || message == store::NO_MESSAGE
+            || message == session::NOT_PENDING
             || message.contains("has no recorded changes")
             || message.contains("cannot be edited")
         {
@@ -189,7 +194,7 @@ fn map_failure(message: &str) -> RemoteError {
             || message.contains("Stop the reply")
         {
             ErrorCode::ChatBusy
-        } else if message.contains(FULL) {
+        } else if message.contains(FULL) || message == chat_engine::TOO_MANY_LIVE {
             ErrorCode::ResourceExhausted
         } else if message.contains("Another Lomi instance") || message.contains("unavailable") {
             ErrorCode::ServiceUnavailable
@@ -227,6 +232,12 @@ pub(super) fn to_thread(t: &ThreadSummary) -> Result<ChatThread, RemoteError> {
         created_ms: DecimalU64(t.created_ms),
         updated_ms: DecimalU64(t.updated_ms),
         streaming: t.streaming,
+        // `waiting` comes from the engine: see `Router::dto`.
+        run_state: if t.streaming {
+            ChatRunState::Running
+        } else {
+            ChatRunState::Idle
+        },
     })
 }
 fn message_state(s: MessageState) -> ChatMessageState {
@@ -325,6 +336,73 @@ fn to_activity(a: &store::Activity) -> Option<ChatActivity> {
                 .map(|b| activity_text(b, store::DIFF_CAP)),
             after: activity_text(&d.after, store::DIFF_CAP),
         }),
+        approval: a.approval.as_ref().and_then(to_approval),
+        question: a.question.as_deref().and_then(to_question),
+    })
+}
+fn to_approval(a: &store::Approval) -> Option<ChatApproval> {
+    use store::ApprovalState as S;
+    Some(ChatApproval {
+        request_id: ChatActivityId::try_from(a.request_id.clone()).ok()?,
+        state: match a.state {
+            S::Pending => ChatApprovalState::Pending,
+            S::Allowed => ChatApprovalState::Allowed,
+            S::Denied => ChatApprovalState::Denied,
+            S::Expired => ChatApprovalState::Expired,
+        },
+        can_remember: a.can_remember,
+    })
+}
+/// Bounded so one activity stays far below a frame: 16 items of 16 options, short labels.
+fn to_question(q: &store::Question) -> Option<ChatQuestion> {
+    use store::QuestionState as S;
+    let items = q.items.iter().take(16).map(|i| ChatQuestionItem {
+        id: activity_text(&i.id, 4096),
+        header: activity_text(&i.header, 512),
+        question: activity_text(&i.question, 4096),
+        options: BoundedList(
+            i.options
+                .iter()
+                .take(16)
+                .map(|o| ChatQuestionOption {
+                    label: activity_text(&o.label, 512),
+                    description: activity_text(&o.description, 1024),
+                })
+                .collect(),
+        ),
+        multi_select: i.multi_select,
+        allow_other: i.allow_other,
+        secret: i.secret,
+    });
+    // The engine never stores a secret answer; sorted so a message reads the same every time.
+    let answers = q.answers.as_ref().map(|a| {
+        let mut list: Vec<_> = a
+            .iter()
+            .take(16)
+            .map(|(id, values)| ChatAnswer {
+                id: activity_text(id, 4096),
+                values: BoundedList(
+                    values
+                        .iter()
+                        .take(16)
+                        .map(|v| activity_text(v, 4096))
+                        .collect(),
+                ),
+            })
+            .collect();
+        list.sort_by(|x, y| x.id.as_str().cmp(y.id.as_str()));
+        BoundedList(list)
+    });
+    Some(ChatQuestion {
+        request_id: ChatActivityId::try_from(q.request_id.clone()).ok()?,
+        items: BoundedList(items.collect()),
+        state: match q.state {
+            S::Pending => ChatQuestionState::Pending,
+            S::Answered => ChatQuestionState::Answered,
+            S::Declined => ChatQuestionState::Declined,
+            S::Expired => ChatQuestionState::Expired,
+        },
+        answers,
     })
 }
 fn to_usage(u: &store::Usage) -> ChatUsage {
@@ -635,6 +713,8 @@ struct RouterState {
     /// Bumped by every thread create, change (run state included) and delete: the directory
     /// stream rebuilds when it moves.
     revision: u64,
+    /// Threads whose turn waits for an approval or an answer.
+    waiting: HashSet<String>,
 }
 #[derive(Default)]
 struct Router(Mutex<RouterState>);
@@ -669,8 +749,25 @@ impl Router {
             }
         }
     }
+    /// The thread DTO with the engine's `waiting` state.
+    fn dto(&self, t: &ThreadSummary) -> Result<ChatThread, RemoteError> {
+        let mut thread = to_thread(t)?;
+        if t.streaming && self.lock().waiting.contains(&t.thread_id) {
+            thread.run_state = ChatRunState::Waiting;
+        }
+        Ok(thread)
+    }
+    /// Records a run-state change; true when `waiting` flipped.
+    fn set_state(&self, thread: &str, state: RunState) -> bool {
+        let mut s = self.lock();
+        if state == RunState::Waiting {
+            s.waiting.insert(thread.to_owned())
+        } else {
+            s.waiting.remove(thread)
+        }
+    }
     fn thread_changed(&self, t: &ThreadSummary) {
-        let (Some(ws), Ok(thread)) = (t.workspace_id.clone(), to_thread(t)) else {
+        let (Some(ws), Ok(thread)) = (t.workspace_id.clone(), self.dto(t)) else {
             return;
         };
         let mut s = self.lock();
@@ -1361,6 +1458,8 @@ fn start(
     let router = Arc::new(Router::default());
     let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let resolve_cli = resolve.clone();
+    let changed_tx = events_tx.clone();
+    let (status_tx, mut status_rx) = tokio::sync::mpsc::unbounded_channel::<(String, RunState)>();
     let engine = Engine::restricted(
         root,
         Hooks {
@@ -1372,6 +1471,10 @@ fn start(
             resolve_cli: Box::new(move |cli| resolve_cli(cli)),
         },
     );
+    // Called under engine locks (storage included), so it only queues; see the status task.
+    engine.on_status(move |id, state| {
+        let _ = status_tx.send((id.to_owned(), state));
+    });
     // Takes the data-root owner lock now and installs the detected CLI providers.
     let installed: Vec<String> = cli::CLIS
         .into_iter()
@@ -1434,6 +1537,15 @@ fn start(
                                 }
                             })
                             .await;
+                        }
+                    });
+                    // Waiting for or leaving an approval/question re-sends the thread.
+                    let router = ctx.router.clone();
+                    tokio::spawn(async move {
+                        while let Some((id, state)) = status_rx.recv().await {
+                            if router.set_state(&id, state) {
+                                let _ = changed_tx.send(id);
+                            }
                         }
                     });
                     let first = ctx.clone();
@@ -1767,6 +1879,25 @@ impl Handle {
                     );
                     let _ = stop_and_wait(&ctx, &t.thread_id).await;
                 }
+                // Idle warm processes go too: a session-wide approval must not outlive access.
+                let e = ctx.engine.clone();
+                let ids = e.warm_threads();
+                let warm = blk(move || {
+                    e.with(|i| {
+                        Ok(ids
+                            .iter()
+                            .filter_map(|id| i.store.thread(id).ok())
+                            .collect::<Vec<_>>())
+                    })
+                })
+                .await
+                .unwrap_or_default();
+                for t in warm {
+                    let origin = ctx.router.origin(&t.thread_id);
+                    if pred(&t, origin.as_ref().map(|(c, g)| (c.as_str(), g.as_str()))) {
+                        ctx.engine.forget_session(&t.thread_id);
+                    }
+                }
             })
         }));
     }
@@ -1837,6 +1968,7 @@ async fn delete_thread(
     match outcome {
         Ok(()) => {
             audit("ok");
+            ctx.engine.forget_session(&id);
             ctx.router.thread_deleted(Some(ws), &id);
             Ok(())
         }
@@ -1982,7 +2114,9 @@ async fn run_call(
             ok(RpcResult::ChatThreadsList(
                 lomi_remote_protocol::ChatThreadsListResult {
                     threads: BoundedList(
-                        page.into_iter().map(to_thread).collect::<Result<_, _>>()?,
+                        page.into_iter()
+                            .map(|t| ctx.router.dto(t))
+                            .collect::<Result<_, _>>()?,
                     ),
                     next_cursor: next
                         .and_then(|n| lomi_remote_protocol::ChatCursor::try_from(n).ok()),
@@ -1997,7 +2131,7 @@ async fn run_call(
                 blk(move || e.with(|i| i.store.messages_page(&id, before, limit))).await?;
             let mut out: Vec<ChatMessage> =
                 messages.iter().map(to_message).collect::<Result<_, _>>()?;
-            let thread_dto = to_thread(&thread)?;
+            let thread_dto = ctx.router.dto(&thread)?;
             let trimmed = fit_page(
                 &mut out,
                 serde_json::to_vec(&thread_dto).map_or(0, |v| v.len()),
@@ -2111,7 +2245,7 @@ async fn run_call(
             ctx.router.thread_changed(&thread);
             ok(RpcResult::ChatThreadCreate(
                 lomi_remote_protocol::ChatThreadResult {
-                    thread: to_thread(&thread)?,
+                    thread: ctx.router.dto(&thread)?,
                 },
             ))
         }
@@ -2198,7 +2332,7 @@ async fn run_call(
             ctx.router.thread_changed(&updated);
             ok(RpcResult::ChatThreadUpdate(
                 lomi_remote_protocol::ChatThreadResult {
-                    thread: to_thread(&updated)?,
+                    thread: ctx.router.dto(&updated)?,
                 },
             ))
         }
@@ -2241,7 +2375,7 @@ async fn run_call(
             ctx.router.thread_changed(&updated);
             ok(RpcResult::ChatThreadSetPermissions(
                 lomi_remote_protocol::ChatThreadResult {
-                    thread: to_thread(&updated)?,
+                    thread: ctx.router.dto(&updated)?,
                 },
             ))
         }
@@ -2354,7 +2488,7 @@ async fn run_call(
             }
             ctx.router.thread_changed(&accepted.thread);
             ok(RpcResult::ChatSend(lomi_remote_protocol::ChatSendResult {
-                thread: to_thread(&accepted.thread)?,
+                thread: ctx.router.dto(&accepted.thread)?,
                 user: to_message(&accepted.user)?,
                 assistant: to_message(&accepted.assistant)?,
             }))
@@ -2402,9 +2536,101 @@ async fn run_call(
             let current = ctx.scoped_thread(&ws, &p.thread_id).await?;
             ok(RpcResult::ChatStop(
                 lomi_remote_protocol::ChatThreadResult {
-                    thread: to_thread(&current)?,
+                    thread: ctx.router.dto(&current)?,
                 },
             ))
+        }
+        RpcCall::ChatSteer(p) => {
+            let thread = ctx.scoped_thread(&ws, &p.thread_id).await?;
+            let perm = thread_permission(thread.permissions);
+            if !permits(grant, level, perm) {
+                return Err(ctx.deny(grant, &ws, "steer", "thread permission above grant"));
+            }
+            if !ctx.limited(grant, "send", SEND_LIMIT) {
+                ctx.audit(grant, &ws, serde_json::json!({"op": "deny", "denied": "steer", "thread": thread.thread_id, "outcome": "rate limit"}));
+                return Err(error(ErrorCode::ResourceExhausted));
+            }
+            let meta = |outcome: &str| {
+                let mut v = serde_json::json!({"op": "steer", "thread": thread.thread_id, "provider": thread.instance_id, "permissions": perm_text(perm), "outcome": outcome});
+                v.as_object_mut()
+                    .unwrap()
+                    .extend(prompt_meta(p.text.as_str()).as_object().unwrap().clone());
+                v
+            };
+            ctx.audit_strict(grant, &ws, meta("intent"))?;
+            match ctx
+                .engine
+                .steer(&thread.thread_id, p.text.as_str().to_owned())
+                .await
+            {
+                Ok(()) => ctx.audit(grant, &ws, meta("ok")),
+                Err(m) => {
+                    ctx.audit(grant, &ws, meta(&m));
+                    // Unsupported: nothing took the text, the client sends it after the turn.
+                    return Err(match m.as_str() {
+                        chat_engine::STEER_UNSUPPORTED => error(ErrorCode::UnsupportedCapability),
+                        chat_engine::STEER_UNKNOWN => unknown_outcome(),
+                        _ => map_failure(&m),
+                    });
+                }
+            }
+            ok(RpcResult::ChatSteer(lomi_remote_protocol::ChatAck {}))
+        }
+        RpcCall::ChatAnswer(p) => {
+            let thread = ctx.scoped_thread(&ws, &p.thread_id).await?;
+            let perm = thread_permission(thread.permissions);
+            if !permits(grant, level, perm) {
+                return Err(ctx.deny(grant, &ws, "answer", "thread permission above grant"));
+            }
+            let answers = p.answers.map(|list| {
+                list.0
+                    .into_iter()
+                    .map(|a| {
+                        let values = a.values.0.into_iter().map(String::from).collect();
+                        (String::from(a.id), values)
+                    })
+                    .collect::<HashMap<String, Vec<String>>>()
+            });
+            // Never the answers themselves: some are secrets.
+            let declined = answers.is_none();
+            let (e, tid, rid) = (
+                ctx.engine.clone(),
+                thread.thread_id.clone(),
+                String::from(p.request_id.clone()),
+            );
+            let done = blk(move || e.answer(&tid, &rid, answers)).await;
+            ctx.audit(
+                grant,
+                &ws,
+                serde_json::json!({"op": "answer", "thread": thread.thread_id, "request": p.request_id.as_str(), "declined": declined, "outcome": if done.is_ok() { "ok" } else { "error" }}),
+            );
+            done?;
+            ok(RpcResult::ChatAnswer(lomi_remote_protocol::ChatAck {}))
+        }
+        RpcCall::ChatRespond(p) => {
+            let thread = ctx.scoped_thread(&ws, &p.thread_id).await?;
+            let perm = thread_permission(thread.permissions);
+            if !permits(grant, level, perm) {
+                return Err(ctx.deny(grant, &ws, "respond", "thread permission above grant"));
+            }
+            let (decision, name) = match p.decision {
+                ChatDecision::Allow => (store::Decision::Allow, "allow"),
+                ChatDecision::AllowSession => (store::Decision::AllowSession, "allow_session"),
+                ChatDecision::Deny => (store::Decision::Deny, "deny"),
+            };
+            let (e, tid, rid) = (
+                ctx.engine.clone(),
+                thread.thread_id.clone(),
+                String::from(p.request_id.clone()),
+            );
+            let done = blk(move || e.respond(&tid, &rid, decision)).await;
+            ctx.audit(
+                grant,
+                &ws,
+                serde_json::json!({"op": "respond", "thread": thread.thread_id, "request": p.request_id.as_str(), "decision": name, "permissions": perm_text(perm), "outcome": if done.is_ok() { "ok" } else { "error" }}),
+            );
+            done?;
+            ok(RpcResult::ChatRespond(lomi_remote_protocol::ChatAck {}))
         }
         RpcCall::ChatTurnDiff(p) => {
             let thread = ctx.scoped_thread(&ws, &p.thread_id).await?;
@@ -2463,7 +2689,7 @@ async fn run_call(
             ctx.router.thread_changed(&current);
             ok(RpcResult::ChatTurnUndo(
                 lomi_remote_protocol::ChatTurnUndoResult {
-                    thread: to_thread(&current)?,
+                    thread: ctx.router.dto(&current)?,
                     restored: to_paths(&report.restored),
                     skipped: to_paths(&report.skipped),
                 },
@@ -2553,7 +2779,7 @@ async fn run_call(
             ctx.router.thread_changed(&report.thread);
             ok(RpcResult::ChatThreadRewind(
                 lomi_remote_protocol::ChatThreadRewindResult {
-                    thread: to_thread(&report.thread)?,
+                    thread: ctx.router.dto(&report.thread)?,
                     restored: to_paths(&report.restored),
                     skipped: to_paths(&report.skipped),
                     context: match report.context {
@@ -2702,8 +2928,25 @@ mod tests {
             dir,
         }
     }
-    const HELLO: &str = r#"cat >/dev/null
-printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}}' '{"type":"result","result":"hello"}'"#;
+    /// A persistent Claude fake: after the init line, runs `turn` (shell) for every user
+    /// line (`$line` holds it) and answers an interrupt like a stopped turn.
+    fn live(turn: &str) -> String {
+        format!(
+            r#"read -r init
+while read -r line; do case "$line" in
+*'"type":"user"'*) {turn}
+;;
+*'"subtype":"interrupt"'*) printf '%s\n' '{{"type":"result","subtype":"error_during_execution","is_error":true}}'
+;;
+esac; done
+"#
+        )
+    }
+    const REPLY: &str = r#"printf '%s\n' '{"type":"system","subtype":"init","session_id":"0b3e8a1c-2d4f-4a6b-9c7d-1e2f3a4b5c6d"}' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}}' '{"type":"result","result":"hello"}'"#;
+    /// Answers every user line with "hello" from one warm process.
+    static HELLO: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| live(REPLY));
+    /// Takes a turn and never answers it (until stopped).
+    static BUSY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| live(":"));
 
     fn rpc(method: &str, params: serde_json::Value) -> RpcCall {
         let body = json!({"v":2,"type":"request","requestId":"r1","timeoutMs":1000,
@@ -2802,7 +3045,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn denials_are_scope_denied_and_audited() {
-        let fx = fx(HELLO, ChatLevel::Send);
+        let fx = fx(&HELLO, ChatLevel::Send);
         // Level send: edit threads cannot be created even with a full grant.
         let err = fx.create("edit").unwrap_err();
         assert_eq!(err.code(), ErrorCode::ScopeDenied);
@@ -2821,7 +3064,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn threads_are_scoped_to_the_grant_workspace() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let thread = fx.create("read-only").unwrap();
         let other = Scope {
             workspace: WorkspaceId::from_bytes([9; 16]).unwrap(),
@@ -2873,7 +3116,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn send_retry_after_revision_bump_returns_the_same_result() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let thread = fx.create("read-only").unwrap();
         let first_op = op();
         let first = fx.send_with(&thread, thread.revision.0, &first_op).unwrap();
@@ -2900,7 +3143,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn create_replays_by_operation_and_rejects_changed_parameters() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let id = op();
         let params = |perms: &str| {
             json!({"operationId":id,"providerId":"claude","model":"m","effort":null,
@@ -2924,7 +3167,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn delete_is_idempotent_and_update_replays() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let thread = fx.create("read-only").unwrap();
         let id = String::from(thread.thread_id);
         let update = json!({"operationId":op(),"threadId":id,"expectedRevision":thread.revision.0.to_string(),"title":"Renamed"});
@@ -2948,7 +3191,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn remote_sends_use_the_restricted_argv_and_audit_has_no_prompt_text() {
-        let script = format!("printf '%s\\n' \"$@\" > '{}'\n{HELLO}", "$ARGV_OUT");
+        let script = format!("printf '%s\\n' \"$@\" > '{}'\n{}", "$ARGV_OUT", *HELLO);
         let fx = fx("", ChatLevel::Full);
         let out = fx.dir.join("argv.txt");
         std::fs::write(
@@ -3021,7 +3264,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn set_permissions_checks_grant_ceiling_and_direction() {
-        let script = format!("printf '%s\\n' \"$@\" > '{}'\n{HELLO}", "$ARGV_OUT");
+        let script = format!("printf '%s\\n' \"$@\" > '{}'\n{}", "$ARGV_OUT", *HELLO);
         let fx = fx("", ChatLevel::Full);
         let out = fx.dir.join("argv.txt");
         std::fs::write(
@@ -3104,7 +3347,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn set_permissions_is_refused_while_a_reply_runs_and_replays_by_operation() {
-        let fx = fx("cat >/dev/null\nsleep 60", ChatLevel::Full);
+        let fx = fx(&BUSY, ChatLevel::Full);
         let t = fx.create("read-only").unwrap();
         let params = |rev: u64, id: &str| {
             json!({"operationId":id,"threadId":String::from(t.thread_id),
@@ -3161,7 +3404,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn a_cli_thread_changes_model_between_replies_and_resumes_its_session() {
-        let script = format!("printf '%s\\n' \"$@\" > '{}'\n{HELLO}", "$ARGV_OUT");
+        let script = format!("printf '%s\\n' \"$@\" > '{}'\n{}", "$ARGV_OUT", *HELLO);
         let fx = fx("", ChatLevel::Full);
         let out = fx.dir.join("argv.txt");
         std::fs::write(
@@ -3214,7 +3457,11 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
     fn a_completed_reply_queues_one_push_with_no_content_and_a_failed_one_none() {
         pushes();
         let mut done = fx("", ChatLevel::Full);
-        std::fs::write(done.dir.join("bin/claude"), format!("#!/bin/sh\n{HELLO}")).unwrap();
+        std::fs::write(
+            done.dir.join("bin/claude"),
+            format!("#!/bin/sh\n{}", *HELLO),
+        )
+        .unwrap();
         done.scope.workspace = WorkspaceId::from_bytes([0xa5; 16]).unwrap();
         let t = done.create("read-only").unwrap();
         done.send_with(&t, t.revision.0, &op()).unwrap();
@@ -3224,7 +3471,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
         assert!(keys[0].len() == 64 && keys[0].bytes().all(|b| b.is_ascii_hexdigit()));
         assert!(!keys[0].contains("hello") && !keys[0].contains(TEXT));
 
-        let mut failed = fx("cat >/dev/null\nexit 3", ChatLevel::Full);
+        let mut failed = fx(&live("exit 3"), ChatLevel::Full);
         failed.scope.workspace = WorkspaceId::from_bytes([0xa6; 16]).unwrap();
         let t = failed.create("read-only").unwrap();
         failed.send_with(&t, t.revision.0, &op()).unwrap();
@@ -3247,7 +3494,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn disabling_or_lowering_kills_only_generations_above_the_level() {
-        let fx = fx("cat >/dev/null\nsleep 60", ChatLevel::Full);
+        let fx = fx(&BUSY, ChatLevel::Full);
         let read_only = fx.create("read-only").unwrap();
         let full = fx.create("full").unwrap();
         fx.send_with(&read_only, read_only.revision.0, &op())
@@ -3294,7 +3541,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn send_rate_limit_is_enforced_end_to_end() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let thread = fx.create("read-only").unwrap();
         for _ in 0..20 {
             // Invalid revisions still count as attempts, which is the point of the limit.
@@ -3306,11 +3553,12 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn subscribe_resumes_with_snapshot_then_deltas_then_message() {
-        let script = r#"cat >/dev/null
-printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"one "}}}'
+        let script = live(
+            r#"printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"one "}}}'
 sleep 2
-printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"two"}}}' '{"type":"result","result":"one two"}'"#;
-        let fx = fx(script, ChatLevel::Full);
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"two"}}}' '{"type":"result","result":"one two"}'"#,
+        );
+        let fx = fx(&script, ChatLevel::Full);
         let thread = fx.create("read-only").unwrap();
         let mut events = None;
         fx.run_as(
@@ -3372,7 +3620,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn subscribing_to_a_missing_or_deleted_thread_is_not_found() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let missing = fx.run(rpc(
             "chat.subscribe",
             json!({"threadId":"a".repeat(32),"after":null}),
@@ -3477,7 +3725,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn send_racing_a_lowering_is_stopped_after_commit() {
-        let fx = fx("cat >/dev/null\nsleep 60", ChatLevel::Full);
+        let fx = fx(&BUSY, ChatLevel::Full);
         let thread = fx.create("full").unwrap();
         let h = fx.chat.handle().unwrap();
         // The lowering lands after the request was gated and committed, before any kill snapshot.
@@ -3507,7 +3755,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn revocation_signals_stop_generations_and_origin_is_recorded() {
-        let fx = fx("cat >/dev/null\nsleep 60", ChatLevel::Full);
+        let fx = fx(&BUSY, ChatLevel::Full);
         let a = fx.create("read-only").unwrap();
         let b = fx.create("read-only").unwrap();
         let other = Grant {
@@ -3630,7 +3878,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn a_failing_audit_write_refuses_create_and_send() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let thread = fx.create("read-only").unwrap();
         // Make the audit file unwritable: a directory sits where the log must be.
         let path = fx.dir.join("chat/audit.jsonl");
@@ -3649,7 +3897,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn concurrent_provider_requests_share_one_probe() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let h = fx.chat.handle().unwrap();
         std::thread::scope(|scope| {
             for _ in 0..8 {
@@ -3664,7 +3912,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn a_panicking_service_restarts_on_the_next_call() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let old = fx.chat.handle().unwrap();
         // A job that panics when invoked takes the runtime future down with it.
         old.jobs
@@ -3683,7 +3931,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn a_delete_replay_never_touches_another_workspaces_thread() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let thread = fx.create("read-only").unwrap();
         let other = Scope {
             workspace: WorkspaceId::from_bytes([9; 16]).unwrap(),
@@ -3707,7 +3955,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn floors_bound_to_an_older_fence_never_disable_chat() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let h = fx.chat.handle().unwrap();
         let ws = String::from(fx.scope.workspace);
         let thread = fx.create("full").unwrap();
@@ -3755,7 +4003,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn a_send_committed_after_an_authorization_lock_is_stopped() {
-        let fx = fx("cat >/dev/null\nsleep 60", ChatLevel::Full);
+        let fx = fx(&BUSY, ChatLevel::Full);
         let thread = fx.create("read-only").unwrap();
         let h = fx.chat.handle().unwrap();
         let flag = h.ctx.lock_override.clone();
@@ -3854,10 +4102,12 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
         std::fs::write(
             fx.dir.join("bin/claude"),
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat > '{}'\n{}",
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n{}",
                 argv.display(),
-                stdin.display(),
-                HELLO.trim_start_matches("cat >/dev/null\n")
+                live(&format!(
+                    "printf '%s\\n' \"$line\" > '{}'\n{REPLY}",
+                    stdin.display()
+                ))
             ),
         )
         .unwrap();
@@ -3905,7 +4155,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn a_type_or_size_the_host_does_not_accept_is_refused_from_the_content() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let thread = fx.create("read-only").unwrap();
         let refused = |r: Result<ChatAttachment, RemoteError>| {
             assert_eq!(r.unwrap_err().code(), ErrorCode::InvalidArgument)
@@ -3935,7 +4185,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn only_a_grant_that_may_send_in_the_thread_uploads_and_a_thread_holds_ten() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let edit = fx.create("edit").unwrap();
         let read_only_grant = Grant {
             capabilities: ChatLevel::Send.ceiling().unwrap(),
@@ -3976,7 +4226,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn an_attachment_is_only_usable_in_its_own_thread() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let (mine, other) = (
             fx.create("read-only").unwrap(),
             fx.create("read-only").unwrap(),
@@ -4013,30 +4263,37 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
     }
 
     #[test]
-    fn a_send_without_files_gets_no_add_dir_and_never_the_shared_folder() {
+    fn a_send_without_files_never_gets_the_shared_folder() {
         let fx = fx("", ChatLevel::Full);
         let argv = fx.dir.join("argv.txt");
         std::fs::write(
             fx.dir.join("bin/claude"),
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n{HELLO}",
-                argv.display()
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n{}",
+                argv.display(),
+                *HELLO
             ),
         )
         .unwrap();
         let thread = fx.create("read-only").unwrap();
         fx.send_with(&thread, thread.revision.0, &op()).unwrap();
         fx.wait_idle();
-        assert!(
-            !std::fs::read_to_string(&argv)
-                .unwrap()
-                .contains("--add-dir")
-        );
+        // The warm process always gets this thread's folder, so later files need no restart.
+        let argv = std::fs::read_to_string(&argv).unwrap();
+        let own = fx
+            .dir
+            .join("chat/attach")
+            .join(String::from(thread.thread_id));
+        let dirs: Vec<_> = argv
+            .lines()
+            .filter(|l| l.starts_with("--add-dir"))
+            .collect();
+        assert_eq!(dirs, [format!("--add-dir={}", own.display())], "{argv}");
     }
 
     #[test]
     fn the_attachment_storage_has_a_ceiling_that_refuses_with_a_clear_code() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let thread = fx.create("read-only").unwrap();
         fx.chat
             .handle()
@@ -4062,7 +4319,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn uploads_survive_a_restart_and_stay_bound_to_their_thread() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let (mine, other) = (
             fx.create("read-only").unwrap(),
             fx.create("read-only").unwrap(),
@@ -4091,7 +4348,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn deleting_a_thread_deletes_its_attachment_files() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let thread = fx.create("read-only").unwrap();
         let sent = fx.upload(&fx.grant, &thread, "a.txt", b"sent").unwrap();
         fx.send_files(&thread, &[sent.attachment_id]).unwrap();
@@ -4174,7 +4431,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
     const SSE: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\ndata: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
 
     fn with_provider(port: u16) -> Fx {
-        let mut fx = fx(HELLO, ChatLevel::Full);
+        let mut fx = fx(&HELLO, ChatLevel::Full);
         let mut settings = settings::ChatSettings::default();
         settings.api_providers.push(settings::ApiProvider {
             instance_id: "mock".into(),
@@ -4299,10 +4556,16 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
     /// A Claude one-shot that rewrites `a.txt` and streams the recorded tool fixture (init with
     /// two `/` commands, reasoning, tool calls, usage, a session id).
     fn edit_fx() -> Fx {
-        let fx = fx(
-            "cat >/dev/null\nprintf 'new\\n' > a.txt\ncat \"$(dirname \"$0\")/stream.jsonl\"\n",
-            ChatLevel::Full,
-        );
+        // The warm process reports its commands in the reply to `initialize`.
+        let script = live("printf 'new\\n' > a.txt\ncat \"$(dirname \"$0\")/stream.jsonl\"")
+            .replacen(
+                "read -r init\n",
+                r#"read -r init
+printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"lomi-1","response":{"commands":[{"name":"compact"},{"name":"review"}]}}}'
+"#,
+                1,
+            );
+        let fx = fx(&script, ChatLevel::Full);
         let stream = include_str!("../../../lomi-chat/src/fixtures/claude-tools.jsonl").replace(
             "\"slash_commands\": []",
             "\"slash_commands\": [\"compact\", \"review\"]",
@@ -4502,7 +4765,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn rewind_returns_the_message_with_fresh_uploads_and_refuses_unsafe_cases() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let thread = fx.create("read-only").unwrap();
         let file = fx.upload(&fx.grant, &thread, "a.txt", b"abc").unwrap();
         fx.send_files(&thread, &[file.attachment_id]).unwrap();
@@ -4568,9 +4831,14 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
         // While a reply runs nothing is removed.
         std::fs::write(
             fx.dir.join("bin/claude"),
-            "#!/bin/sh\ncat >/dev/null\nsleep 3\nprintf '%s\\n' '{\"type\":\"result\",\"result\":\"late\"}'",
+            format!(
+                "#!/bin/sh\n{}",
+                live("sleep 3\nprintf '%s\\n' '{\"type\":\"result\",\"result\":\"late\"}'")
+            ),
         )
         .unwrap();
+        // The warm process would still run the old script.
+        fx.chat.running().unwrap().ctx.engine.forget_session(&t);
         let rev = fx.threads()[0].revision;
         let running = ChatThread {
             revision: DecimalU64(rev),
@@ -4588,7 +4856,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn a_cli_thread_moves_to_another_cli_and_replays_the_chat() {
-        let mut fx = fx(HELLO, ChatLevel::Full);
+        let mut fx = fx(&HELLO, ChatLevel::Full);
         let bin = fx.dir.join("bin/claude");
         fx.chat = Chat {
             root: Some(fx.dir.join("chat")),
@@ -4638,7 +4906,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
 
     #[test]
     fn every_parity_method_is_scoped_to_the_grant_workspace() {
-        let fx = fx(HELLO, ChatLevel::Full);
+        let fx = fx(&HELLO, ChatLevel::Full);
         let thread = fx.create("read-only").unwrap();
         let other = Scope {
             workspace: WorkspaceId::from_bytes([9; 16]).unwrap(),
@@ -4729,5 +4997,528 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
         assert!(serde_json::to_vec(&dto).unwrap().len() <= MESSAGE_JSON_BUDGET + 1024);
         let frame = ChatStreamFrame::Message { message: dto };
         assert!(serde_json::to_vec(&frame).unwrap().len() < lomi_remote_protocol::MAX_MESSAGE_LEN);
+    }
+
+    // ---- warm processes (stage B: one long-lived CLI process per thread) ----
+
+    const DELTA_FN: &str = r#"
+delta() {
+  printf '%s\n' "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"$1\"}}}"
+}
+result() {
+  printf '%s\n' '{"type":"result","result":"x"}'
+}
+"#;
+    /// Replies with its own pid, so a reply tells which process answered.
+    fn pid_fx(level: ChatLevel) -> Fx {
+        fx(
+            &format!("{DELTA_FN}{}", live("delta \"pid $$\"\nresult")),
+            level,
+        )
+    }
+
+    impl Fx {
+        fn engine(&self) -> Engine {
+            self.chat.running().unwrap().ctx.engine.clone()
+        }
+        fn send_now(&self, t: &ChatThread) -> Result<R, RemoteError> {
+            let id = tid(t);
+            let rev = self
+                .threads()
+                .into_iter()
+                .find(|x| x.thread_id == id)
+                .unwrap()
+                .revision;
+            self.send_with(t, rev, &op())
+        }
+        fn reply(&self, t: &ChatThread) -> ChatMessage {
+            self.messages(t).pop().unwrap()
+        }
+        fn warm(&self) -> Vec<String> {
+            self.engine().warm_threads()
+        }
+        fn watch(&self, t: &ChatThread) -> ChatSub {
+            let mut sub = None;
+            self.run_as(
+                &self.grant,
+                &self.scope,
+                rpc("chat.subscribe", json!({"threadId":tid(t),"after":null})),
+                &mut sub,
+            )
+            .unwrap();
+            sub.unwrap()
+        }
+        fn call(&self, method: &str, params: serde_json::Value) -> Result<R, RemoteError> {
+            self.run(rpc(method, params))
+        }
+    }
+    /// Polls `sub` until a frame matches; returns it.
+    fn frame_until(
+        sub: &ChatSub,
+        what: &str,
+        f: impl Fn(&ChatStreamFrame) -> bool,
+    ) -> ChatStreamFrame {
+        let start = Instant::now();
+        loop {
+            match sub.poll() {
+                Some(frame) if f(&frame) => return frame,
+                Some(_) => {}
+                None => {
+                    assert!(start.elapsed() < Duration::from_secs(10), "no {what}");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+    }
+    fn pending_activity(sub: &ChatSub) -> ChatActivity {
+        let ChatStreamFrame::Activity { activity, .. } = frame_until(sub, "prompt", |f| {
+            matches!(f, ChatStreamFrame::Activity { activity, .. }
+                if activity.approval.as_ref().is_some_and(|a| a.state == ChatApprovalState::Pending)
+                    || activity.question.as_ref().is_some_and(|q| q.state == ChatQuestionState::Pending))
+        }) else {
+            unreachable!()
+        };
+        activity
+    }
+    fn wait_state(sub: &ChatSub, state: ChatRunState) {
+        frame_until(
+            sub,
+            "run state",
+            |f| matches!(f, ChatStreamFrame::Thread { thread } if thread.run_state == state),
+        );
+    }
+    fn alive(pid: &str) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    #[test]
+    fn a_thread_keeps_one_warm_process_until_idle_delete_or_shutdown() {
+        let fx = pid_fx(ChatLevel::Full);
+        let t = fx.create("read-only").unwrap();
+        fx.send_now(&t).unwrap();
+        fx.wait_idle();
+        let first = fx.reply(&t).content.as_str().to_owned();
+        fx.send_now(&t).unwrap();
+        fx.wait_idle();
+        assert_eq!(
+            fx.reply(&t).content.as_str(),
+            first,
+            "the second send reuses the process"
+        );
+        assert_eq!(fx.warm(), [tid(&t)]);
+        // The idle reaper kills it; the next send starts (and resumes) a new one.
+        fx.engine().reap_idle(Duration::ZERO);
+        assert!(fx.warm().is_empty());
+        assert!(!alive(first.trim_start_matches("pid ")));
+        fx.send_now(&t).unwrap();
+        fx.wait_idle();
+        let second = fx.reply(&t).content.as_str().to_owned();
+        assert_ne!(second, first);
+        // Deleting the thread kills its process.
+        let rev = fx.threads()[0].revision;
+        fx.call(
+            "chat.thread.delete",
+            json!({"operationId":op(),"threadId":tid(&t),"expectedRevision":rev.to_string()}),
+        )
+        .unwrap();
+        assert!(fx.warm().is_empty());
+        assert!(!alive(second.trim_start_matches("pid ")));
+        // Host shutdown kills every warm process.
+        let u = fx.create("read-only").unwrap();
+        fx.send_now(&u).unwrap();
+        fx.wait_idle();
+        let pid = fx
+            .reply(&u)
+            .content
+            .as_str()
+            .trim_start_matches("pid ")
+            .to_owned();
+        assert!(alive(&pid));
+        fx.chat.shutdown();
+        let start = Instant::now();
+        while alive(&pid) {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "survived the Host"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn read_only_and_edit_threads_get_the_desktop_prompting_argv() {
+        let fx = fx("", ChatLevel::Full);
+        let out = fx.dir.join("argv.txt");
+        std::fs::write(
+            fx.dir.join("bin/claude"),
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\n{}",
+                out.display(),
+                *HELLO
+            ),
+        )
+        .unwrap();
+        let has = |argv: &str, pair: [&str; 2]| {
+            argv.lines()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|w| w == pair)
+        };
+        let t = fx.create("read-only").unwrap();
+        fx.send_now(&t).unwrap();
+        fx.wait_idle();
+        let argv = std::fs::read_to_string(&out).unwrap();
+        for pair in [
+            ["--input-format", "stream-json"],
+            ["--permission-prompt-tool", "stdio"],
+            ["--permission-mode", "plan"],
+            ["--disallowedTools", "Bash,Edit,Write,NotebookEdit"],
+        ] {
+            assert!(has(&argv, pair), "{pair:?} {argv}");
+        }
+        assert!(argv.contains("--restricted") && argv.contains("--strict-mcp-config"));
+        std::fs::remove_file(&out).unwrap();
+        let e = fx.create("edit").unwrap();
+        fx.send_now(&e).unwrap();
+        fx.wait_idle();
+        let argv = std::fs::read_to_string(&out).unwrap();
+        // Edits are accepted; anything else asks through `chat.respond`.
+        assert!(has(&argv, ["--permission-mode", "acceptEdits"]), "{argv}");
+        assert!(has(&argv, ["--permission-prompt-tool", "stdio"]), "{argv}");
+        assert!(!argv.contains("bypassPermissions") && !argv.contains("--restricted"));
+    }
+
+    #[test]
+    fn steer_joins_the_running_turn_and_is_refused_without_one() {
+        let body = format!(
+            r#"{DELTA_FN}read -r init
+read -r first
+delta one
+read -r steer
+printf '%s\n' "$steer" > "$(dirname "$0")/steer.txt"
+printf '%s\n' '{{"type":"user","isReplay":true,"message":{{"role":"user","content":"more"}}}}'
+delta two
+result
+read -r never
+"#
+        );
+        let fx = fx(&body, ChatLevel::Full);
+        let t = fx.create("read-only").unwrap();
+        let sub = fx.watch(&t);
+        fx.send_now(&t).unwrap();
+        frame_until(&sub, "delta", |f| {
+            matches!(f, ChatStreamFrame::Delta { .. })
+        });
+        let steer = |g: &Grant, text: &str| {
+            fx.run_as(
+                g,
+                &fx.scope,
+                rpc("chat.steer", json!({"threadId":tid(&t),"text":text})),
+                &mut None,
+            )
+        };
+        assert_eq!(
+            steer(&reader(), "x").unwrap_err().code(),
+            ErrorCode::ScopeDenied
+        );
+        assert!(matches!(steer(&fx.grant, TEXT).unwrap(), R::ChatSteer(_)));
+        fx.wait_idle();
+        let reply = fx.reply(&t);
+        assert_eq!(reply.content.as_str(), "one\n\ntwo");
+        assert_eq!(reply.activity.0[0].kind, ChatActivityKind::Notice);
+        let line = std::fs::read_to_string(fx.dir.join("bin/steer.txt")).unwrap();
+        assert!(
+            line.contains(r#""type":"user""#) && line.contains(TEXT),
+            "{line}"
+        );
+        // No turn: the client sends it as the next message instead.
+        assert_eq!(
+            steer(&fx.grant, "late").unwrap_err().code(),
+            ErrorCode::UnsupportedCapability
+        );
+        let audit = fx.audit();
+        assert!(audit.contains(r#""op":"steer""#) && !audit.contains(TEXT));
+    }
+
+    const ASK: &str = r#"
+*'"type":"user"'*)
+printf '%s\n' '{"type":"control_request","request_id":"Q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which color?","header":"Color","options":[{"label":"Red","description":"Pick red"},{"label":"Green","description":""}],"multiSelect":false}]},"tool_use_id":"toolu_Q"}}'
+read -r answer
+printf '%s\n' "$answer" > "$(dirname "$0")/answer.txt"
+delta done
+result
+;;"#;
+
+    #[test]
+    fn a_question_waits_and_is_answered_with_asked_ids_only() {
+        let body = format!(
+            "{DELTA_FN}read -r init\nwhile read -r line; do case \"$line\" in{ASK}\nesac; done\n"
+        );
+        let fx = fx(&body, ChatLevel::Full);
+        let t = fx.create("read-only").unwrap();
+        let sub = fx.watch(&t);
+        fx.send_now(&t).unwrap();
+        let activity = pending_activity(&sub);
+        let q = activity.question.unwrap();
+        assert_eq!(q.request_id.as_str(), "Q1");
+        let item = &q.items.0[0];
+        assert_eq!(
+            (
+                item.id.as_str(),
+                item.header.as_str(),
+                item.options.0[1].label.as_str()
+            ),
+            ("Which color?", "Color", "Green")
+        );
+        wait_state(&sub, ChatRunState::Waiting);
+        let listed = match fx
+            .call("chat.threads.list", json!({"cursor":null,"limit":50}))
+            .unwrap()
+        {
+            R::ChatThreadsList(r) => r.threads.0,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(listed[0].run_state, ChatRunState::Waiting);
+        let answer = |g: &Grant, id: &str, answers: serde_json::Value| {
+            fx.run_as(
+                g,
+                &fx.scope,
+                rpc(
+                    "chat.answer",
+                    json!({"threadId":tid(&t),"requestId":id,"answers":answers}),
+                ),
+                &mut None,
+            )
+        };
+        let green = json!([{"id":"Which color?","values":["Green"]}]);
+        assert_eq!(
+            answer(&reader(), "Q1", green.clone()).unwrap_err().code(),
+            ErrorCode::ScopeDenied
+        );
+        assert_eq!(
+            answer(&fx.grant, "Q1", json!([{"id":"Other?","values":["x"]}]))
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            answer(&fx.grant, "Q9", green.clone()).unwrap_err().code(),
+            ErrorCode::ResourceNotFound
+        );
+        assert!(matches!(
+            answer(&fx.grant, "Q1", green.clone()).unwrap(),
+            R::ChatAnswer(_)
+        ));
+        assert_eq!(
+            answer(&fx.grant, "Q1", green).unwrap_err().code(),
+            ErrorCode::ResourceNotFound
+        );
+        wait_state(&sub, ChatRunState::Idle);
+        let reply = fx.reply(&t);
+        let q = reply.activity.0[0].question.as_ref().unwrap();
+        assert_eq!(q.state, ChatQuestionState::Answered);
+        assert_eq!(
+            q.answers.as_ref().unwrap().0[0].values.0[0].as_str(),
+            "Green"
+        );
+        let sent = std::fs::read_to_string(fx.dir.join("bin/answer.txt")).unwrap();
+        assert!(sent.contains("Green"), "{sent}");
+        assert!(
+            !fx.audit().contains("Green"),
+            "answers never reach the audit log"
+        );
+    }
+
+    /// Asks to run `ls` on every user line and replies with what it was told.
+    const APPROVE: &str = r#"read -r init
+n=0
+while read -r line; do case "$line" in
+*'"type":"user"'*) n=$((n+1))
+printf '%s\n' "{\"type\":\"control_request\",\"request_id\":\"R$n\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"ls\"},\"permission_suggestions\":[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\"}],\"behavior\":\"allow\",\"destination\":\"session\"}],\"tool_use_id\":\"toolu_$n\"}}"
+read -r answer
+case "$answer" in
+*'"interrupt":true'*) ;;
+*'"behavior":"allow"'*) delta allowed; result;;
+*) delta denied; result;;
+esac
+;;
+*'"subtype":"interrupt"'*) printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true}'
+;;
+esac; done
+"#;
+
+    #[test]
+    fn approvals_are_allowed_denied_or_expire_with_the_turn() {
+        let fx = fx(&format!("{DELTA_FN}{APPROVE}"), ChatLevel::Full);
+        let t = fx.create("edit").unwrap();
+        let sub = fx.watch(&t);
+        let respond = |g: &Grant, id: &str, decision: &str| {
+            fx.run_as(
+                g,
+                &fx.scope,
+                rpc(
+                    "chat.respond",
+                    json!({"threadId":tid(&t),"requestId":id,"decision":decision}),
+                ),
+                &mut None,
+            )
+        };
+        let ask = |n: &str| {
+            fx.send_now(&t).unwrap();
+            let a = pending_activity(&sub);
+            let approval = a.approval.unwrap();
+            assert_eq!(
+                (approval.request_id.as_str(), approval.can_remember),
+                (n, true)
+            );
+            wait_state(&sub, ChatRunState::Waiting);
+        };
+        ask("R1");
+        // A grant that may only send to read-only threads cannot approve in an edit thread.
+        assert_eq!(
+            respond(&grant(ChatLevel::Send), "R1", "allow")
+                .unwrap_err()
+                .code(),
+            ErrorCode::ScopeDenied
+        );
+        assert!(matches!(
+            respond(&fx.grant, "R1", "allow").unwrap(),
+            R::ChatRespond(_)
+        ));
+        assert_eq!(
+            respond(&fx.grant, "R1", "deny").unwrap_err().code(),
+            ErrorCode::ResourceNotFound
+        );
+        fx.wait_idle();
+        let reply = fx.reply(&t);
+        assert_eq!(reply.content.as_str(), "allowed");
+        assert_eq!(
+            reply.activity.0[0].approval.as_ref().unwrap().state,
+            ChatApprovalState::Allowed
+        );
+        ask("R2");
+        respond(&fx.grant, "R2", "deny").unwrap();
+        fx.wait_idle();
+        let reply = fx.reply(&t);
+        assert_eq!(reply.content.as_str(), "denied");
+        assert_eq!(
+            reply.activity.0[0].approval.as_ref().unwrap().state,
+            ChatApprovalState::Denied
+        );
+        // Stopping the turn expires the prompt; the process answered the interrupt and stays.
+        ask("R3");
+        fx.call("chat.stop", json!({"threadId":tid(&t)})).unwrap();
+        let reply = fx.reply(&t);
+        assert_eq!(reply.state, ChatMessageState::Stopped);
+        assert_eq!(
+            reply.activity.0[0].approval.as_ref().unwrap().state,
+            ChatApprovalState::Expired
+        );
+        assert_eq!(
+            respond(&fx.grant, "R3", "allow").unwrap_err().code(),
+            ErrorCode::ResourceNotFound
+        );
+        assert_eq!(fx.warm(), [tid(&t)]);
+        let audit = fx.audit();
+        assert!(audit.contains(r#""decision":"allow""#) && audit.contains(r#""decision":"deny""#));
+    }
+
+    #[test]
+    fn stop_kills_a_process_that_ignores_the_interrupt() {
+        let fx = fx(
+            "read -r init\nread -r first\nexec sleep 60",
+            ChatLevel::Full,
+        );
+        let t = fx.create("read-only").unwrap();
+        fx.send_now(&t).unwrap();
+        let start = Instant::now();
+        fx.call("chat.stop", json!({"threadId":tid(&t)})).unwrap();
+        assert!(start.elapsed() < STOP_WAIT);
+        assert_eq!(fx.reply(&t).state, ChatMessageState::Stopped);
+        assert!(fx.warm().is_empty());
+    }
+
+    #[test]
+    fn warm_processes_are_bounded_per_host() {
+        let fx = pid_fx(ChatLevel::Full);
+        let threads: Vec<_> = (0..=chat_engine::HOST_MAX_LIVE)
+            .map(|_| fx.create("read-only").unwrap())
+            .collect();
+        let mut pids = Vec::new();
+        for t in &threads {
+            fx.send_now(t).unwrap();
+            fx.wait_idle();
+            pids.push(
+                fx.reply(t)
+                    .content
+                    .as_str()
+                    .trim_start_matches("pid ")
+                    .to_owned(),
+            );
+        }
+        // The longest-idle process made room for the last one.
+        let warm = fx.warm();
+        assert_eq!(warm.len(), chat_engine::HOST_MAX_LIVE);
+        assert!(!warm.contains(&tid(&threads[0])) && !alive(&pids[0]));
+        assert!(alive(pids.last().unwrap()));
+    }
+
+    #[test]
+    fn a_send_past_the_bound_fails_while_every_process_runs_a_turn() {
+        let fx = fx(&BUSY, ChatLevel::Full);
+        let threads: Vec<_> = (0..=chat_engine::HOST_MAX_LIVE)
+            .map(|_| fx.create("read-only").unwrap())
+            .collect();
+        let (last, running) = threads.split_last().unwrap();
+        for t in running {
+            fx.send_now(t).unwrap();
+        }
+        let start = Instant::now();
+        while fx.warm().len() < running.len() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        fx.send_now(last).unwrap();
+        let start = Instant::now();
+        let failed = loop {
+            let reply = fx.reply(last);
+            if reply.state == ChatMessageState::Failed {
+                break reply;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(
+            failed
+                .error
+                .as_ref()
+                .is_some_and(|e| e.as_str().contains("Too many chats")),
+            "{failed:?}"
+        );
+        for t in running {
+            fx.call("chat.stop", json!({"threadId":tid(t)})).unwrap();
+        }
+    }
+
+    #[test]
+    fn lowering_access_also_kills_idle_warm_processes_above_the_level() {
+        let fx = pid_fx(ChatLevel::Full);
+        let (low, high) = (fx.create("read-only").unwrap(), fx.create("edit").unwrap());
+        for t in [&low, &high] {
+            fx.send_now(t).unwrap();
+            fx.wait_idle();
+        }
+        assert_eq!(fx.warm().len(), 2);
+        fx.chat
+            .enforce_level(fx.scope.workspace, ChatLevel::Send, 6);
+        let start = Instant::now();
+        while fx.warm().len() != 1 {
+            assert!(start.elapsed() < Duration::from_secs(5), "{:?}", fx.warm());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(fx.warm(), [tid(&low)]);
     }
 }

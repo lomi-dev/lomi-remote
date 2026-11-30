@@ -590,6 +590,18 @@ export type RpcCall =
       params: ChatThreadFilesParams;
     }
   | {
+      method: "chat.steer";
+      params: ChatSteerParams;
+    }
+  | {
+      method: "chat.answer";
+      params: ChatAnswerParams;
+    }
+  | {
+      method: "chat.respond";
+      params: ChatRespondParams;
+    }
+  | {
       method: "operation.status";
       params: OperationStatusParams;
     }
@@ -656,6 +668,20 @@ export type ChatPath = string;
  * @maxItems 2000
  */
 export type BoundedList10 = ChatPath[];
+export type ChatActivityText = string;
+/**
+ * @maxItems 16
+ */
+export type BoundedList12 = ChatActivityText[];
+/**
+ * @maxItems 16
+ */
+export type BoundedList11 = ChatAnswer[];
+export type ChatActivityId = string;
+/**
+ * Answer to a tool-permission prompt (`chat.respond`).
+ */
+export type ChatDecision = ("allow" | "deny") | "allow_session";
 export type RequestId = string;
 export type RequestKind = "request";
 export type ApplicationMajor = 2;
@@ -1165,6 +1191,24 @@ export interface ChatThreadCommandsParams {
   threadId?: ChatThreadId | null;
 }
 export interface ChatThreadFilesParams {
+  threadId: ChatThreadId;
+}
+export interface ChatSteerParams {
+  text: ChatText;
+  threadId: ChatThreadId;
+}
+export interface ChatAnswerParams {
+  answers?: BoundedList11 | null;
+  requestId: ChatActivityId;
+  threadId: ChatThreadId;
+}
+export interface ChatAnswer {
+  id: ChatActivityText;
+  values: BoundedList12;
+}
+export interface ChatRespondParams {
+  decision: ChatDecision;
+  requestId: ChatActivityId;
   threadId: ChatThreadId;
 }
 export interface OperationStatusParams {

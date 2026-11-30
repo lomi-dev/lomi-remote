@@ -249,6 +249,41 @@ pub enum ChatRewindContext {
 /// Most attachments one message carries (the desktop limit).
 pub const CHAT_ATTACHMENTS_MAX: usize = 10;
 
+/// Run state of a thread: `waiting` while a tool-permission prompt or a question is pending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatRunState {
+    Idle,
+    Running,
+    Waiting,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatApprovalState {
+    Pending,
+    Allowed,
+    Denied,
+    /// The turn ended (stop, failure) before an answer.
+    Expired,
+}
+/// Answer to a tool-permission prompt (`chat.respond`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatDecision {
+    Allow,
+    /// Also allow it for the rest of the CLI session; only when `canRemember`.
+    AllowSession,
+    Deny,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatQuestionState {
+    Pending,
+    Answered,
+    Declined,
+    Expired,
+}
+
 dto!(ChatModel {
     model_id: ChatModelId,
     name: ChatName
@@ -275,7 +310,8 @@ dto!(ChatThread {
     revision: DecimalU64,
     created_ms: DecimalU64,
     updated_ms: DecimalU64,
-    streaming: bool
+    streaming: bool,
+    run_state: ChatRunState
 });
 // `mime` is the type the Host detected from the content, never the one the client claimed.
 dto!(ChatAttachment {
@@ -290,6 +326,39 @@ dto!(ChatActivityDiff {
     before: Option<ChatActivityText>,
     after: ChatActivityText
 });
+// A tool-permission prompt of a running turn; answered with `chat.respond`.
+dto!(ChatApproval {
+    request_id: ChatActivityId,
+    state: ChatApprovalState,
+    can_remember: bool
+});
+dto!(ChatQuestionOption {
+    label: ChatActivityText,
+    description: ChatActivityText
+});
+// `id` keys the answer (Claude has no ids: it is the question text). A `secret` answer
+// reaches the CLI but is never stored or echoed back.
+dto!(ChatQuestionItem {
+    id: ChatActivityText,
+    header: ChatActivityText,
+    question: ChatActivityText,
+    options: BoundedList<ChatQuestionOption, 16>,
+    multi_select: bool,
+    allow_other: bool,
+    secret: bool
+});
+// Chosen option labels or free text of one question item.
+dto!(ChatAnswer {
+    id: ChatActivityText,
+    values: BoundedList<ChatActivityText, 16>
+});
+// A question the agent asked (`AskUserQuestion`, Codex `requestUserInput`); answered with `chat.answer`.
+dto!(ChatQuestion {
+    request_id: ChatActivityId,
+    items: BoundedList<ChatQuestionItem, 16>,
+    state: ChatQuestionState,
+    answers: Option<BoundedList<ChatAnswer, 16>>
+});
 // One tool call or reasoning block of a CLI turn; `at` is the UTF-16 offset into the
 // message content where it happened. Upserted by `id`.
 dto!(ChatActivity {
@@ -299,7 +368,9 @@ dto!(ChatActivity {
     status: ChatActivityStatus,
     at: DecimalU64,
     detail: Option<ChatActivityText>,
-    diff: Option<ChatActivityDiff>
+    diff: Option<ChatActivityDiff>,
+    approval: Option<ChatApproval>,
+    question: Option<ChatQuestion>
 });
 // Cost in millionths of a US dollar, so the DTO stays integral.
 dto!(ChatUsage {
@@ -487,6 +558,25 @@ dto!(ChatSendResult {
 dto!(ChatStopParams {
     thread_id: ChatThreadId
 });
+// Adds `text` to the running turn (Claude, Codex). UNSUPPORTED_CAPABILITY: nothing took it
+// (no turn, or an agent that cannot steer), so the client sends it after the turn instead;
+// OUTCOME_UNKNOWN: it may have reached the CLI, so it must not be sent again.
+dto!(ChatSteerParams {
+    thread_id: ChatThreadId,
+    text: ChatText
+});
+// `answers: null` declines the question. Only asked item ids are accepted.
+dto!(ChatAnswerParams {
+    thread_id: ChatThreadId,
+    request_id: ChatActivityId,
+    answers: Option<BoundedList<ChatAnswer, 16>>
+});
+dto!(ChatRespondParams {
+    thread_id: ChatThreadId,
+    request_id: ChatActivityId,
+    decision: ChatDecision
+});
+dto!(ChatAck {});
 
 dto!(ChatTurnDiffParams {
     thread_id: ChatThreadId,
@@ -555,9 +645,18 @@ pub fn is_chat_mutation(method: Method) -> bool {
 }
 
 /// Chat calls with an effect a deadline may leave unknown (`OUTCOME_UNKNOWN`): the
-/// idempotent mutations plus undo and rewind, which are guarded by turn and revision state.
+/// idempotent mutations, undo and rewind (guarded by turn and revision state), and what a
+/// running turn takes: steer, answer and respond.
 pub fn is_chat_effect(method: Method) -> bool {
-    is_chat_mutation(method) || matches!(method, Method::ChatTurnUndo | Method::ChatThreadRewind)
+    is_chat_mutation(method)
+        || matches!(
+            method,
+            Method::ChatTurnUndo
+                | Method::ChatThreadRewind
+                | Method::ChatSteer
+                | Method::ChatAnswer
+                | Method::ChatRespond
+        )
 }
 
 /// Kind 6 stream frames. Snapshot and delta frames must fit one plaintext frame
@@ -659,7 +758,7 @@ mod tests {
     fn thread() -> serde_json::Value {
         json!({"threadId":TID,"kind":"cli","providerId":"claude","model":"m","title":"t",
             "effort":null,"permissions":"read-only","workspaceMode":"private",
-            "revision":"1","createdMs":"1","updatedMs":"2","streaming":false})
+            "revision":"1","createdMs":"1","updatedMs":"2","streaming":false,"runState":"idle"})
     }
     fn message(content: &str) -> serde_json::Value {
         json!({"messageId":TID,"seq":"1","role":"assistant","content":content,"truncated":false,"state":"streaming",
@@ -840,7 +939,8 @@ mod tests {
     #[test]
     fn activity_frames_and_message_extras_round_trip() {
         let activity = json!({"id":"toolu_1","kind":"edit","title":"Edit a.rs","status":"completed",
-            "at":"12","detail":null,"diff":{"path":"a.rs","before":null,"after":"x"}});
+            "at":"12","detail":null,"diff":{"path":"a.rs","before":null,"after":"x"},
+            "approval":{"requestId":"R1","state":"allowed","canRemember":true},"question":null});
         let frame = json!({"type":"activity","messageId":TID,"activity":activity});
         let decoded = decode_chat_frame(frame.to_string().as_bytes()).unwrap();
         assert_eq!(serde_json::to_value(&decoded).unwrap(), frame);
@@ -856,6 +956,45 @@ mod tests {
         assert_eq!(serde_json::to_value(&parsed).unwrap(), m);
         m["errorKind"] = json!("teapot");
         assert!(serde_json::from_value::<ChatMessage>(m).is_err());
+        let question = json!({"requestId":"Q1","state":"answered","items":[{"id":"Color?","header":"Color",
+            "question":"Color?","options":[{"label":"Red","description":""}],"multiSelect":false,
+            "allowOther":true,"secret":false}],"answers":[{"id":"Color?","values":["Red"]}]});
+        let mut asked = activity.clone();
+        asked["kind"] = json!("question");
+        asked["approval"] = json!(null);
+        asked["question"] = question;
+        let parsed: ChatActivity = serde_json::from_value(asked.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), asked);
+    }
+
+    #[test]
+    fn turn_input_methods_need_chat_send_and_validate_their_params() {
+        let send = crate::required_capabilities("chat.send");
+        for m in ["chat.steer", "chat.answer", "chat.respond"] {
+            assert_eq!(crate::required_capabilities(m), send, "{m}");
+            assert!(is_chat_effect(Method::parse(m).unwrap()), "{m}");
+        }
+        assert!(request("chat.steer", json!({"threadId":TID,"text":"more"})).is_ok());
+        assert!(request("chat.steer", json!({"threadId":TID,"text":""})).is_err());
+        let answer = |answers| {
+            request(
+                "chat.answer",
+                json!({"threadId":TID,"requestId":"Q1","answers":answers}),
+            )
+        };
+        assert!(answer(json!([{"id":"Color?","values":["Red"]}])).is_ok());
+        assert!(answer(json!(null)).is_ok());
+        assert!(answer(json!([{"id":"Color?","values":"Red"}])).is_err());
+        let respond = |d| {
+            request(
+                "chat.respond",
+                json!({"threadId":TID,"requestId":"R1","decision":d}),
+            )
+        };
+        for d in ["allow", "allow_session", "deny"] {
+            assert!(respond(d).is_ok(), "{d}");
+        }
+        assert!(respond("always").is_err());
     }
 
     #[test]

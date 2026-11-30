@@ -38,6 +38,79 @@
       "maxItems": 2000,
       "type": "array"
     },
+    "BoundedList6": {
+      "items": {
+        "$ref": "#/$defs/ChatAnswer"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
+    "BoundedList7": {
+      "items": {
+        "$ref": "#/$defs/ChatActivityText"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
+    "ChatActivityId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u0008\\u000B-\\u001F\\u007F-\\u009F]"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 256
+    },
+    "ChatActivityText": {
+      "maxLength": 16384,
+      "not": {
+        "pattern": "\\u0000"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 16384
+    },
+    "ChatAnswer": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ChatActivityText"
+        },
+        "values": {
+          "$ref": "#/$defs/BoundedList7"
+        }
+      },
+      "required": [
+        "id",
+        "values"
+      ],
+      "type": "object"
+    },
+    "ChatAnswerParams": {
+      "additionalProperties": false,
+      "properties": {
+        "answers": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundedList6"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requestId": {
+          "$ref": "#/$defs/ChatActivityId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ChatThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "requestId"
+      ],
+      "type": "object"
+    },
     "ChatAttachmentBeginParams": {
       "additionalProperties": false,
       "properties": {
@@ -76,6 +149,23 @@
       "pattern": "^[A-Za-z0-9_-]+$",
       "type": "string",
       "x-lomi-maxUtf8Bytes": 256
+    },
+    "ChatDecision": {
+      "description": "Answer to a tool-permission prompt (`chat.respond`).",
+      "oneOf": [
+        {
+          "enum": [
+            "allow",
+            "deny"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "allow_session",
+          "description": "Also allow it for the rest of the CLI session; only when `canRemember`.",
+          "type": "string"
+        }
+      ]
     },
     "ChatEffort": {
       "maxLength": 16,
@@ -145,6 +235,26 @@
       "additionalProperties": false,
       "type": "object"
     },
+    "ChatRespondParams": {
+      "additionalProperties": false,
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/ChatDecision"
+        },
+        "requestId": {
+          "$ref": "#/$defs/ChatActivityId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ChatThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "requestId",
+        "decision"
+      ],
+      "type": "object"
+    },
     "ChatSendParams": {
       "additionalProperties": false,
       "properties": {
@@ -170,6 +280,22 @@
         "expectedRevision",
         "text",
         "attachments"
+      ],
+      "type": "object"
+    },
+    "ChatSteerParams": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/ChatText"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ChatThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "text"
       ],
       "type": "object"
     },
@@ -2355,6 +2481,57 @@
             },
             "params": {
               "$ref": "#/$defs/ChatThreadFilesParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.steer",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatSteerParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.answer",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatAnswerParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.respond",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatRespondParams"
             }
           },
           "required": [

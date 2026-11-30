@@ -643,7 +643,7 @@ impl Fx {
         let claude = bin.join("claude");
         fs::write(
             &claude,
-            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}}' '{\"type\":\"result\",\"result\":\"hello\"}'\n",
+            "#!/bin/sh\nread -r init\nwhile read -r line; do case \"$line\" in *'\"type\":\"user\"'*) printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}}' '{\"type\":\"result\",\"result\":\"hello\"}' ;; esac; done\n",
         )
         .unwrap();
         fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
@@ -815,7 +815,7 @@ fn directory_lists_chat_sessions_and_follows_their_state_without_content() {
     // a slow CLI keeps the run "generating" long enough to see it
     fs::write(
         fx._dir.0.join("bin/claude"),
-        "#!/bin/sh\ncat >/dev/null\nsleep 2\nprintf '%s\\n' '{\"type\":\"result\",\"result\":\"done\"}'\n",
+        "#!/bin/sh\nread -r init\nwhile read -r line; do case \"$line\" in *'\"type\":\"user\"'*) [ -f \"$(dirname \"$0\")/fail\" ] && exit 3; sleep 2; printf '%s\\n' '{\"type\":\"result\",\"result\":\"done\"}' ;; esac; done\n",
     )
     .unwrap();
     let mut obs = fx.observer();
@@ -891,11 +891,8 @@ fn directory_lists_chat_sessions_and_follows_their_state_without_content() {
             json!({"method": "chat.threads.list", "params": {"cursor": null, "limit": 50}}),
         )
     };
-    fs::write(
-        fx._dir.0.join("bin/claude"),
-        "#!/bin/sh\ncat >/dev/null\nexit 3\n",
-    )
-    .unwrap();
+    // The warm CLI process fails its next turn.
+    fs::write(fx._dir.0.join("bin/fail"), "").unwrap();
     let revision = list(&mut ctl, "list")["result"]["params"]["threads"][0]["revision"].clone();
     let sent = ctl.request(
         0,

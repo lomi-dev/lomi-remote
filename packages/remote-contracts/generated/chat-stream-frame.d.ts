@@ -48,10 +48,28 @@ export type ChatMessageState =
   "committed" | "dispatching" | "streaming" | "completed" | "stopped" | "failed" | "interrupted";
 export type DecimalU64 = string;
 export type ChatStreamText = string;
-export type ChatActivityText = string;
 export type ChatActivityId = string;
+export type ChatApprovalState = ("pending" | "allowed" | "denied") | "expired";
+export type ChatActivityText = string;
 export type ChatActivityKind =
   "reasoning" | "read" | "edit" | "search" | "execute" | "fetch" | "agent" | "notice" | "question" | "other";
+/**
+ * @maxItems 16
+ */
+export type BoundedList6 = ChatActivityText[];
+/**
+ * @maxItems 16
+ */
+export type BoundedList5 = ChatAnswer[];
+/**
+ * @maxItems 16
+ */
+export type BoundedList4 = ChatQuestionOption[];
+/**
+ * @maxItems 16
+ */
+export type BoundedList3 = ChatQuestionItem[];
+export type ChatQuestionState = "pending" | "answered" | "declined" | "expired";
 export type ChatActivityStatus = "running" | "completed" | "failed";
 /**
  * @maxItems 500
@@ -70,7 +88,7 @@ export type ChatChangeStatus = "added" | "modified" | "deleted" | "renamed";
 /**
  * @maxItems 2000
  */
-export type BoundedList3 = ChatFileChange[];
+export type BoundedList7 = ChatFileChange[];
 export type ChatMessageContent = string;
 export type DisplayText = string;
 /**
@@ -84,6 +102,10 @@ export type ChatStopReason = string;
 export type ChatEffort = string;
 export type ChatKind = "api" | "cli";
 export type ChatPermissions = "read-only" | "edit" | "full";
+/**
+ * Run state of a thread: `waiting` while a tool-permission prompt or a question is pending.
+ */
+export type ChatRunState = "idle" | "running" | "waiting";
 export type ChatThreadId = string;
 export type ChatTitle = string;
 export type ChatWorkspaceMode = "project" | "private";
@@ -120,18 +142,48 @@ export interface ChatMessage {
   usage?: ChatUsage | null;
 }
 export interface ChatActivity {
+  approval?: ChatApproval | null;
   at: DecimalU64;
   detail?: ChatActivityText | null;
   diff?: ChatActivityDiff | null;
   id: ChatActivityId;
   kind: ChatActivityKind;
+  question?: ChatQuestion | null;
   status: ChatActivityStatus;
   title: ChatActivityText;
+}
+export interface ChatApproval {
+  canRemember: boolean;
+  requestId: ChatActivityId;
+  state: ChatApprovalState;
 }
 export interface ChatActivityDiff {
   after: ChatActivityText;
   before?: ChatActivityText | null;
   path: ChatActivityText;
+}
+export interface ChatQuestion {
+  answers?: BoundedList5 | null;
+  items: BoundedList3;
+  requestId: ChatActivityId;
+  state: ChatQuestionState;
+}
+export interface ChatAnswer {
+  id: ChatActivityText;
+  values: BoundedList6;
+}
+export interface ChatQuestionItem {
+  allowOther: boolean;
+  header: ChatActivityText;
+  id: ChatActivityText;
+  multiSelect: boolean;
+  options: BoundedList4;
+  question: ChatActivityText;
+  secret: boolean;
+}
+export interface ChatQuestionOption {
+  description: ChatActivityText;
+  label: ChatActivityText;
 }
 export interface ChatAttachment {
   attachmentId: ChatAttachmentId;
@@ -141,7 +193,7 @@ export interface ChatAttachment {
   size: DecimalU64;
 }
 export interface ChatTurnChanges {
-  files: BoundedList3;
+  files: BoundedList7;
   undone: boolean;
 }
 export interface ChatFileChange {
@@ -167,6 +219,7 @@ export interface ChatThread {
   permissions: ChatPermissions;
   providerId: ChatProviderId;
   revision: DecimalU64;
+  runState: ChatRunState;
   streaming: boolean;
   threadId: ChatThreadId;
   title: ChatTitle;

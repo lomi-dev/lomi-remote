@@ -229,6 +229,18 @@ export type RpcResult =
       params: ChatThreadFilesResult;
     }
   | {
+      method: "chat.steer";
+      params: ChatAck;
+    }
+  | {
+      method: "chat.answer";
+      params: ChatAck;
+    }
+  | {
+      method: "chat.respond";
+      params: ChatAck;
+    }
+  | {
       method: "operation.status";
       params: OperationReceipt;
     }
@@ -347,6 +359,9 @@ export type Method =
   | "chat.thread.rewind"
   | "chat.thread.commands"
   | "chat.thread.files"
+  | "chat.steer"
+  | "chat.answer"
+  | "chat.respond"
   | "operation.status"
   | "operation.cancel";
 export type OperationParameterHash = string;
@@ -458,6 +473,10 @@ export type ChatProviderId = string;
 export type BoundedList13 = ChatProvider[];
 export type ChatCursor = string;
 export type ChatPermissions = "read-only" | "edit" | "full";
+/**
+ * Run state of a thread: `waiting` while a tool-permission prompt or a question is pending.
+ */
+export type ChatRunState = "idle" | "running" | "waiting";
 export type ChatThreadId = string;
 export type ChatTitle = string;
 export type ChatWorkspaceMode = "project" | "private";
@@ -465,10 +484,28 @@ export type ChatWorkspaceMode = "project" | "private";
  * @maxItems 200
  */
 export type BoundedList16 = ChatThread[];
-export type ChatActivityText = string;
 export type ChatActivityId = string;
+export type ChatApprovalState = ("pending" | "allowed" | "denied") | "expired";
+export type ChatActivityText = string;
 export type ChatActivityKind =
   "reasoning" | "read" | "edit" | "search" | "execute" | "fetch" | "agent" | "notice" | "question" | "other";
+/**
+ * @maxItems 16
+ */
+export type BoundedList23 = ChatActivityText[];
+/**
+ * @maxItems 16
+ */
+export type BoundedList22 = ChatAnswer[];
+/**
+ * @maxItems 16
+ */
+export type BoundedList21 = ChatQuestionOption[];
+/**
+ * @maxItems 16
+ */
+export type BoundedList20 = ChatQuestionItem[];
+export type ChatQuestionState = "pending" | "answered" | "declined" | "expired";
 export type ChatActivityStatus = "running" | "completed" | "failed";
 /**
  * @maxItems 500
@@ -486,7 +523,7 @@ export type ChatChangeStatus = "added" | "modified" | "deleted" | "renamed";
 /**
  * @maxItems 2000
  */
-export type BoundedList20 = ChatFileChange[];
+export type BoundedList24 = ChatFileChange[];
 export type ChatMessageContent = string;
 /**
  * Class of the error of a failed reply.
@@ -504,7 +541,7 @@ export type BoundedList17 = ChatMessage[];
 /**
  * @maxItems 2000
  */
-export type BoundedList21 = ChatPath[];
+export type BoundedList25 = ChatPath[];
 /**
  * How the agent regains the kept conversation after a rewind.
  */
@@ -512,11 +549,11 @@ export type ChatRewindContext = "api" | "native" | "fresh" | "replay";
 /**
  * @maxItems 256
  */
-export type BoundedList22 = ChatCommand[];
+export type BoundedList26 = ChatCommand[];
 /**
  * @maxItems 20000
  */
-export type BoundedList23 = ChatPath[];
+export type BoundedList27 = ChatPath[];
 export type ApplicationMajor = 2;
 export type ErrorCode =
   | "INVALID_ARGUMENT"
@@ -795,6 +832,7 @@ export interface ChatThread {
   permissions: ChatPermissions;
   providerId: ChatProviderId;
   revision: DecimalU64;
+  runState: ChatRunState;
   streaming: boolean;
   threadId: ChatThreadId;
   title: ChatTitle;
@@ -827,18 +865,48 @@ export interface ChatMessage {
   usage?: ChatUsage | null;
 }
 export interface ChatActivity {
+  approval?: ChatApproval | null;
   at: DecimalU64;
   detail?: ChatActivityText | null;
   diff?: ChatActivityDiff | null;
   id: ChatActivityId;
   kind: ChatActivityKind;
+  question?: ChatQuestion | null;
   status: ChatActivityStatus;
   title: ChatActivityText;
+}
+export interface ChatApproval {
+  canRemember: boolean;
+  requestId: ChatActivityId;
+  state: ChatApprovalState;
 }
 export interface ChatActivityDiff {
   after: ChatActivityText;
   before?: ChatActivityText | null;
   path: ChatActivityText;
+}
+export interface ChatQuestion {
+  answers?: BoundedList22 | null;
+  items: BoundedList20;
+  requestId: ChatActivityId;
+  state: ChatQuestionState;
+}
+export interface ChatAnswer {
+  id: ChatActivityText;
+  values: BoundedList23;
+}
+export interface ChatQuestionItem {
+  allowOther: boolean;
+  header: ChatActivityText;
+  id: ChatActivityText;
+  multiSelect: boolean;
+  options: BoundedList21;
+  question: ChatActivityText;
+  secret: boolean;
+}
+export interface ChatQuestionOption {
+  description: ChatActivityText;
+  label: ChatActivityText;
 }
 export interface ChatAttachment {
   attachmentId: ChatAttachmentId;
@@ -848,7 +916,7 @@ export interface ChatAttachment {
   size: DecimalU64;
 }
 export interface ChatTurnChanges {
-  files: BoundedList20;
+  files: BoundedList24;
   undone: boolean;
 }
 export interface ChatFileChange {
@@ -884,20 +952,20 @@ export interface ChatTurnDiffResult {
   truncated: boolean;
 }
 export interface ChatTurnUndoResult {
-  restored: BoundedList21;
-  skipped: BoundedList21;
+  restored: BoundedList25;
+  skipped: BoundedList25;
   thread: ChatThread;
 }
 export interface ChatThreadRewindResult {
   attachments: BoundedList18;
   context: ChatRewindContext;
-  restored: BoundedList21;
-  skipped: BoundedList21;
+  restored: BoundedList25;
+  skipped: BoundedList25;
   text: ChatMessageContent;
   thread: ChatThread;
 }
 export interface ChatThreadCommandsResult {
-  commands: BoundedList22;
+  commands: BoundedList26;
 }
 export interface ChatCommand {
   argumentHint: ChatActivityText;
@@ -905,9 +973,10 @@ export interface ChatCommand {
   name: ChatName;
 }
 export interface ChatThreadFilesResult {
-  files: BoundedList23;
+  files: BoundedList27;
   truncated: boolean;
 }
+export interface ChatAck {}
 export interface RemoteError {
   code: ErrorCode;
   details: ErrorDetails;

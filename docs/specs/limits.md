@@ -96,6 +96,7 @@ A limit not found in code is not listed.
 | Attachment size by type: image / PDF / text | 10 MB / 20 MB / 512 KB | `lomi-chat/src/attachments.rs:7-9` |
 | Upload stream payload / chunk | 8 MiB / 32 KiB | `lomi-remote-protocol/src/tunnel.rs:837-839` |
 | Attachments per profile | 2 GiB | `lomi-host/src/unix/remote_chat.rs:43` |
+| Warm CLI processes per Host / idle kill / stop grace | 8 / 10 min / 5 s | `lomi-chat/src/engine.rs` (`HOST_MAX_LIVE`, `SESSION_IDLE`, `INTERRUPT_WAIT`) |
 | Inline rpc result before `transfer` | 16 KiB | `lomi-remote-protocol/src/tunnel.rs:835` |
 | File preview / list page | 1 MiB / 200 entries | `lomi-remote-protocol/src/limits.rs:11-12` |
 | Push events: queue / per minute / age | 16 / 12 / 60 s | `lomi-host-http/src/push.rs:16-19` |

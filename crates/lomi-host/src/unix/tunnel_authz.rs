@@ -267,6 +267,9 @@ pub(super) fn needs_control(method: Method) -> bool {
         | Method::ChatThreadRewind
         // Read-only, but it serves the composer and carries `chat.send` like every such call.
         | Method::ChatThreadFiles
+        | Method::ChatSteer
+        | Method::ChatAnswer
+        | Method::ChatRespond
         | Method::OperationCancel => true,
     }
 }
@@ -323,7 +326,10 @@ pub(super) fn call_workspace(call: &RpcCall) -> Option<&WorkspaceId> {
         | ChatTurnUndo(_)
         | ChatThreadRewind(_)
         | ChatThreadCommands(_)
-        | ChatThreadFiles(_) => return None,
+        | ChatThreadFiles(_)
+        | ChatSteer(_)
+        | ChatAnswer(_)
+        | ChatRespond(_) => return None,
     })
 }
 

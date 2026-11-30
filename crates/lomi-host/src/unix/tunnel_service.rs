@@ -624,6 +624,9 @@ fn is_chat(call: &RpcCall) -> bool {
             | ChatThreadRewind(_)
             | ChatThreadCommands(_)
             | ChatThreadFiles(_)
+            | ChatSteer(_)
+            | ChatAnswer(_)
+            | ChatRespond(_)
     )
 }
 fn files_context(call: &RpcCall) -> Option<&WorkspaceContext> {
@@ -848,10 +851,14 @@ fn rpc_call(ctx: &Ctx, envelope: &RpcEnvelope, bulk: &mut Option<Vec<u8>>) -> Ou
             RpcCall::ChatSend(p) => Some(p.thread_id),
             RpcCall::ChatTurnUndo(p) => Some(p.thread_id),
             RpcCall::ChatThreadRewind(p) => Some(p.thread_id),
+            RpcCall::ChatSteer(p) => Some(p.thread_id),
+            RpcCall::ChatAnswer(p) => Some(p.thread_id),
+            RpcCall::ChatRespond(p) => Some(p.thread_id),
             _ => None,
         };
         if let Some(id) = effect_thread {
-            // The thread's own mode decides the consent needed to send, undo or rewind.
+            // The thread's own mode decides the consent needed to send, undo, rewind or
+            // feed a running turn (steer, answer, approve).
             let thread = coordinator
                 .chat
                 .local_threads(workspace)?

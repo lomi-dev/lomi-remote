@@ -16,6 +16,34 @@
     },
     "BoundedList3": {
       "items": {
+        "$ref": "#/$defs/ChatQuestionItem"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
+    "BoundedList4": {
+      "items": {
+        "$ref": "#/$defs/ChatQuestionOption"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
+    "BoundedList5": {
+      "items": {
+        "$ref": "#/$defs/ChatAnswer"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
+    "BoundedList6": {
+      "items": {
+        "$ref": "#/$defs/ChatActivityText"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
+    "BoundedList7": {
+      "items": {
         "$ref": "#/$defs/ChatFileChange"
       },
       "maxItems": 2000,
@@ -24,6 +52,16 @@
     "ChatActivity": {
       "additionalProperties": false,
       "properties": {
+        "approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatApproval"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "at": {
           "$ref": "#/$defs/DecimalU64"
         },
@@ -52,6 +90,16 @@
         },
         "kind": {
           "$ref": "#/$defs/ChatActivityKind"
+        },
+        "question": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatQuestion"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "status": {
           "$ref": "#/$defs/ChatActivityStatus"
@@ -134,6 +182,59 @@
       },
       "type": "string",
       "x-lomi-maxUtf8Bytes": 16384
+    },
+    "ChatAnswer": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ChatActivityText"
+        },
+        "values": {
+          "$ref": "#/$defs/BoundedList6"
+        }
+      },
+      "required": [
+        "id",
+        "values"
+      ],
+      "type": "object"
+    },
+    "ChatApproval": {
+      "additionalProperties": false,
+      "properties": {
+        "canRemember": {
+          "type": "boolean"
+        },
+        "requestId": {
+          "$ref": "#/$defs/ChatActivityId"
+        },
+        "state": {
+          "$ref": "#/$defs/ChatApprovalState"
+        }
+      },
+      "required": [
+        "requestId",
+        "state",
+        "canRemember"
+      ],
+      "type": "object"
+    },
+    "ChatApprovalState": {
+      "oneOf": [
+        {
+          "enum": [
+            "pending",
+            "allowed",
+            "denied"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "expired",
+          "description": "The turn ended (stop, failure) before an answer.",
+          "type": "string"
+        }
+      ]
     },
     "ChatAttachment": {
       "additionalProperties": false,
@@ -449,10 +550,110 @@
       "type": "string",
       "x-lomi-maxUtf8Bytes": 128
     },
+    "ChatQuestion": {
+      "additionalProperties": false,
+      "properties": {
+        "answers": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundedList5"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "items": {
+          "$ref": "#/$defs/BoundedList3"
+        },
+        "requestId": {
+          "$ref": "#/$defs/ChatActivityId"
+        },
+        "state": {
+          "$ref": "#/$defs/ChatQuestionState"
+        }
+      },
+      "required": [
+        "requestId",
+        "items",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ChatQuestionItem": {
+      "additionalProperties": false,
+      "properties": {
+        "allowOther": {
+          "type": "boolean"
+        },
+        "header": {
+          "$ref": "#/$defs/ChatActivityText"
+        },
+        "id": {
+          "$ref": "#/$defs/ChatActivityText"
+        },
+        "multiSelect": {
+          "type": "boolean"
+        },
+        "options": {
+          "$ref": "#/$defs/BoundedList4"
+        },
+        "question": {
+          "$ref": "#/$defs/ChatActivityText"
+        },
+        "secret": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "header",
+        "question",
+        "options",
+        "multiSelect",
+        "allowOther",
+        "secret"
+      ],
+      "type": "object"
+    },
+    "ChatQuestionOption": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/ChatActivityText"
+        },
+        "label": {
+          "$ref": "#/$defs/ChatActivityText"
+        }
+      },
+      "required": [
+        "label",
+        "description"
+      ],
+      "type": "object"
+    },
+    "ChatQuestionState": {
+      "enum": [
+        "pending",
+        "answered",
+        "declined",
+        "expired"
+      ],
+      "type": "string"
+    },
     "ChatRole": {
       "enum": [
         "user",
         "assistant"
+      ],
+      "type": "string"
+    },
+    "ChatRunState": {
+      "description": "Run state of a thread: `waiting` while a tool-permission prompt or a question is pending.",
+      "enum": [
+        "idle",
+        "running",
+        "waiting"
       ],
       "type": "string"
     },
@@ -507,6 +708,9 @@
         "revision": {
           "$ref": "#/$defs/DecimalU64"
         },
+        "runState": {
+          "$ref": "#/$defs/ChatRunState"
+        },
         "streaming": {
           "type": "boolean"
         },
@@ -534,7 +738,8 @@
         "revision",
         "createdMs",
         "updatedMs",
-        "streaming"
+        "streaming",
+        "runState"
       ],
       "type": "object"
     },
@@ -559,7 +764,7 @@
       "additionalProperties": false,
       "properties": {
         "files": {
-          "$ref": "#/$defs/BoundedList3"
+          "$ref": "#/$defs/BoundedList7"
         },
         "undone": {
           "type": "boolean"
