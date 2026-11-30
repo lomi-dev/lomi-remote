@@ -39,7 +39,7 @@ fn main() {
         identity_pending_recovery: false,
         suggested_host_name: LocalHostName::try_from("My MacBook".to_owned()).unwrap(),
         current_directory,
-        release_version: "0.2.0 (preview)".to_owned(),
+        release_version: "0.2.1 (preview)".to_owned(),
         network: SetupNetworkState::Available,
         interactive_terminal: true,
     };

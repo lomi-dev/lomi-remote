@@ -2126,7 +2126,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "lomi-chat"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -2147,7 +2147,7 @@ dependencies = [
 
 [[package]]
 name = "lomi-files"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "lomi-fs-policy",
@@ -2160,11 +2160,11 @@ dependencies = [
 
 [[package]]
 name = "lomi-fs-policy"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "lomi-git"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2184,7 +2184,7 @@ dependencies = [
 
 [[package]]
 name = "lomi-host"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "lomi-chat",
@@ -2215,7 +2215,7 @@ dependencies = [
 
 [[package]]
 name = "lomi-host-auth"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "lomi-platform",
  "lomi-remote-crypto",
@@ -2228,7 +2228,7 @@ dependencies = [
 
 [[package]]
 name = "lomi-host-http"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "log",
@@ -2248,7 +2248,7 @@ dependencies = [
 
 [[package]]
 name = "lomi-host-store"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "lomi-platform",
  "lomi-remote-crypto",
@@ -2262,7 +2262,7 @@ dependencies = [
 
 [[package]]
 name = "lomi-native-custody"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "lomi-fs-policy",
@@ -2274,7 +2274,7 @@ dependencies = [
 
 [[package]]
 name = "lomi-native-files"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "lomi-files",
  "serde",
@@ -2282,7 +2282,7 @@ dependencies = [
 
 [[package]]
 name = "lomi-native-git"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "lomi-native-project-files",
@@ -2296,7 +2296,7 @@ dependencies = [
 
 [[package]]
 name = "lomi-native-project-files"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "lomi-files",
@@ -2309,7 +2309,7 @@ dependencies = [
 
 [[package]]
 name = "lomi-platform"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chacha20poly1305 0.10.1",
  "core-foundation",
@@ -2378,7 +2378,7 @@ dependencies = [
 
 [[package]]
 name = "lomi-terminal"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "lomi-platform",
@@ -2394,7 +2394,7 @@ dependencies = [
 
 [[package]]
 name = "lomi-terminal-state"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "alacritty_terminal",
  "log",
@@ -2431,14 +2431,14 @@ dependencies = [
 
 [[package]]
 name = "lomi-windows-pty"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "lomiremote"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "crossterm",
