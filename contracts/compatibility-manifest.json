@@ -39,39 +39,39 @@
     "contracts/InventoryResult.schema.json": "65ffc941978d35e6654eb508dc4d65c4135d4ec7672647c4c059e9441d47d42d",
     "contracts/PublicationParams.schema.json": "fb8f44890641bff0d4ff41994c2dd077f262a0c2467e94dfa8ce12c71cdb8d2f",
     "contracts/PublicationResult.schema.json": "2c5f6f5af0839d81a9a3cf38a99067f06a79d09f77ab8addb278c6045eac4b32",
-    "contracts/RpcEnvelope.schema.json": "f4e4366d78b4b82450ba2b2f40157c9c660d6277c18865f8f16b67c4594acf79",
-    "contracts/RpcTransferResponse.schema.json": "d3bc64a29a02f79f309ada53dce26222a1998701add921d63ea1270e8021e8a5",
+    "contracts/RpcEnvelope.schema.json": "5562f1d9dbc24d554556bd48a2ff88590c231edeb27c4599cbe2b53336e3125a",
+    "contracts/RpcTransferResponse.schema.json": "7068117d4935d71119907e2343bb4cf894da8b81889707a6884565bc324bf522",
     "contracts/RuntimeClaimParams.schema.json": "5f3f4767aa534d62cab5969b827b2586a7e0b56ee9e42dc92d6cf721cde50235",
     "contracts/RuntimeClaimResult.schema.json": "fa57010d6953d70cb6fef1b0191ec2338c1cc26d2715ac0fcc59306411c84cd6",
     "contracts/TerminalClientMessage.schema.json": "cbdcb4d851008f8b70f92a0400bc3de0d55cc0804d4b20bb89e409c72d15473e",
     "contracts/TerminalHostMessage.schema.json": "9a02b090d4c799f3090b74bbaf7caa88032d0616462009b850bb31c462f03dea",
     "contracts/TerminalOpen.schema.json": "c6391511f0cde5793371fb307904663a3ff4e15d0add8787f03b65dab7919d66",
     "contracts/TransferOpen.schema.json": "602c34c096a70619248234817b4673160ed4fa34ab3c2bf0e8aa1c6a9f1a3d08",
-    "contracts/chat-stream-frame.schema.json": "64490e4137334544ee910c28c296db56a72b5c0f14130f394ea4fbeec04f08e2",
+    "contracts/chat-stream-frame.schema.json": "dfe3d27ca8670937ef424d91ef1c9f56ec5d4515eccee1d04f0b196f3f0dec11",
     "contracts/chat-upload-frame.schema.json": "d7a09c4304122e2769360d61f64540724d1482eb643e3797fe06dc537a383ba3",
     "contracts/draft-contract.schema.json": "80cbced254077e5748d39f886f22de2d8ca32e598c424f8bc849233691b4cd6c",
     "contracts/file-watch-frame.schema.json": "957e4b0333b991941bb836d468b12a201181e1ce78e3075635491b5749b981e9",
-    "contracts/foundation-types.schema.json": "d87bebf231ed7d97ba4c8dd498d60b388998a770e8057d4165a5327f270a6990",
+    "contracts/foundation-types.schema.json": "8eeee9972184bda960dacf132359a7037b0032c4e2a8989511a546ba5f00ac9a",
     "contracts/input-receipt.schema.json": "3b43ddd223c8986b7b5f34c8141c5443811b4c84d005684ec9ed96b64b28d2ac",
     "contracts/local-client-hello.schema.json": "14a438ef2d79c55861cdae26e324e3665e149827f385a2e8dbd6014052c35b2e",
-    "contracts/local-request.schema.json": "723955d8af2050a7661dfa2dc83b4a24c02982ca0d52d148d89088cad1589d88",
-    "contracts/local-response.schema.json": "1f73970ab5032a0edca412864e8896d3013097b24a37c918fa518f063c064e99",
+    "contracts/local-request.schema.json": "956eb9def2e4cf57977323ea4f72deac75352f033a4c32b0978cf1826d506dc2",
+    "contracts/local-response.schema.json": "b9149f95cb93755d85554100f90cfe97a47c56f0839a6d40be05deb475174165",
     "contracts/local-server-hello.schema.json": "a3391d6586be23c90b13d8cc08298963c32242e118a7450b774a058c47a69f25",
-    "contracts/local-stream-event.schema.json": "5e4cb0adcda556e2d44075a24627d52cd207b023f51ab4c566e5953164c141b5",
+    "contracts/local-stream-event.schema.json": "865f8a5bcdba0b731f0ca4d7e3bc9f4fa7abbbc8b1a2749b226edb3bbacacf65",
     "contracts/mutation-context.schema.json": "c10208ab34ddd17a406201494fbfb240c069a3a0e57d4d1c002b9d65ead50714",
     "contracts/native-intent-scope.schema.json": "66bcfc5544e90ef55619663ea8ed4b1172164afcfa211afb67f09f0fd366925d",
     "contracts/native-lease.schema.json": "e8dfb550e5d79d5c048758dc432fc05bb7803f2df87ad78f85e218ae2103320a",
-    "contracts/openapi.json": "c95777d61796f34837743c577a0621b945f72f767336f0dc438ffdc3393cd302",
-    "contracts/operation-receipt.schema.json": "82b254c583b2cbb9ce852b27d8f06d77b53a10df5c301c411447cd50199e7809",
-    "contracts/operation-tombstone.schema.json": "babe47646129058f8edca6940fe592da93dce8ca8ba3ea7c95fd09389005fa2b",
+    "contracts/openapi.json": "5d5d854a7224742a3a5c297a2840bc6e4806f0815526dafa40d304da54fceb61",
+    "contracts/operation-receipt.schema.json": "c9e1a5d5fb08164cf90de976d437a2d57f57fcf387658d582ed2bb6c72f284f5",
+    "contracts/operation-tombstone.schema.json": "0d5ea6ff185dbf8bb841a7947357ad42fe4f8c6826a4d2c09d26128cdd991539",
     "contracts/remote-error.schema.json": "fc9ada404de63c2646773c4f13b888c21a6d903eb8754692b4162720ff00cd21",
-    "contracts/rpc-request.schema.json": "76655e223bbb0daefcc3b3225fc039570ce049193890f60e171808e6703c4e9c",
-    "contracts/rpc-response.schema.json": "df934f74b79df664bcdc1a9951b22d04bc76b3d4657ee3ba1774d07aba1a815b",
+    "contracts/rpc-request.schema.json": "a2b5a1980ff2263b44a7836ffefcae05154aaccbd02d3fd6aa12c69ec5d7111a",
+    "contracts/rpc-response.schema.json": "824bc159b47e390d8c984b91a79caa5e6520dcbe2a5314a886ccd2531d26f13a",
     "contracts/terminal-context.schema.json": "cc5bbaff041e14acf6bf6d5917e6d25e62a4175c1c74727fe54fb0f10d3aa48f",
     "contracts/terminal-profile-experimental.json": "3a0710396d202d51ba72b3880d818b81a8b2b42d92b7ea7f8ecc13d5e9702e0a",
     "contracts/terminal-stream-frame.schema.json": "129f912f14097ba4aba32b4a933f7b703a4710f070289cb32a4651fa5d2a9d88",
     "contracts/workspace-context.schema.json": "cb5da276c351decdd7639fa9c223ff108dbd37eac3cd491820de7a48d0394aa5",
-    "contracts/workspace-stream-frame.schema.json": "894218ab93f14858891d0490e0a938233c66230ef67001463513f88467fe3b38",
+    "contracts/workspace-stream-frame.schema.json": "9c2cec8758299f078b9b43e6c51426e3b1f01771ca294e7dc22b208f1f254b35",
     "packages/remote-contracts/generated/ChatOpen.d.ts": "41b8c41c9143f23f8f328d00c9f3640749d4966595080497bd028015f9773684",
     "packages/remote-contracts/generated/ConsumerAuthorizationContext.d.ts": "20a5b039bbc92dc944b46b12aceb35f236c164d4814dc88ccbf22e20e37a95e5",
     "packages/remote-contracts/generated/ConsumerAuthorizationIssueParams.d.ts": "7e42c0971775ea3fee65f5ad104a698672bf5a4154266e878d747aa0ec6e85c3",
@@ -110,41 +110,41 @@
     "packages/remote-contracts/generated/InventoryResult.d.ts": "412cd209455d5d1f9bcde52fdaeb2987ad31ef7f2359ea8cd3efd8f5174b3624",
     "packages/remote-contracts/generated/PublicationParams.d.ts": "014cb875ea79adaf4df1e3d83df7ca6b3a39578ec5b5abe196e92f47cde306b7",
     "packages/remote-contracts/generated/PublicationResult.d.ts": "765a7db1dcc811c53cc1175fe42feaee9d3bbc3c97f091741470deb50c9ab356",
-    "packages/remote-contracts/generated/RpcEnvelope.d.ts": "ef8d7ba294f41c6c3d974c1ebb7f8be6e02bb8642cdf20052c37ea4f841b681d",
-    "packages/remote-contracts/generated/RpcTransferResponse.d.ts": "0035bb5126e49a8cc7bdf9822ce141f474e422a10335d159a752c3997f25ecba",
+    "packages/remote-contracts/generated/RpcEnvelope.d.ts": "0eaad1dcaa3610e674a0295244bb022034f4fd484b71b1e18d171553d159efce",
+    "packages/remote-contracts/generated/RpcTransferResponse.d.ts": "dc6f6cd101e3edf266f8669c704a10b4f9e44d9578546db159f1573a5fdfa783",
     "packages/remote-contracts/generated/RuntimeClaimParams.d.ts": "7da5045da3846acbf8291a8ef62d6cd53018974791b9793baba617233f3cd6da",
     "packages/remote-contracts/generated/RuntimeClaimResult.d.ts": "90fdcfd6571c9ca7b2fd00e7d6d9e87789c7ad6b1f5cea439a01cbd09d69378f",
     "packages/remote-contracts/generated/TerminalClientMessage.d.ts": "478f8ca753ed115bbbbdfd9cadfdae3e84585463c9d7d6d477ed7f2df1a98c51",
     "packages/remote-contracts/generated/TerminalHostMessage.d.ts": "733db7b4fd2f95033bc27aee459ecded691c8a3f55e654b8bfc406bf0da30db8",
     "packages/remote-contracts/generated/TerminalOpen.d.ts": "0eef23346b3ef6174ddaa1da776d08bc24b4b3b1b32a8729ec6ad16a8ed9f73c",
     "packages/remote-contracts/generated/TransferOpen.d.ts": "5ea5727f4d982daf120d93f49c848129fbcf74854fc53c7c01dad2b6d2613579",
-    "packages/remote-contracts/generated/chat-stream-frame.d.ts": "74f130c2fa2f3e0b0c54ba5336f19844b7cb9f8e105ea4b2a1d8b0f133b43b7a",
+    "packages/remote-contracts/generated/chat-stream-frame.d.ts": "34be455ba0ea4b889d73d4da02f31f68e109a3cb6614d94b205c764cb2b04a1e",
     "packages/remote-contracts/generated/chat-upload-frame.d.ts": "86e76ce724674bef902462fdb3faa70f88086d5c5a762784fa839cdcfdc36c3c",
     "packages/remote-contracts/generated/draft-contract.d.ts": "9e5d2fc19543593361fad36952bc6bf26d4b1edc88600a5ee89a683810bbc87d",
     "packages/remote-contracts/generated/file-watch-frame.d.ts": "f28bc4f601605883ac8c01127d24d56cbd4370a85e4415db74774f3bc9a39f85",
-    "packages/remote-contracts/generated/foundation-types.d.ts": "45739281fa8855a8601406711f047dee310a74c9ffcb9c5be426d88dfc8a75b1",
+    "packages/remote-contracts/generated/foundation-types.d.ts": "ec447830ab7500eb9fda009826eeee8dbb2d3a11473dd37d9e1d4d18325a343b",
     "packages/remote-contracts/generated/index.d.ts": "84f3c670467419e6a7daf22cf108cb7666848271a0ca7bb4690f737ba8ef641d",
     "packages/remote-contracts/generated/input-receipt.d.ts": "692735da4a51b267f2d9a5f4e95bca7b7226942431d677609fc3c0df39856727",
     "packages/remote-contracts/generated/local-client-hello.d.ts": "444473d3ba2f2997fe6ad058b8ea81dad9cedc1d219dc029ce9ef9ba3dd4ddb6",
-    "packages/remote-contracts/generated/local-request.d.ts": "c78f5388ccc45acc1a3e4daceac4961584dc32db0ea6abda437ae83ec29aaf0b",
-    "packages/remote-contracts/generated/local-response.d.ts": "c9b80c99e525a2f2c4192bfa1fe5de7e7c6e9b45dea3b8b572aee7f39cf4cf4a",
+    "packages/remote-contracts/generated/local-request.d.ts": "cfbe353eeefcaee3efcda2eca0e35378ca79360d8990ccf4f089f51708d4a6e1",
+    "packages/remote-contracts/generated/local-response.d.ts": "a30655b6c2be5ad2382c50f6a897bd7d08f8d24768ee302bec235d04933810b0",
     "packages/remote-contracts/generated/local-server-hello.d.ts": "7d8bee28fa44e05a40667385cb479e0d0eb24915e4894522ea88ef9019b2c9fd",
-    "packages/remote-contracts/generated/local-stream-event.d.ts": "cae9235b246172ea61a8087339620547e24ce00842fd7001a7cbcfd5621e81be",
-    "packages/remote-contracts/generated/manifest.json": "9d6ac6fd07357d7395bca701049e12af185ce96fc5812fe31701285bf793226c",
+    "packages/remote-contracts/generated/local-stream-event.d.ts": "3f00dae0c0f138fba6dd6425fc83436279f9fab50fdff5f4a970ff1bbed98348",
+    "packages/remote-contracts/generated/manifest.json": "21a99783c339b32bd0fc40df5e8ebb263390a7f0f6e79f80af4e451874fc2426",
     "packages/remote-contracts/generated/mutation-context.d.ts": "2400924c825c4f5f68d1ce5a623eac9ace81d56050ac5910dc1317e18085a0a1",
     "packages/remote-contracts/generated/native-intent-scope.d.ts": "b45c9100e866fb08c04a2037db2a614f5ecd47e47512937f69c984be6d99d6a3",
     "packages/remote-contracts/generated/native-lease.d.ts": "406160e2b8ae190b183930a6b1c2213f6dace7bb8e29ffc34cb196c81bf5fae6",
-    "packages/remote-contracts/generated/operation-receipt.d.ts": "edc5ddf21155f90aa1b27b95c45c860a65341c44916004bf8f739a892fbd4db9",
-    "packages/remote-contracts/generated/operation-tombstone.d.ts": "d89f6e9b01800fae17cf737ab7d397c82fefe4babd1c8004e68d0b70276df60b",
+    "packages/remote-contracts/generated/operation-receipt.d.ts": "ef4c022f35bfef204dc65e854f3272165636904e979e3b4a1ea58fbe4e68b201",
+    "packages/remote-contracts/generated/operation-tombstone.d.ts": "3b271b043935c735e45e0cfa28b88623726118e5ca17876ab581213e17653883",
     "packages/remote-contracts/generated/registry.mjs": "94d723b411601e23d64f4fec565cd8b09700adf4503b5d2db90080f6c0c8b861",
     "packages/remote-contracts/generated/remote-error.d.ts": "e0229cf6e0facb6c8bfac711c4f55f40b1aabd70aa4fa11d63b38d9f86ff457c",
-    "packages/remote-contracts/generated/rpc-request.d.ts": "8a41f1c93a35d90680ee8d74f068549984b45bc3f6835e67fb8effbd873ee6f9",
-    "packages/remote-contracts/generated/rpc-response.d.ts": "d00e4030283886ec78ee0101a45236e99c8ee08754392ef8063e7f06086102a2",
+    "packages/remote-contracts/generated/rpc-request.d.ts": "97b58e9087ee9679e9aac5d01b9d8d852f6f9774bf767ca31f8f7e7f819431fd",
+    "packages/remote-contracts/generated/rpc-response.d.ts": "a7d37f5daa85ad7b9a1aa410d97a1ff47ec15c942e69d2527f8b2bf25cbd5eba",
     "packages/remote-contracts/generated/terminal-context.d.ts": "599f44090b40f97bb884939f0d50a0bcb817157c5c9f6a340bd3228868c7555b",
     "packages/remote-contracts/generated/terminal-stream-frame.d.ts": "270b82176db68bec720e7a19a9d4669f4c8ce72a0233a26ba1c9421fb7d8d051",
-    "packages/remote-contracts/generated/validators.mjs": "890cf58668dcc7369f8d55a47c5f9767c13a4c33f000ed535f34d9de104aa3b7",
+    "packages/remote-contracts/generated/validators.mjs": "cc01ed138d46fa2f2d93042950dad4be58681fc735185d54ffde04f8d6d676e6",
     "packages/remote-contracts/generated/workspace-context.d.ts": "a11d0a93d1df7d38791dc006c7066f8e84bcfe472b6ee1c142c6d16444a64ae0",
-    "packages/remote-contracts/generated/workspace-stream-frame.d.ts": "4be84c9fc9f92f8d64e454655cbe5cdb97455355a43ff849c97a0043a8a5b7be"
+    "packages/remote-contracts/generated/workspace-stream-frame.d.ts": "5dacb5625d15c573c2cd93cd8ec93cef7d28b3664acf7bc314b23acb0515cc83"
   },
   "capabilities": [
     {
@@ -839,6 +839,64 @@
         "source": "static"
       },
       "method": "chat.attachment.begin",
+      "requiresExecuteWhenRepositoryControlledCodeRuns": false
+    },
+    {
+      "authorization": {
+        "requires": [
+          "workspace.read",
+          "chat.read"
+        ],
+        "source": "static"
+      },
+      "method": "chat.turn.diff",
+      "requiresExecuteWhenRepositoryControlledCodeRuns": false
+    },
+    {
+      "authorization": {
+        "requires": [
+          "workspace.read",
+          "chat.read",
+          "chat.send"
+        ],
+        "source": "static"
+      },
+      "method": "chat.turn.undo",
+      "requiresExecuteWhenRepositoryControlledCodeRuns": false
+    },
+    {
+      "authorization": {
+        "requires": [
+          "workspace.read",
+          "chat.read",
+          "chat.send"
+        ],
+        "source": "static"
+      },
+      "method": "chat.thread.rewind",
+      "requiresExecuteWhenRepositoryControlledCodeRuns": false
+    },
+    {
+      "authorization": {
+        "requires": [
+          "workspace.read",
+          "chat.read"
+        ],
+        "source": "static"
+      },
+      "method": "chat.thread.commands",
+      "requiresExecuteWhenRepositoryControlledCodeRuns": false
+    },
+    {
+      "authorization": {
+        "requires": [
+          "workspace.read",
+          "chat.read",
+          "chat.send"
+        ],
+        "source": "static"
+      },
+      "method": "chat.thread.files",
       "requiresExecuteWhenRepositoryControlledCodeRuns": false
     },
     {

@@ -7,6 +7,134 @@
       "maxItems": 10,
       "type": "array"
     },
+    "BoundedList2": {
+      "items": {
+        "$ref": "#/$defs/ChatActivity"
+      },
+      "maxItems": 500,
+      "type": "array"
+    },
+    "BoundedList3": {
+      "items": {
+        "$ref": "#/$defs/ChatFileChange"
+      },
+      "maxItems": 2000,
+      "type": "array"
+    },
+    "ChatActivity": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatActivityText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "diff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatActivityDiff"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ChatActivityId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ChatActivityKind"
+        },
+        "status": {
+          "$ref": "#/$defs/ChatActivityStatus"
+        },
+        "title": {
+          "$ref": "#/$defs/ChatActivityText"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "status",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ChatActivityDiff": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "$ref": "#/$defs/ChatActivityText"
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatActivityText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/ChatActivityText"
+        }
+      },
+      "required": [
+        "path",
+        "after"
+      ],
+      "type": "object"
+    },
+    "ChatActivityId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u0008\\u000B-\\u001F\\u007F-\\u009F]"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 256
+    },
+    "ChatActivityKind": {
+      "enum": [
+        "reasoning",
+        "read",
+        "edit",
+        "search",
+        "execute",
+        "fetch",
+        "agent",
+        "notice",
+        "question",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ChatActivityStatus": {
+      "enum": [
+        "running",
+        "completed",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "ChatActivityText": {
+      "maxLength": 16384,
+      "not": {
+        "pattern": "\\u0000"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 16384
+    },
     "ChatAttachment": {
       "additionalProperties": false,
       "properties": {
@@ -52,11 +180,72 @@
       ],
       "type": "string"
     },
+    "ChatChangeStatus": {
+      "enum": [
+        "added",
+        "modified",
+        "deleted",
+        "renamed"
+      ],
+      "type": "string"
+    },
     "ChatEffort": {
       "maxLength": 16,
       "minLength": 1,
       "pattern": "^[a-z]{1,16}$",
       "type": "string"
+    },
+    "ChatErrorKind": {
+      "description": "Class of the error of a failed reply.",
+      "enum": [
+        "auth",
+        "rate_limit",
+        "network",
+        "missing_cli",
+        "context_length",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ChatFileChange": {
+      "additionalProperties": false,
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "agent": {
+          "type": "boolean"
+        },
+        "binary": {
+          "type": "boolean"
+        },
+        "deletions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "$ref": "#/$defs/ChatPath"
+        },
+        "status": {
+          "$ref": "#/$defs/ChatChangeStatus"
+        },
+        "undone": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "status",
+        "additions",
+        "deletions",
+        "binary",
+        "agent",
+        "undone"
+      ],
+      "type": "object"
     },
     "ChatFileName": {
       "maxLength": 512,
@@ -77,8 +266,21 @@
     "ChatMessage": {
       "additionalProperties": false,
       "properties": {
+        "activity": {
+          "$ref": "#/$defs/BoundedList2"
+        },
         "attachments": {
           "$ref": "#/$defs/BoundedList"
+        },
+        "changes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatTurnChanges"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "content": {
           "$ref": "#/$defs/ChatMessageContent"
@@ -96,6 +298,16 @@
             }
           ]
         },
+        "errorKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatErrorKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "messageId": {
           "$ref": "#/$defs/ChatMessageId"
         },
@@ -104,6 +316,16 @@
         },
         "providerId": {
           "$ref": "#/$defs/ChatProviderId"
+        },
+        "retryAtMs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalU64"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "role": {
           "$ref": "#/$defs/ChatRole"
@@ -129,6 +351,16 @@
         },
         "truncated": {
           "type": "boolean"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -142,7 +374,8 @@
         "model",
         "streamSeq",
         "createdMs",
-        "attachments"
+        "attachments",
+        "activity"
       ],
       "type": "object"
     },
@@ -188,6 +421,15 @@
       },
       "type": "string",
       "x-lomi-maxUtf8Bytes": 256
+    },
+    "ChatPath": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 4096
     },
     "ChatPermissions": {
       "enum": [
@@ -313,6 +555,52 @@
       },
       "type": "string"
     },
+    "ChatTurnChanges": {
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "$ref": "#/$defs/BoundedList3"
+        },
+        "undone": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files",
+        "undone"
+      ],
+      "type": "object"
+    },
+    "ChatUsage": {
+      "additionalProperties": false,
+      "properties": {
+        "cachedInputTokens": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "costMicroUsd": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalU64"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inputTokens": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "outputTokens": {
+          "$ref": "#/$defs/DecimalU64"
+        }
+      },
+      "required": [
+        "inputTokens",
+        "outputTokens",
+        "cachedInputTokens"
+      ],
+      "type": "object"
+    },
     "ChatWorkspaceMode": {
       "enum": [
         "project",
@@ -354,7 +642,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Kind 6 stream frames. Snapshot and delta frames must fit one plaintext frame\n(`MAX_FRAGMENT_PAYLOAD_LEN`); `message` and `thread` may span fragments up to the\n1 MiB logical message cap.",
+  "description": "Kind 6 stream frames. Snapshot and delta frames must fit one plaintext frame\n(`MAX_FRAGMENT_PAYLOAD_LEN`); `message`, `thread` and `activity` may span fragments up to the\n1 MiB logical message cap.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -449,6 +737,28 @@
       "required": [
         "type",
         "thread"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Upsert of one activity of the streaming message (always its full current state).",
+      "properties": {
+        "activity": {
+          "$ref": "#/$defs/ChatActivity"
+        },
+        "messageId": {
+          "$ref": "#/$defs/ChatMessageId"
+        },
+        "type": {
+          "const": "activity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "messageId",
+        "activity"
       ],
       "type": "object"
     },

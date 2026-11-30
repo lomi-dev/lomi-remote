@@ -68,6 +68,11 @@ export type Method =
   | "chat.send"
   | "chat.stop"
   | "chat.attachment.begin"
+  | "chat.turn.diff"
+  | "chat.turn.undo"
+  | "chat.thread.rewind"
+  | "chat.thread.commands"
+  | "chat.thread.files"
   | "operation.status"
   | "operation.cancel";
 export type OperationParameterHash = string;

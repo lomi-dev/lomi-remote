@@ -101,7 +101,8 @@ records. The tunnel's own call results are not shown as `callDone`; unclaimed `c
   (`read-only|edit|full`; the result is the thread, every device gets a `thread` event). Raising needs the
   mode's `chat.permissions.*` right and workspace ceiling (`SCOPE_DENIED`); lowering needs `chat.send` only.
   A running reply gives `CHAT_BUSY`; an API thread stays `read-only` (`INVALID_ARGUMENT`). `chat.thread.update`
-  also changes the `model` of a CLI thread between replies, if the provider lists it. In the directory a chat
+  also changes the `model` of a CLI thread between replies, if the provider lists it, and its `providerId`
+  (same kind only). Turn changes, undo, rewind, `/` commands and `@` files: see `docs/specs/streams.md` (chat). In the directory a chat
   state is `Idle|Generating|Error` (`Error`: the last reply failed) and a terminal has `lastActivityAt` (unix ms,
   1 s steps, 0 without a live session).
 * Events (type, `tunnel` = handle): `tunnelState {state}` with `opening`, `handshake`, `awaitingGreeting`,

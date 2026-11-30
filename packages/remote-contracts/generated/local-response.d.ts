@@ -608,6 +608,26 @@ export type RpcResult =
       params: ChatAttachmentBeginResult;
     }
   | {
+      method: "chat.turn.diff";
+      params: ChatTurnDiffResult;
+    }
+  | {
+      method: "chat.turn.undo";
+      params: ChatTurnUndoResult;
+    }
+  | {
+      method: "chat.thread.rewind";
+      params: ChatThreadRewindResult;
+    }
+  | {
+      method: "chat.thread.commands";
+      params: ChatThreadCommandsResult;
+    }
+  | {
+      method: "chat.thread.files";
+      params: ChatThreadFilesResult;
+    }
+  | {
       method: "operation.status";
       params: OperationReceipt;
     }
@@ -689,6 +709,11 @@ export type Method =
   | "chat.send"
   | "chat.stop"
   | "chat.attachment.begin"
+  | "chat.turn.diff"
+  | "chat.turn.undo"
+  | "chat.thread.rewind"
+  | "chat.thread.commands"
+  | "chat.thread.files"
   | "operation.status"
   | "operation.cancel";
 export type OperationParameterHash = string;
@@ -803,6 +828,15 @@ export type ChatWorkspaceMode = "project" | "private";
  * @maxItems 200
  */
 export type BoundedList27 = ChatThread[];
+export type ChatActivityText = string;
+export type ChatActivityId = string;
+export type ChatActivityKind =
+  "reasoning" | "read" | "edit" | "search" | "execute" | "fetch" | "agent" | "notice" | "question" | "other";
+export type ChatActivityStatus = "running" | "completed" | "failed";
+/**
+ * @maxItems 500
+ */
+export type BoundedList30 = ChatActivity[];
 export type ChatAttachmentId = string;
 export type ChatAttachmentKind = "image" | "pdf" | "text";
 export type ChatFileName = string;
@@ -810,7 +844,17 @@ export type ChatFileName = string;
  * @maxItems 10
  */
 export type BoundedList29 = ChatAttachment[];
+export type ChatPath = string;
+export type ChatChangeStatus = "added" | "modified" | "deleted" | "renamed";
+/**
+ * @maxItems 2000
+ */
+export type BoundedList31 = ChatFileChange[];
 export type ChatMessageContent = string;
+/**
+ * Class of the error of a failed reply.
+ */
+export type ChatErrorKind = "auth" | "rate_limit" | "network" | "missing_cli" | "context_length" | "other";
 export type ChatMessageId = string;
 export type ChatRole = "user" | "assistant";
 export type ChatMessageState =
@@ -820,6 +864,22 @@ export type ChatStopReason = string;
  * @maxItems 50
  */
 export type BoundedList28 = ChatMessage[];
+/**
+ * @maxItems 2000
+ */
+export type BoundedList32 = ChatPath[];
+/**
+ * How the agent regains the kept conversation after a rewind.
+ */
+export type ChatRewindContext = "api" | "native" | "fresh" | "replay";
+/**
+ * @maxItems 256
+ */
+export type BoundedList33 = ChatCommand[];
+/**
+ * @maxItems 20000
+ */
+export type BoundedList34 = ChatPath[];
 export type ApplicationMajor = 2;
 export type ErrorCode =
   | "INVALID_ARGUMENT"
@@ -1298,19 +1358,38 @@ export interface ChatThreadGetResult {
   thread: ChatThread;
 }
 export interface ChatMessage {
+  activity: BoundedList30;
   attachments: BoundedList29;
+  changes?: ChatTurnChanges | null;
   content: ChatMessageContent;
   createdMs: DecimalU64;
   error?: DisplayText | null;
+  errorKind?: ChatErrorKind | null;
   messageId: ChatMessageId;
   model: ChatModelId;
   providerId: ChatProviderId;
+  retryAtMs?: DecimalU64 | null;
   role: ChatRole;
   seq: DecimalU64;
   state: ChatMessageState;
   stopReason?: ChatStopReason | null;
   streamSeq: DecimalU64;
   truncated: boolean;
+  usage?: ChatUsage | null;
+}
+export interface ChatActivity {
+  at: DecimalU64;
+  detail?: ChatActivityText | null;
+  diff?: ChatActivityDiff | null;
+  id: ChatActivityId;
+  kind: ChatActivityKind;
+  status: ChatActivityStatus;
+  title: ChatActivityText;
+}
+export interface ChatActivityDiff {
+  after: ChatActivityText;
+  before?: ChatActivityText | null;
+  path: ChatActivityText;
 }
 export interface ChatAttachment {
   attachmentId: ChatAttachmentId;
@@ -1318,6 +1397,25 @@ export interface ChatAttachment {
   mime: ChatName;
   name: ChatFileName;
   size: DecimalU64;
+}
+export interface ChatTurnChanges {
+  files: BoundedList31;
+  undone: boolean;
+}
+export interface ChatFileChange {
+  additions: number;
+  agent: boolean;
+  binary: boolean;
+  deletions: number;
+  path: ChatPath;
+  status: ChatChangeStatus;
+  undone: boolean;
+}
+export interface ChatUsage {
+  cachedInputTokens: DecimalU64;
+  costMicroUsd?: DecimalU64 | null;
+  inputTokens: DecimalU64;
+  outputTokens: DecimalU64;
 }
 export interface ChatSubscribeResult {
   subscriptionId: SubscriptionId;
@@ -1332,6 +1430,35 @@ export interface ChatSendResult {
   user: ChatMessage;
 }
 export interface ChatAttachmentBeginResult {}
+export interface ChatTurnDiffResult {
+  diff: ChatMessageContent;
+  truncated: boolean;
+}
+export interface ChatTurnUndoResult {
+  restored: BoundedList32;
+  skipped: BoundedList32;
+  thread: ChatThread;
+}
+export interface ChatThreadRewindResult {
+  attachments: BoundedList29;
+  context: ChatRewindContext;
+  restored: BoundedList32;
+  skipped: BoundedList32;
+  text: ChatMessageContent;
+  thread: ChatThread;
+}
+export interface ChatThreadCommandsResult {
+  commands: BoundedList33;
+}
+export interface ChatCommand {
+  argumentHint: ChatActivityText;
+  description: ChatActivityText;
+  name: ChatName;
+}
+export interface ChatThreadFilesResult {
+  files: BoundedList34;
+  truncated: boolean;
+}
 export interface RemoteError {
   code: ErrorCode;
   details: ErrorDetails;

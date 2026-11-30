@@ -17,6 +17,13 @@ pub const CHAT_SEND_TEXT_BYTES: usize = 64 * 1024;
 /// Remote copies of stored messages (up to 2 MiB) are truncated to this size so a
 /// message frame or history page fits the 1 MiB logical message cap; `truncated` marks it.
 pub const CHAT_MESSAGE_CONTENT_BYTES: usize = 512 * 1024;
+pub const CHAT_ACTIVITY_TEXT_BYTES: usize = 16 * 1024;
+/// Most activities one message carries (the engine limit).
+pub const CHAT_ACTIVITIES_MAX: usize = 500;
+/// Most files one turn's change list carries (the checkpoint limit).
+pub const CHAT_CHANGED_FILES_MAX: usize = 2000;
+/// Most paths one `chat.thread.files` page carries.
+pub const CHAT_THREAD_FILES_MAX: usize = 20_000;
 
 macro_rules! hex_ids {
     ($($name:ident),+ $(,)?) => { $(
@@ -122,6 +129,19 @@ checked_string!(
     |s| s.len() <= CHAT_STREAM_TEXT_BYTES,
     json_schema!({"type":"string","maxLength":12288,"x-lomi-maxUtf8Bytes":12288})
 );
+// Activity texts: titles, details and diff sides (the engine caps details at 4 KiB, diffs at 16 KiB).
+checked_string!(
+    ChatActivityText,
+    |s| s.len() <= CHAT_ACTIVITY_TEXT_BYTES && !s.contains('\0'),
+    json_schema!({"type":"string","maxLength":16384,"x-lomi-maxUtf8Bytes":16384,"not":{"pattern":r"\u0000"}})
+);
+// A path relative to the thread folder (turn changes, `@` mentions).
+checked_string!(
+    ChatPath,
+    |s| (1..=4096).contains(&s.len()) && !s.chars().any(char::is_control),
+    json_schema!({"type":"string","minLength":1,"maxLength":4096,"x-lomi-maxUtf8Bytes":4096,"not":{"pattern":r"[\u0000-\u001F\u007F-\u009F]"}})
+);
+text_type!(ChatActivityId, 256, false);
 text_type!(ChatProviderId, 128, true);
 text_type!(ChatName, 256, false);
 // Sanitized basename, at most 128 characters.
@@ -176,6 +196,56 @@ pub enum ChatAttachmentKind {
     Text,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatActivityKind {
+    Reasoning,
+    Read,
+    Edit,
+    Search,
+    Execute,
+    Fetch,
+    Agent,
+    Notice,
+    Question,
+    Other,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatActivityStatus {
+    Running,
+    Completed,
+    Failed,
+}
+/// Class of the error of a failed reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatErrorKind {
+    Auth,
+    RateLimit,
+    Network,
+    MissingCli,
+    ContextLength,
+    Other,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatChangeStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+/// How the agent regains the kept conversation after a rewind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatRewindContext {
+    Api,
+    Native,
+    Fresh,
+    Replay,
+}
+
 /// Most attachments one message carries (the desktop limit).
 pub const CHAT_ATTACHMENTS_MAX: usize = 10;
 
@@ -215,6 +285,49 @@ dto!(ChatAttachment {
     kind: ChatAttachmentKind,
     size: DecimalU64
 });
+dto!(ChatActivityDiff {
+    path: ChatActivityText,
+    before: Option<ChatActivityText>,
+    after: ChatActivityText
+});
+// One tool call or reasoning block of a CLI turn; `at` is the UTF-16 offset into the
+// message content where it happened. Upserted by `id`.
+dto!(ChatActivity {
+    id: ChatActivityId,
+    kind: ChatActivityKind,
+    title: ChatActivityText,
+    status: ChatActivityStatus,
+    at: DecimalU64,
+    detail: Option<ChatActivityText>,
+    diff: Option<ChatActivityDiff>
+});
+// Cost in millionths of a US dollar, so the DTO stays integral.
+dto!(ChatUsage {
+    input_tokens: DecimalU64,
+    output_tokens: DecimalU64,
+    cached_input_tokens: DecimalU64,
+    cost_micro_usd: Option<DecimalU64>
+});
+dto!(ChatFileChange {
+    path: ChatPath,
+    status: ChatChangeStatus,
+    additions: u32,
+    deletions: u32,
+    binary: bool,
+    agent: bool,
+    undone: bool
+});
+dto!(ChatTurnChanges {
+    files: BoundedList<ChatFileChange, 2000>,
+    undone: bool
+});
+dto!(ChatCommand {
+    name: ChatName,
+    description: ChatActivityText,
+    argument_hint: ChatActivityText
+});
+// `truncated`: the content, or activity details or the change list, were cut to fit the
+// logical message cap; `chat.thread.get` of a smaller page cannot recover them.
 dto!(ChatMessage {
     message_id: ChatMessageId,
     seq: DecimalU64,
@@ -227,8 +340,13 @@ dto!(ChatMessage {
     stream_seq: DecimalU64,
     stop_reason: Option<ChatStopReason>,
     error: Option<DisplayText>,
+    error_kind: Option<ChatErrorKind>,
+    retry_at_ms: Option<DecimalU64>,
     created_ms: DecimalU64,
-    attachments: BoundedList<ChatAttachment, 10>
+    attachments: BoundedList<ChatAttachment, 10>,
+    activity: BoundedList<ChatActivity, 500>,
+    usage: Option<ChatUsage>,
+    changes: Option<ChatTurnChanges>
 });
 
 crate::rpc::bounded_number!(ChatMessagePageLimit, 1, 50);
@@ -281,6 +399,8 @@ dto!(ChatThreadCreateParams {
 dto!(ChatThreadResult { thread: ChatThread });
 
 /// Omitted fields stay unchanged; `effort: null` clears it back to the provider default.
+/// `providerId` moves the thread to another provider of the same kind between replies; a CLI
+/// thread then starts a new session that receives the conversation so far as text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatThreadUpdateParams {
@@ -289,6 +409,8 @@ pub struct ChatThreadUpdateParams {
     pub expected_revision: DecimalU64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<ChatTitle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<ChatProviderId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<ChatModelId>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -305,6 +427,8 @@ impl<'de> Deserialize<'de> for ChatThreadUpdateParams {
             #[serde(default)]
             title: Option<ChatTitle>,
             #[serde(default)]
+            provider_id: Option<ChatProviderId>,
+            #[serde(default)]
             model: Option<ChatModelId>,
             #[serde(default, deserialize_with = "set_or_clear")]
             effort: Option<Option<ChatEffort>>,
@@ -315,6 +439,7 @@ impl<'de> Deserialize<'de> for ChatThreadUpdateParams {
             thread_id: w.thread_id,
             expected_revision: w.expected_revision,
             title: w.title,
+            provider_id: w.provider_id,
             model: w.model,
             effort: w.effort,
         })
@@ -363,6 +488,59 @@ dto!(ChatStopParams {
     thread_id: ChatThreadId
 });
 
+dto!(ChatTurnDiffParams {
+    thread_id: ChatThreadId,
+    message_id: ChatMessageId,
+    path: ChatPath
+});
+dto!(ChatTurnDiffResult {
+    diff: ChatMessageContent,
+    truncated: bool
+});
+// `paths` restores only those files of the turn; omitted restores all of them.
+dto!(ChatTurnUndoParams {
+    thread_id: ChatThreadId,
+    message_id: ChatMessageId,
+    paths: Option<BoundedList<ChatPath, 2000>>
+});
+dto!(ChatTurnUndoResult {
+    thread: ChatThread,
+    restored: BoundedList<ChatPath, 2000>,
+    skipped: BoundedList<ChatPath, 2000>
+});
+// Deletes the user message `messageId` and everything after it ("Edit from here").
+dto!(ChatThreadRewindParams {
+    thread_id: ChatThreadId,
+    message_id: ChatMessageId,
+    expected_revision: DecimalU64,
+    restore_files: bool
+});
+// `text` and `attachments` are the removed message's, the attachments as fresh unsent
+// uploads of the same thread, ready for the next `chat.send`.
+dto!(ChatThreadRewindResult {
+    thread: ChatThread,
+    restored: BoundedList<ChatPath, 2000>,
+    skipped: BoundedList<ChatPath, 2000>,
+    context: ChatRewindContext,
+    text: ChatMessageContent,
+    attachments: BoundedList<ChatAttachment, 10>
+});
+// Without `threadId`: the list last reported for the provider in this workspace.
+dto!(ChatThreadCommandsParams {
+    thread_id: Option<ChatThreadId>,
+    provider_id: ChatProviderId
+});
+dto!(ChatThreadCommandsResult {
+    commands: BoundedList<ChatCommand, 256>
+});
+dto!(ChatThreadFilesParams {
+    thread_id: ChatThreadId
+});
+dto!(ChatThreadFilesResult {
+    files: BoundedList<ChatPath, 20000>,
+    truncated: bool
+});
+
 /// Chat mutations are idempotent by the `operationId` in their params. They have no
 /// workspace-bound operation receipt, so effectful errors carry `operationId` only.
 pub fn is_chat_mutation(method: Method) -> bool {
@@ -376,8 +554,14 @@ pub fn is_chat_mutation(method: Method) -> bool {
     )
 }
 
+/// Chat calls with an effect a deadline may leave unknown (`OUTCOME_UNKNOWN`): the
+/// idempotent mutations plus undo and rewind, which are guarded by turn and revision state.
+pub fn is_chat_effect(method: Method) -> bool {
+    is_chat_mutation(method) || matches!(method, Method::ChatTurnUndo | Method::ChatThreadRewind)
+}
+
 /// Kind 6 stream frames. Snapshot and delta frames must fit one plaintext frame
-/// (`MAX_FRAGMENT_PAYLOAD_LEN`); `message` and `thread` may span fragments up to the
+/// (`MAX_FRAGMENT_PAYLOAD_LEN`); `message`, `thread` and `activity` may span fragments up to the
 /// 1 MiB logical message cap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
@@ -405,6 +589,11 @@ pub enum ChatStreamFrame {
     },
     Thread {
         thread: ChatThread,
+    },
+    /// Upsert of one activity of the streaming message (always its full current state).
+    Activity {
+        message_id: ChatMessageId,
+        activity: ChatActivity,
     },
     ThreadDeleted {
         thread_id: ChatThreadId,
@@ -474,7 +663,8 @@ mod tests {
     }
     fn message(content: &str) -> serde_json::Value {
         json!({"messageId":TID,"seq":"1","role":"assistant","content":content,"truncated":false,"state":"streaming",
-            "providerId":"claude","model":"m","streamSeq":"0","stopReason":null,"error":null,"createdMs":"1","attachments":[]})
+            "providerId":"claude","model":"m","streamSeq":"0","stopReason":null,"error":null,"errorKind":null,"retryAtMs":null,"createdMs":"1","attachments":[],
+            "activity":[],"usage":null,"changes":null})
     }
 
     #[test]
@@ -586,6 +776,27 @@ mod tests {
                 json!({"operationId":OP,"threadId":TID,"expectedRevision":"1","text":"hi","attachments":[]}),
             ),
             ("chat.stop", json!({"threadId":TID})),
+            (
+                "chat.turn.diff",
+                json!({"threadId":TID,"messageId":TID,"path":"src/a.rs"}),
+            ),
+            (
+                "chat.turn.undo",
+                json!({"threadId":TID,"messageId":TID,"paths":["src/a.rs"]}),
+            ),
+            (
+                "chat.thread.rewind",
+                json!({"threadId":TID,"messageId":TID,"expectedRevision":"3","restoreFiles":true}),
+            ),
+            (
+                "chat.thread.commands",
+                json!({"threadId":null,"providerId":"claude"}),
+            ),
+            ("chat.thread.files", json!({"threadId":TID})),
+            (
+                "chat.thread.update",
+                json!({"operationId":OP,"threadId":TID,"expectedRevision":"1","providerId":"codex","model":"m"}),
+            ),
         ];
         for (method, params) in cases {
             let decoded =
@@ -598,6 +809,53 @@ mod tests {
                 "{method} accepted unknown field"
             );
         }
+    }
+
+    #[test]
+    fn parity_methods_need_only_the_existing_chat_grants() {
+        let read = [Capability::WorkspaceRead, Capability::ChatRead];
+        let send = [
+            Capability::WorkspaceRead,
+            Capability::ChatRead,
+            Capability::ChatSend,
+        ];
+        for m in ["chat.turn.diff", "chat.thread.commands"] {
+            assert_eq!(crate::required_capabilities(m), Some(&read[..]), "{m}");
+        }
+        for m in ["chat.turn.undo", "chat.thread.rewind", "chat.thread.files"] {
+            assert_eq!(crate::required_capabilities(m), Some(&send[..]), "{m}");
+        }
+        assert!(is_chat_effect(Method::ChatTurnUndo) && is_chat_effect(Method::ChatThreadRewind));
+        assert!(!is_chat_effect(Method::ChatTurnDiff) && !is_chat_mutation(Method::ChatTurnUndo));
+        // A path is relative text without control characters.
+        let diff = |path: &str| {
+            request(
+                "chat.turn.diff",
+                json!({"threadId":TID,"messageId":TID,"path":path}),
+            )
+        };
+        assert!(diff("").is_err() && diff("a\nb").is_err() && diff("a b/ć.rs").is_ok());
+    }
+
+    #[test]
+    fn activity_frames_and_message_extras_round_trip() {
+        let activity = json!({"id":"toolu_1","kind":"edit","title":"Edit a.rs","status":"completed",
+            "at":"12","detail":null,"diff":{"path":"a.rs","before":null,"after":"x"}});
+        let frame = json!({"type":"activity","messageId":TID,"activity":activity});
+        let decoded = decode_chat_frame(frame.to_string().as_bytes()).unwrap();
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), frame);
+        let mut m = message("done");
+        m["state"] = json!("failed");
+        m["errorKind"] = json!("rate_limit");
+        m["retryAtMs"] = json!("1700000000000");
+        m["activity"] = json!([activity]);
+        m["usage"] = json!({"inputTokens":"10","outputTokens":"5","cachedInputTokens":"0","costMicroUsd":"1200"});
+        m["changes"] = json!({"undone":false,"files":[{"path":"a.rs","status":"modified","additions":1,
+            "deletions":0,"binary":false,"agent":true,"undone":false}]});
+        let parsed: ChatMessage = serde_json::from_value(m.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), m);
+        m["errorKind"] = json!("teapot");
+        assert!(serde_json::from_value::<ChatMessage>(m).is_err());
     }
 
     #[test]
@@ -725,7 +983,8 @@ mod tests {
     fn results_round_trip() {
         let result = json!({"method":"chat.send","params":{"thread":thread(),"user":{
             "messageId":TID,"seq":"1","role":"user","content":"hi","truncated":false,"state":"committed",
-            "providerId":"claude","model":"m","streamSeq":"0","stopReason":null,"error":null,"createdMs":"1","attachments":[]},
+            "providerId":"claude","model":"m","streamSeq":"0","stopReason":null,"error":null,"errorKind":null,
+            "retryAtMs":null,"createdMs":"1","attachments":[],"activity":[],"usage":null,"changes":null},
             "assistant":message("")}});
         let parsed: RpcResult = serde_json::from_value(result.clone()).unwrap();
         assert_eq!(parsed.method(), Method::ChatSend);

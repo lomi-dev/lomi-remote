@@ -793,6 +793,16 @@ pub enum RpcCall {
     ChatStop(ChatStopParams),
     #[serde(rename = "chat.attachment.begin")]
     ChatAttachmentBegin(ChatAttachmentBeginParams),
+    #[serde(rename = "chat.turn.diff")]
+    ChatTurnDiff(ChatTurnDiffParams),
+    #[serde(rename = "chat.turn.undo")]
+    ChatTurnUndo(ChatTurnUndoParams),
+    #[serde(rename = "chat.thread.rewind")]
+    ChatThreadRewind(ChatThreadRewindParams),
+    #[serde(rename = "chat.thread.commands")]
+    ChatThreadCommands(ChatThreadCommandsParams),
+    #[serde(rename = "chat.thread.files")]
+    ChatThreadFiles(ChatThreadFilesParams),
     #[serde(rename = "operation.status")]
     OperationStatus(OperationStatusParams),
     #[serde(rename = "operation.cancel")]
@@ -897,6 +907,16 @@ pub enum RpcResult {
     ChatStop(ChatThreadResult),
     #[serde(rename = "chat.attachment.begin")]
     ChatAttachmentBegin(ChatAttachmentBeginResult),
+    #[serde(rename = "chat.turn.diff")]
+    ChatTurnDiff(ChatTurnDiffResult),
+    #[serde(rename = "chat.turn.undo")]
+    ChatTurnUndo(ChatTurnUndoResult),
+    #[serde(rename = "chat.thread.rewind")]
+    ChatThreadRewind(ChatThreadRewindResult),
+    #[serde(rename = "chat.thread.commands")]
+    ChatThreadCommands(ChatThreadCommandsResult),
+    #[serde(rename = "chat.thread.files")]
+    ChatThreadFiles(ChatThreadFilesResult),
     #[serde(rename = "operation.status")]
     OperationStatus(OperationReceipt),
     #[serde(rename = "operation.cancel")]
@@ -985,6 +1005,11 @@ impl RpcCall {
             Self::ChatSend(_) => Method::ChatSend,
             Self::ChatStop(_) => Method::ChatStop,
             Self::ChatAttachmentBegin(_) => Method::ChatAttachmentBegin,
+            Self::ChatTurnDiff(_) => Method::ChatTurnDiff,
+            Self::ChatTurnUndo(_) => Method::ChatTurnUndo,
+            Self::ChatThreadRewind(_) => Method::ChatThreadRewind,
+            Self::ChatThreadCommands(_) => Method::ChatThreadCommands,
+            Self::ChatThreadFiles(_) => Method::ChatThreadFiles,
             Self::OperationStatus(_) => Method::OperationStatus,
             Self::OperationCancel(_) => Method::OperationCancel,
         }
@@ -1101,6 +1126,11 @@ impl RpcResult {
             Self::ChatSend(_) => Method::ChatSend,
             Self::ChatStop(_) => Method::ChatStop,
             Self::ChatAttachmentBegin(_) => Method::ChatAttachmentBegin,
+            Self::ChatTurnDiff(_) => Method::ChatTurnDiff,
+            Self::ChatTurnUndo(_) => Method::ChatTurnUndo,
+            Self::ChatThreadRewind(_) => Method::ChatThreadRewind,
+            Self::ChatThreadCommands(_) => Method::ChatThreadCommands,
+            Self::ChatThreadFiles(_) => Method::ChatThreadFiles,
             Self::OperationStatus(_) => Method::OperationStatus,
             Self::OperationCancel(_) => Method::OperationCancel,
         }
@@ -1411,6 +1441,16 @@ impl RpcResponse {
                         return Err("chat thread mismatch");
                     }
                     (RpcCall::ChatStop(p), RpcResult::ChatStop(r))
+                        if p.thread_id != r.thread.thread_id =>
+                    {
+                        return Err("chat thread mismatch");
+                    }
+                    (RpcCall::ChatTurnUndo(p), RpcResult::ChatTurnUndo(r))
+                        if p.thread_id != r.thread.thread_id =>
+                    {
+                        return Err("chat thread mismatch");
+                    }
+                    (RpcCall::ChatThreadRewind(p), RpcResult::ChatThreadRewind(r))
                         if p.thread_id != r.thread.thread_id =>
                     {
                         return Err("chat thread mismatch");

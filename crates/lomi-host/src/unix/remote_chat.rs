@@ -5,19 +5,24 @@
 //! grant workspace, and the working directory always comes from the Host store.
 use lomi_chat::{
     attachments::{Attachment, Kind as AttachmentKind},
+    checkpoint::ChangeStatus,
     cli,
     engine::{Engine, EventSink, Hooks},
+    errors::ErrorKind,
     settings::{self, ApiKind, Permissions, Workspace},
     store::{self, MessageState, Role, ThreadKind, ThreadStreamEvent, ThreadSummary},
 };
 use lomi_remote_protocol::{
-    CHAT_ATTACHMENTS_MAX, CHAT_MESSAGE_CONTENT_BYTES, CHAT_STREAM_TEXT_BYTES, Capability,
-    CapabilitySet, ChatAttachment, ChatAttachmentId, ChatAttachmentKind, ChatEffort, ChatFileName,
+    CHAT_ACTIVITIES_MAX, CHAT_ACTIVITY_TEXT_BYTES, CHAT_ATTACHMENTS_MAX, CHAT_CHANGED_FILES_MAX,
+    CHAT_MESSAGE_CONTENT_BYTES, CHAT_STREAM_TEXT_BYTES, CHAT_THREAD_FILES_MAX, Capability,
+    CapabilitySet, ChatActivity, ChatActivityDiff, ChatActivityId, ChatActivityKind,
+    ChatActivityStatus, ChatActivityText, ChatAttachment, ChatAttachmentId, ChatAttachmentKind,
+    ChatChangeStatus, ChatCommand, ChatEffort, ChatErrorKind, ChatFileChange, ChatFileName,
     ChatKind, ChatMessage, ChatMessageContent, ChatMessageId, ChatMessageState, ChatModel,
-    ChatModelId, ChatName, ChatPermissions, ChatProvider, ChatProviderId, ChatRole,
-    ChatSnapshotPart, ChatStopReason, ChatStreamFrame, ChatStreamText, ChatThread, ChatThreadId,
-    ChatTitle, ChatWorkspaceMode, DecimalU64, Effect, ErrorCode, ErrorDetails,
-    MAX_FRAGMENT_PAYLOAD_LEN, RemoteError, WorkspaceId,
+    ChatModelId, ChatName, ChatPath, ChatPermissions, ChatProvider, ChatProviderId,
+    ChatRewindContext, ChatRole, ChatSnapshotPart, ChatStopReason, ChatStreamFrame, ChatStreamText,
+    ChatThread, ChatThreadId, ChatTitle, ChatTurnChanges, ChatUsage, ChatWorkspaceMode, DecimalU64,
+    Effect, ErrorCode, ErrorDetails, MAX_FRAGMENT_PAYLOAD_LEN, RemoteError, WorkspaceId,
     ipc::ChatLevel,
     rpc::{BoundedList, DisplayText, RpcCall, RpcResult, SubscriptionId},
     streams::ResyncReason,
@@ -167,25 +172,31 @@ fn unknown_outcome() -> RemoteError {
 const FULL: &str = "attachment storage is full";
 /// Maps store/engine failure text (never shown to the client) to a protocol code.
 fn map_failure(message: &str) -> RemoteError {
-    error(if message == store::GONE {
-        ErrorCode::ResourceNotFound
-    } else if message == store::REUSED {
-        ErrorCode::IdempotencyConflict
-    } else if message.contains("changed in another view") {
-        ErrorCode::RevisionConflict
-    } else if message.contains("already waiting")
-        || message.contains("Wait for the response")
-        || message.contains("Stop the response")
-        || message.contains("Stop the reply")
-    {
-        ErrorCode::ChatBusy
-    } else if message.contains(FULL) {
-        ErrorCode::ResourceExhausted
-    } else if message.contains("Another Lomi instance") || message.contains("unavailable") {
-        ErrorCode::ServiceUnavailable
-    } else {
-        ErrorCode::InvalidArgument
-    })
+    error(
+        if message == store::GONE
+            || message == store::NO_MESSAGE
+            || message.contains("has no recorded changes")
+            || message.contains("cannot be edited")
+        {
+            ErrorCode::ResourceNotFound
+        } else if message == store::REUSED {
+            ErrorCode::IdempotencyConflict
+        } else if message.contains("changed in another view") {
+            ErrorCode::RevisionConflict
+        } else if message.contains("already waiting")
+            || message.contains("Wait for the response")
+            || message.contains("Stop the response")
+            || message.contains("Stop the reply")
+        {
+            ErrorCode::ChatBusy
+        } else if message.contains(FULL) {
+            ErrorCode::ResourceExhausted
+        } else if message.contains("Another Lomi instance") || message.contains("unavailable") {
+            ErrorCode::ServiceUnavailable
+        } else {
+            ErrorCode::InvalidArgument
+        },
+    )
 }
 
 // ---- DTO conversion -------------------------------------------------------
@@ -274,8 +285,135 @@ fn to_attachment(a: &Attachment) -> Option<ChatAttachment> {
         size: DecimalU64(a.size),
     })
 }
+/// Activity text without NUL, cut to the protocol bound on a char boundary.
+fn activity_text(text: &str, max: usize) -> ChatActivityText {
+    let clean = prefix(text, max.min(CHAT_ACTIVITY_TEXT_BYTES)).replace('\0', "");
+    ChatActivityText::try_from(clean).expect("bounded NUL-free text")
+}
+fn to_activity(a: &store::Activity) -> Option<ChatActivity> {
+    use store::{ActivityKind as K, ActivityStatus as S};
+    Some(ChatActivity {
+        id: ChatActivityId::try_from(a.id.clone()).ok()?,
+        kind: match a.kind {
+            K::Reasoning => ChatActivityKind::Reasoning,
+            K::Read => ChatActivityKind::Read,
+            K::Edit => ChatActivityKind::Edit,
+            K::Search => ChatActivityKind::Search,
+            K::Execute => ChatActivityKind::Execute,
+            K::Fetch => ChatActivityKind::Fetch,
+            K::Agent => ChatActivityKind::Agent,
+            K::Notice => ChatActivityKind::Notice,
+            K::Question => ChatActivityKind::Question,
+            K::Other => ChatActivityKind::Other,
+        },
+        title: activity_text(&a.title, 1024),
+        status: match a.status {
+            S::Running => ChatActivityStatus::Running,
+            S::Completed => ChatActivityStatus::Completed,
+            S::Failed => ChatActivityStatus::Failed,
+        },
+        at: DecimalU64(a.at),
+        detail: a
+            .detail
+            .as_deref()
+            .map(|d| activity_text(d, store::DETAIL_CAP)),
+        diff: a.diff.as_ref().map(|d| ChatActivityDiff {
+            path: activity_text(&d.path, 4096),
+            before: d
+                .before
+                .as_deref()
+                .map(|b| activity_text(b, store::DIFF_CAP)),
+            after: activity_text(&d.after, store::DIFF_CAP),
+        }),
+    })
+}
+fn to_usage(u: &store::Usage) -> ChatUsage {
+    ChatUsage {
+        input_tokens: DecimalU64(u.input_tokens),
+        output_tokens: DecimalU64(u.output_tokens),
+        cached_input_tokens: DecimalU64(u.cached_input_tokens),
+        cost_micro_usd: u
+            .cost_usd
+            .filter(|c| c.is_finite() && *c >= 0.0)
+            .map(|c| DecimalU64((c * 1e6).round() as u64)),
+    }
+}
+fn to_path(path: &str) -> Option<ChatPath> {
+    ChatPath::try_from(path.to_owned()).ok()
+}
+fn to_paths(paths: &[String]) -> BoundedList<ChatPath, 2000> {
+    BoundedList(
+        paths
+            .iter()
+            .filter_map(|p| to_path(p))
+            .take(CHAT_CHANGED_FILES_MAX)
+            .collect(),
+    )
+}
+fn to_changes(c: &store::TurnChanges) -> ChatTurnChanges {
+    ChatTurnChanges {
+        files: BoundedList(
+            c.files
+                .iter()
+                .filter_map(|f| {
+                    Some(ChatFileChange {
+                        path: to_path(&f.path)?,
+                        status: match f.status {
+                            ChangeStatus::Added => ChatChangeStatus::Added,
+                            ChangeStatus::Modified => ChatChangeStatus::Modified,
+                            ChangeStatus::Deleted => ChatChangeStatus::Deleted,
+                            ChangeStatus::Renamed => ChatChangeStatus::Renamed,
+                        },
+                        additions: f.additions,
+                        deletions: f.deletions,
+                        binary: f.binary,
+                        agent: f.agent,
+                        undone: f.undone,
+                    })
+                })
+                .take(CHAT_CHANGED_FILES_MAX)
+                .collect(),
+        ),
+        undone: c.undone,
+    }
+}
+/// Encoded bytes a message's activity and change list may take; the content gets the rest.
+const EXTRAS_JSON_BUDGET: usize = 384 * 1024;
+type Extras = (Vec<ChatActivity>, Option<ChatTurnChanges>);
+/// Cuts the extras until they fit `EXTRAS_JSON_BUDGET`: diffs first, then details, then the
+/// oldest half of the activities, then half of the change list. True when anything was cut.
+fn fit_extras((activity, changes): &mut Extras) -> bool {
+    let size = |a: &Vec<ChatActivity>, c: &Option<ChatTurnChanges>| {
+        serde_json::to_vec(&(a, c)).map_or(usize::MAX, |v| v.len())
+    };
+    let mut cut = false;
+    while size(activity, changes) > EXTRAS_JSON_BUDGET {
+        cut = true;
+        if activity.iter().any(|a| a.diff.is_some()) {
+            activity.iter_mut().for_each(|a| a.diff = None);
+        } else if activity.iter().any(|a| a.detail.is_some()) {
+            activity.iter_mut().for_each(|a| a.detail = None);
+        } else if !activity.is_empty() {
+            activity.drain(..activity.len().div_ceil(2));
+        } else if let Some(c) = changes.as_mut().filter(|c| !c.files.0.is_empty()) {
+            c.files.0.truncate(c.files.0.len() / 2);
+        } else {
+            break;
+        }
+    }
+    cut
+}
 fn to_message(m: &store::ThreadMessage) -> Result<ChatMessage, RemoteError> {
     let bad = |_| error(ErrorCode::ServiceUnavailable);
+    let mut extras: Extras = (
+        m.activity
+            .iter()
+            .filter_map(to_activity)
+            .take(CHAT_ACTIVITIES_MAX)
+            .collect(),
+        m.changes.as_ref().map(to_changes),
+    );
+    let cut = fit_extras(&mut extras);
     let build = |shown: &str, full: bool| -> Result<ChatMessage, RemoteError> {
         Ok(ChatMessage {
             message_id: ChatMessageId::try_from(m.message_id.clone()).map_err(bad)?,
@@ -285,7 +423,7 @@ fn to_message(m: &store::ThreadMessage) -> Result<ChatMessage, RemoteError> {
                 Role::Assistant => ChatRole::Assistant,
             },
             content: ChatMessageContent::try_from(shown.to_string()).map_err(bad)?,
-            truncated: !full,
+            truncated: !full || cut,
             state: message_state(m.state),
             provider_id: ChatProviderId::try_from(m.instance_id.clone()).map_err(bad)?,
             model: ChatModelId::try_from(m.model.clone()).map_err(bad)?,
@@ -298,6 +436,15 @@ fn to_message(m: &store::ThreadMessage) -> Result<ChatMessage, RemoteError> {
                 .error
                 .as_deref()
                 .and_then(|e| DisplayText::try_from(prefix(e, 4000).to_string()).ok()),
+            error_kind: m.error_kind.map(|k| match k {
+                ErrorKind::Auth => ChatErrorKind::Auth,
+                ErrorKind::RateLimit => ChatErrorKind::RateLimit,
+                ErrorKind::Network => ChatErrorKind::Network,
+                ErrorKind::MissingCli => ChatErrorKind::MissingCli,
+                ErrorKind::ContextLength => ChatErrorKind::ContextLength,
+                ErrorKind::Other => ChatErrorKind::Other,
+            }),
+            retry_at_ms: m.retry_at_ms.map(DecimalU64),
             created_ms: DecimalU64(m.created_ms),
             attachments: BoundedList(
                 m.attachments
@@ -306,6 +453,9 @@ fn to_message(m: &store::ThreadMessage) -> Result<ChatMessage, RemoteError> {
                     .take(CHAT_ATTACHMENTS_MAX)
                     .collect(),
             ),
+            activity: BoundedList(extras.0.clone()),
+            usage: m.usage.as_ref().map(to_usage),
+            changes: extras.1.clone(),
         })
     };
     // Budget by the encoded size: quotes, newlines and control characters expand.
@@ -466,7 +616,13 @@ struct Active {
     text: String,
     /// Host frame counter; equals the engine's `seq` unless a delta had to be split.
     seq: u64,
+    /// Current state of each activity, in order of first appearance.
+    activity: Vec<ChatActivity>,
 }
+/// Activities a new subscription gets after the snapshot of a running reply; older ones
+/// reach it with the stored message (`chat.thread.get`, flushed while streaming) and the
+/// final `message` frame.
+const SNAPSHOT_ACTIVITIES: usize = 32;
 #[derive(Default)]
 struct RouterState {
     subs: Vec<Weak<SubShared>>,
@@ -486,7 +642,9 @@ struct Router(Mutex<RouterState>);
 fn frame_size(frame: &ChatStreamFrame) -> usize {
     256 + match frame {
         ChatStreamFrame::Delta { text, .. } => text.as_str().len(),
-        ChatStreamFrame::Message { message } => message.content.as_str().len(),
+        ChatStreamFrame::Message { .. } | ChatStreamFrame::Activity { .. } => {
+            serde_json::to_vec(frame).map_or(MESSAGE_JSON_BUDGET, |v| v.len())
+        }
         _ => 0,
     }
 }
@@ -555,6 +713,7 @@ impl Router {
                     thread: thread.to_owned(),
                     text: String::new(),
                     seq: 0,
+                    activity: Vec::new(),
                 });
         }
     }
@@ -573,6 +732,7 @@ impl Router {
                 thread: thread.to_owned(),
                 text: String::new(),
                 seq: 0,
+                activity: Vec::new(),
             });
         entry.text.push_str(text);
         let mut frames = Vec::new();
@@ -589,6 +749,34 @@ impl Router {
         for frame in frames {
             Self::deliver(&mut s, workspace, Some(thread), frame);
         }
+    }
+    fn activity(&self, workspace: &str, thread: &str, message_id: &str, a: &store::Activity) {
+        let (Ok(id), Some(activity)) = (
+            ChatMessageId::try_from(message_id.to_owned()),
+            to_activity(a),
+        ) else {
+            return;
+        };
+        let mut s = self.lock();
+        let Some(entry) = s.active.get_mut(message_id) else {
+            return;
+        };
+        match entry.activity.iter().position(|x| x.id == activity.id) {
+            Some(i) => entry.activity[i] = activity.clone(),
+            None if entry.activity.len() < CHAT_ACTIVITIES_MAX => {
+                entry.activity.push(activity.clone())
+            }
+            None => {}
+        }
+        Self::deliver(
+            &mut s,
+            workspace,
+            Some(thread),
+            ChatStreamFrame::Activity {
+                message_id: id,
+                activity,
+            },
+        );
     }
     fn finished(&self, workspace: &str, thread: &ThreadSummary, message: &store::ThreadMessage) {
         let mut s = self.lock();
@@ -619,20 +807,31 @@ impl Router {
         stored: impl FnOnce() -> Option<Snapshot>,
     ) -> ChatSub {
         let mut s = self.lock();
-        let snapshot = thread.and_then(|t| {
-            s.active
-                .iter()
-                .find(|(_, a)| a.thread == t)
-                .map(|(id, a)| {
-                    Snapshot::new(id.clone(), ChatMessageState::Streaming, a.seq, &a.text)
-                })
-                .or_else(stored)
-        });
+        let live = thread.and_then(|t| s.active.iter().find(|(_, a)| a.thread == t));
+        let mut frames = VecDeque::new();
+        if let Some((id, a)) = live
+            && let Ok(message_id) = ChatMessageId::try_from(id.clone())
+        {
+            let skip = a.activity.len().saturating_sub(SNAPSHOT_ACTIVITIES);
+            for activity in &a.activity[skip..] {
+                let frame = ChatStreamFrame::Activity {
+                    message_id,
+                    activity: activity.clone(),
+                };
+                frames.push_back((frame.clone(), frame_size(&frame)));
+            }
+        }
+        let snapshot = live
+            .map(|(id, a)| Snapshot::new(id.clone(), ChatMessageState::Streaming, a.seq, &a.text))
+            .or_else(|| thread.and_then(|_| stored()));
+        let bytes = frames.iter().map(|(_, n)| n).sum();
         let shared = Arc::new(SubShared {
             workspace: workspace.to_owned(),
             thread: thread.map(str::to_owned),
             queue: Mutex::new(Queue {
                 snapshot,
+                frames,
+                bytes,
                 ..Queue::default()
             }),
             waker: Mutex::new(None),
@@ -667,8 +866,12 @@ impl EventSink for HostSink {
                 }
                 self.router.finished(&self.workspace, &thread, &message)
             }
-            // The remote chat protocol carries text only; the final message keeps the activity.
-            ThreadStreamEvent::Activity { .. } => {}
+            ThreadStreamEvent::Activity {
+                message_id,
+                activity,
+            } => self
+                .router
+                .activity(&self.workspace, &self.thread, &message_id, &activity),
         }
     }
 }
@@ -1371,7 +1574,7 @@ impl Chat {
             return Err(error(ErrorCode::ScopeDenied));
         }
         let (g, s, call) = (grant.clone(), scope.clone(), call.clone());
-        let mutation = lomi_remote_protocol::is_chat_mutation(call.method());
+        let mutation = lomi_remote_protocol::is_chat_effect(call.method());
         let reply = handle.call(deadline, mutation, move |ctx| async move {
             run(&ctx, &g, &s, call).await
         })??;
@@ -1653,6 +1856,7 @@ async fn run(ctx: &Ctx, grant: &Grant, scope: &Scope, call: RpcCall) -> Result<R
         RpcCall::ChatThreadUpdate(p) => Some((p.thread_id, p.expected_revision.0)),
         RpcCall::ChatThreadSetPermissions(p) => Some((p.thread_id, p.expected_revision.0)),
         RpcCall::ChatThreadDelete(p) => Some((p.thread_id, p.expected_revision.0)),
+        RpcCall::ChatThreadRewind(p) => Some((p.thread_id, p.expected_revision.0)),
         _ => None,
     };
     let ws = String::from(scope.workspace);
@@ -1916,13 +2120,32 @@ async fn run_call(
             if !permits(grant, level, thread_permission(thread.permissions)) {
                 return Err(ctx.deny(grant, &ws, "update", "thread permission above grant"));
             }
-            if let Some(model) = &p.model {
+            // A move to another provider of the same kind (the desktop moves a CLI chat by
+            // sending with another CLI); the model must exist at the target.
+            let target = p.provider_id.as_ref().map(|id| id.as_str().to_owned());
+            let moved = target
+                .as_ref()
+                .filter(|t| **t != thread.instance_id)
+                .cloned();
+            if p.model.is_some() || moved.is_some() {
                 // Between replies only (the store refuses a running one); the next reply
                 // resumes the native session with the new model.
-                let known = ctx.provider(&thread.instance_id).await;
-                if known.is_none_or(|k| {
-                    !k.models.0.is_empty() && !k.models.0.iter().any(|m| m.model_id == *model)
-                }) {
+                let provider = moved.as_deref().unwrap_or(&thread.instance_id);
+                let Some(known) = ctx.provider(provider).await else {
+                    return Err(error(ErrorCode::InvalidArgument));
+                };
+                let kind = match thread.kind {
+                    ThreadKind::Api => ChatKind::Api,
+                    ThreadKind::Cli => ChatKind::Cli,
+                };
+                let model = p
+                    .model
+                    .as_ref()
+                    .map_or(thread.model.as_str(), |m| m.as_str());
+                if known.kind != kind
+                    || (!known.models.0.is_empty()
+                        && !known.models.0.iter().any(|m| m.model_id.as_str() == model))
+                {
                     return Err(error(ErrorCode::InvalidArgument));
                 }
             }
@@ -1933,7 +2156,7 @@ async fn run_call(
                 thread_id: thread.thread_id.clone(),
                 expected_revision: p.expected_revision.0,
                 title: p.title.as_ref().map(|t| t.as_str().to_owned()),
-                instance_id: None,
+                instance_id: moved.clone(),
                 model: p.model.as_ref().map(|m| m.as_str().to_owned()),
                 effort: p
                     .effort
@@ -1941,11 +2164,32 @@ async fn run_call(
                     .map(|e| e.as_ref().map(|e| e.as_str().to_owned())),
                 permissions: None,
             };
-            let e = ctx.engine.clone();
+            let (e, cli_move) = (
+                ctx.engine.clone(),
+                moved.is_some() && thread.kind == ThreadKind::Cli,
+            );
             let updated = blk(move || {
-                e.with(|i| i.store.update_receipted(&op, &request, &update, |_| Ok(())))
+                e.with(|i| {
+                    let updated = i
+                        .store
+                        .update_receipted(&op, &request, &update, |_| Ok(()))?;
+                    // What the engine does when a send switches CLIs, under the same lock so
+                    // no send starts in between: a new session that gets the chat as text.
+                    // A replayed operation finds the thread already moved and skips this.
+                    if cli_move && updated.revision == update.expected_revision + 1 {
+                        i.store.set_native_session(&updated.thread_id, None)?;
+                        i.store.set_pending_rewind(
+                            &updated.thread_id,
+                            Some(&store::PendingRewind::Replay),
+                        )?;
+                    }
+                    Ok(updated)
+                })
             })
             .await?;
+            if moved.is_some() {
+                ctx.engine.forget_session(&updated.thread_id);
+            }
             ctx.audit(
                 grant,
                 &ws,
@@ -2159,6 +2403,239 @@ async fn run_call(
             ok(RpcResult::ChatStop(
                 lomi_remote_protocol::ChatThreadResult {
                     thread: to_thread(&current)?,
+                },
+            ))
+        }
+        RpcCall::ChatTurnDiff(p) => {
+            let thread = ctx.scoped_thread(&ws, &p.thread_id).await?;
+            let (e, tid, mid, path) = (
+                ctx.engine.clone(),
+                thread.thread_id,
+                String::from(p.message_id),
+                p.path.as_str().to_owned(),
+            );
+            let diff = blk(move || e.turn_diff(&tid, &mid, &path)).await?;
+            // The engine caps a diff at 512 KiB plus a note; escaping may expand it further.
+            let shown = fit_json(
+                prefix(&diff, CHAT_MESSAGE_CONTENT_BYTES),
+                MESSAGE_JSON_BUDGET,
+            );
+            ok(RpcResult::ChatTurnDiff(
+                lomi_remote_protocol::ChatTurnDiffResult {
+                    diff: ChatMessageContent::try_from(shown.to_owned())
+                        .map_err(|_| error(ErrorCode::ServiceUnavailable))?,
+                    truncated: shown.len() < diff.len(),
+                },
+            ))
+        }
+        RpcCall::ChatTurnUndo(p) => {
+            let thread = ctx.scoped_thread(&ws, &p.thread_id).await?;
+            let perm = thread_permission(thread.permissions);
+            if !permits(grant, level, perm) {
+                return Err(ctx.deny(grant, &ws, "undo", "thread permission above grant"));
+            }
+            let (tid, mid) = (thread.thread_id.clone(), String::from(p.message_id));
+            let paths = p
+                .paths
+                .map(|l| l.0.into_iter().map(String::from).collect::<Vec<_>>());
+            // Intent row first: files are only restored with an audit record.
+            ctx.audit_strict(
+                grant,
+                &ws,
+                serde_json::json!({"op": "undo", "thread": tid, "message": mid, "files": paths.as_ref().map(Vec::len), "outcome": "intent"}),
+            )?;
+            let e = ctx.engine.clone();
+            let (t, m) = (tid.clone(), mid.clone());
+            let undone = blk(move || e.turn_undo(&t, &m, paths)).await;
+            let (report, _) = match undone {
+                Ok(r) => r,
+                Err(err) => {
+                    ctx.audit(grant, &ws, serde_json::json!({"op": "undo", "thread": tid, "message": mid, "outcome": "error"}));
+                    return Err(err);
+                }
+            };
+            ctx.audit(
+                grant,
+                &ws,
+                serde_json::json!({"op": "undo", "thread": tid, "message": mid, "restored": report.restored.len(), "skipped": report.skipped.len(), "outcome": "ok"}),
+            );
+            let current = ctx.scoped_thread(&ws, &p.thread_id).await?;
+            ctx.router.thread_changed(&current);
+            ok(RpcResult::ChatTurnUndo(
+                lomi_remote_protocol::ChatTurnUndoResult {
+                    thread: to_thread(&current)?,
+                    restored: to_paths(&report.restored),
+                    skipped: to_paths(&report.skipped),
+                },
+            ))
+        }
+        RpcCall::ChatThreadRewind(p) => {
+            let thread = ctx.scoped_thread(&ws, &p.thread_id).await?;
+            let perm = thread_permission(thread.permissions);
+            if !permits(grant, level, perm) {
+                return Err(ctx.deny(grant, &ws, "rewind", "thread permission above grant"));
+            }
+            if ctx.engine.is_active(&thread.thread_id).unwrap_or(true) {
+                return Err(error(ErrorCode::ChatBusy));
+            }
+            let (tid, mid) = (thread.thread_id.clone(), String::from(p.message_id));
+            ctx.audit_strict(
+                grant,
+                &ws,
+                serde_json::json!({"op": "rewind", "thread": tid, "message": mid, "restoreFiles": p.restore_files, "outcome": "intent"}),
+            )?;
+            let cap = ctx.attach_cap.load(std::sync::atomic::Ordering::Relaxed);
+            // The removed message's files are copied first as unsent uploads of this thread:
+            // the rewind deletes the originals, the copies go out with the edited message.
+            let (e, t, m) = (ctx.engine.clone(), tid.clone(), mid.clone());
+            let (text, copies) = blk(move || {
+                e.with(|i| {
+                    let message = i.store.message(&t, &m)?;
+                    if message.role != Role::User {
+                        return Err("That message cannot be edited.".into());
+                    }
+                    let size: u64 = message.attachments.iter().map(|a| a.size).sum();
+                    if i.store.attachments_bytes()?.saturating_add(size) > cap {
+                        return Err(FULL.to_owned());
+                    }
+                    let dir = i.store.attachments_dir();
+                    let mut copies = Vec::new();
+                    for a in &message.attachments {
+                        let copied = lomi_chat::attachments::read(&dir, a).and_then(|data| {
+                            i.store.attachment_import_for(Some(&t), &a.name, &data)
+                        });
+                        match copied {
+                            Ok(c) => copies.push(c),
+                            Err(err) => {
+                                for c in &copies {
+                                    let _ = i.store.attachment_discard(&c.id);
+                                }
+                                return Err(err);
+                            }
+                        }
+                    }
+                    Ok((message.content, copies))
+                })
+            })
+            .await?;
+
+            let request = store::ThreadRewind {
+                thread_id: tid.clone(),
+                message_id: mid.clone(),
+                expected_revision: p.expected_revision.0,
+                restore_files: p.restore_files,
+            };
+            let e = ctx.engine.clone();
+            let report = match blk(move || e.rewind(&request)).await {
+                Ok(r) => r,
+                Err(err) => {
+                    let (e, ids) = (
+                        ctx.engine.clone(),
+                        copies.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+                    );
+                    let _ = blk(move || {
+                        e.with(|i| {
+                            ids.iter()
+                                .for_each(|id| drop(i.store.attachment_discard(id)));
+                            Ok(())
+                        })
+                    })
+                    .await;
+                    ctx.audit(grant, &ws, serde_json::json!({"op": "rewind", "thread": tid, "message": mid, "outcome": "error"}));
+                    return Err(err);
+                }
+            };
+            ctx.audit(
+                grant,
+                &ws,
+                serde_json::json!({"op": "rewind", "thread": tid, "message": mid, "restored": report.restored.len(), "skipped": report.skipped.len(), "outcome": "ok"}),
+            );
+            ctx.router.thread_changed(&report.thread);
+            ok(RpcResult::ChatThreadRewind(
+                lomi_remote_protocol::ChatThreadRewindResult {
+                    thread: to_thread(&report.thread)?,
+                    restored: to_paths(&report.restored),
+                    skipped: to_paths(&report.skipped),
+                    context: match report.context {
+                        store::RewindContext::Api => ChatRewindContext::Api,
+                        store::RewindContext::Native => ChatRewindContext::Native,
+                        store::RewindContext::Fresh => ChatRewindContext::Fresh,
+                        store::RewindContext::Replay => ChatRewindContext::Replay,
+                    },
+                    // A user message holds at most 256 KiB, below the content bound.
+                    text: ChatMessageContent::try_from(
+                        prefix(&text, CHAT_MESSAGE_CONTENT_BYTES).to_owned(),
+                    )
+                    .map_err(|_| error(ErrorCode::ServiceUnavailable))?,
+                    attachments: BoundedList(
+                        copies
+                            .iter()
+                            .filter_map(to_attachment)
+                            .take(CHAT_ATTACHMENTS_MAX)
+                            .collect(),
+                    ),
+                },
+            ))
+        }
+        RpcCall::ChatThreadCommands(p) => {
+            let thread = match &p.thread_id {
+                Some(id) => Some(ctx.scoped_thread(&ws, id).await?),
+                None => None,
+            };
+            let project = thread
+                .as_ref()
+                .map_or(scope.root.to_string_lossy().into_owned(), |t| {
+                    t.project.clone()
+                });
+            let (e, tid, provider) = (
+                ctx.engine.clone(),
+                thread.map(|t| t.thread_id),
+                p.provider_id.as_str().to_owned(),
+            );
+            let list = blk(move || Ok(e.commands(tid.as_deref(), &provider, &project))).await?;
+            ok(RpcResult::ChatThreadCommands(
+                lomi_remote_protocol::ChatThreadCommandsResult {
+                    commands: BoundedList(
+                        list.iter()
+                            .filter_map(|c| {
+                                Some(ChatCommand {
+                                    name: ChatName::try_from(c.name.clone()).ok()?,
+                                    description: activity_text(&c.description, 1024),
+                                    argument_hint: activity_text(&c.argument_hint, 256),
+                                })
+                            })
+                            .take(256)
+                            .collect(),
+                    ),
+                },
+            ))
+        }
+        RpcCall::ChatThreadFiles(p) => {
+            let thread = ctx.scoped_thread(&ws, &p.thread_id).await?;
+            let Some(cwd) = thread.cwd else {
+                return ok(RpcResult::ChatThreadFiles(
+                    lomi_remote_protocol::ChatThreadFilesResult {
+                        files: BoundedList(Vec::new()),
+                        truncated: false,
+                    },
+                ));
+            };
+            let all = blk(move || Ok(lomi_chat::checkpoint::mention_files(cwd.as_ref()))).await?;
+            // Paths are kept in order until the encoded list would pass one logical message.
+            let (mut files, mut used) = (Vec::new(), 0);
+            for path in all.iter().take(CHAT_THREAD_FILES_MAX) {
+                let Some(p) = to_path(path) else { continue };
+                used += path.chars().map(escaped_len).sum::<usize>() + 3;
+                if used > MESSAGE_JSON_BUDGET {
+                    break;
+                }
+                files.push(p);
+            }
+            let truncated = files.len() < all.len();
+            ok(RpcResult::ChatThreadFiles(
+                lomi_remote_protocol::ChatThreadFilesResult {
+                    files: BoundedList(files),
+                    truncated,
                 },
             ))
         }
@@ -3815,5 +4292,442 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
         assert!(seen.lock().unwrap().is_empty(), "no request without a key");
         let messages = fx.messages(&thread);
         assert_eq!(messages.last().unwrap().state, ChatMessageState::Failed);
+    }
+
+    // ---- parity (stage A) -------------------------------------------------------------
+
+    /// A Claude one-shot that rewrites `a.txt` and streams the recorded tool fixture (init with
+    /// two `/` commands, reasoning, tool calls, usage, a session id).
+    fn edit_fx() -> Fx {
+        let fx = fx(
+            "cat >/dev/null\nprintf 'new\\n' > a.txt\ncat \"$(dirname \"$0\")/stream.jsonl\"\n",
+            ChatLevel::Full,
+        );
+        let stream = include_str!("../../../lomi-chat/src/fixtures/claude-tools.jsonl").replace(
+            "\"slash_commands\": []",
+            "\"slash_commands\": [\"compact\", \"review\"]",
+        );
+        std::fs::write(fx.dir.join("bin/stream.jsonl"), stream).unwrap();
+        std::fs::write(fx.scope.root.join("a.txt"), "old\n").unwrap();
+        fx
+    }
+    fn tid(t: &ChatThread) -> String {
+        String::from(t.thread_id)
+    }
+    fn reader() -> Grant {
+        Grant {
+            capabilities: CapabilitySet::try_from(vec![
+                Capability::WorkspaceRead,
+                Capability::ChatRead,
+            ])
+            .unwrap(),
+            ..grant(ChatLevel::Full)
+        }
+    }
+
+    #[test]
+    fn an_edit_turn_streams_activity_and_its_changes_diff_and_undo() {
+        let fx = edit_fx();
+        let thread = fx.create("edit").unwrap();
+        let mut sub = None;
+        fx.run_as(
+            &fx.grant,
+            &fx.scope,
+            rpc(
+                "chat.subscribe",
+                json!({"threadId":tid(&thread),"after":null}),
+            ),
+            &mut sub,
+        )
+        .unwrap();
+        fx.send_with(&thread, thread.revision.0, &op()).unwrap();
+        let (mut frames, start) = (Vec::new(), Instant::now());
+        while !frames
+            .iter()
+            .any(|f| matches!(f, ChatStreamFrame::Message { .. }))
+        {
+            assert!(start.elapsed() < Duration::from_secs(15), "{frames:?}");
+            match sub.as_ref().unwrap().poll() {
+                Some(f) => frames.push(f),
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        fx.wait_idle();
+        let edits = frames
+            .iter()
+            .filter(|f| matches!(f, ChatStreamFrame::Activity { activity, .. } if activity.kind == ChatActivityKind::Edit))
+            .count();
+        assert!(edits > 0, "{frames:?}");
+        let messages = fx.messages(&thread);
+        let reply = messages.last().unwrap();
+        assert_eq!(reply.state, ChatMessageState::Completed);
+        assert!(
+            reply
+                .activity
+                .0
+                .iter()
+                .any(|a| a.kind == ChatActivityKind::Read)
+        );
+        assert!(reply.usage.is_some() && !reply.truncated);
+        let changes = reply
+            .changes
+            .as_ref()
+            .expect("the checkpoint recorded the edit");
+        assert_eq!(changes.files.0.len(), 1);
+        assert_eq!(changes.files.0[0].path.as_str(), "a.txt");
+        assert_eq!(changes.files.0[0].status, ChatChangeStatus::Modified);
+
+        let (t, m) = (tid(&thread), String::from(reply.message_id));
+        let diff = |path: &str, message: &str| {
+            fx.run_as(
+                &reader(),
+                &fx.scope,
+                rpc(
+                    "chat.turn.diff",
+                    json!({"threadId":t,"messageId":message,"path":path}),
+                ),
+                &mut None,
+            )
+        };
+        let R::ChatTurnDiff(d) = diff("a.txt", &m).unwrap() else {
+            panic!()
+        };
+        assert!(d.diff.as_str().contains("-old") && d.diff.as_str().contains("+new"));
+        assert!(!d.truncated);
+        assert_eq!(
+            diff("b.txt", &m).unwrap_err().code(),
+            ErrorCode::InvalidArgument
+        );
+        let user = String::from(messages[0].message_id);
+        assert_eq!(
+            diff("a.txt", &user).unwrap_err().code(),
+            ErrorCode::ResourceNotFound
+        );
+
+        let undo = |g: &Grant| {
+            fx.run_as(
+                g,
+                &fx.scope,
+                rpc(
+                    "chat.turn.undo",
+                    json!({"threadId":t,"messageId":m,"paths":null}),
+                ),
+                &mut None,
+            )
+        };
+        assert_eq!(undo(&reader()).unwrap_err().code(), ErrorCode::ScopeDenied);
+        assert_eq!(
+            std::fs::read_to_string(fx.scope.root.join("a.txt")).unwrap(),
+            "new\n"
+        );
+        let R::ChatTurnUndo(u) = undo(&fx.grant).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            u.restored
+                .0
+                .iter()
+                .map(ChatPath::as_str)
+                .collect::<Vec<_>>(),
+            ["a.txt"]
+        );
+        assert!(u.thread.revision.0 > thread.revision.0);
+        assert_eq!(
+            std::fs::read_to_string(fx.scope.root.join("a.txt")).unwrap(),
+            "old\n"
+        );
+        assert!(
+            fx.messages(&thread)
+                .last()
+                .unwrap()
+                .changes
+                .as_ref()
+                .unwrap()
+                .undone
+        );
+        assert_eq!(
+            undo(&fx.grant).unwrap_err().code(),
+            ErrorCode::InvalidArgument
+        );
+
+        // The one-shot's init line fills the `/` list, for the thread and for new chats.
+        for params in [
+            json!({"threadId":t,"providerId":"claude"}),
+            json!({"threadId":null,"providerId":"claude"}),
+        ] {
+            let start = Instant::now();
+            loop {
+                let R::ChatThreadCommands(c) = fx
+                    .run_as(
+                        &reader(),
+                        &fx.scope,
+                        rpc("chat.thread.commands", params.clone()),
+                        &mut None,
+                    )
+                    .unwrap()
+                else {
+                    panic!()
+                };
+                let names: Vec<_> = c
+                    .commands
+                    .0
+                    .iter()
+                    .map(|c| c.name.as_str().to_owned())
+                    .collect();
+                if names == ["compact", "review"] {
+                    break;
+                }
+                // The per-project cache is written off the turn's thread.
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "{params} {names:?}"
+                );
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+        std::fs::create_dir_all(fx.scope.root.join("src")).unwrap();
+        std::fs::write(fx.scope.root.join("src/m.rs"), "x").unwrap();
+        let R::ChatThreadFiles(f) = fx
+            .run(rpc("chat.thread.files", json!({"threadId":t})))
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            f.files.0.iter().map(ChatPath::as_str).collect::<Vec<_>>(),
+            ["a.txt", "src/m.rs"]
+        );
+        assert!(!f.truncated);
+    }
+
+    #[test]
+    fn rewind_returns_the_message_with_fresh_uploads_and_refuses_unsafe_cases() {
+        let fx = fx(HELLO, ChatLevel::Full);
+        let thread = fx.create("read-only").unwrap();
+        let file = fx.upload(&fx.grant, &thread, "a.txt", b"abc").unwrap();
+        fx.send_files(&thread, &[file.attachment_id]).unwrap();
+        fx.wait_idle();
+        let messages = fx.messages(&thread);
+        let current = fx.threads()[0].revision;
+        let (t, user, reply) = (
+            tid(&thread),
+            String::from(messages[0].message_id),
+            String::from(messages[1].message_id),
+        );
+        let rewind = |g: &Grant, scope: &Scope, message: &str, rev: u64| {
+            fx.run_as(
+                g,
+                scope,
+                rpc(
+                    "chat.thread.rewind",
+                    json!({"threadId":t,"messageId":message,"expectedRevision":rev.to_string(),"restoreFiles":true}),
+                ),
+                &mut None,
+            )
+        };
+        let code = |r: Result<RpcResult, RemoteError>| r.unwrap_err().code();
+        assert_eq!(
+            code(rewind(&reader(), &fx.scope, &user, current)),
+            ErrorCode::ScopeDenied
+        );
+        assert_eq!(
+            code(rewind(&fx.grant, &fx.scope, &user, current - 1)),
+            ErrorCode::RevisionConflict
+        );
+        assert_eq!(
+            code(rewind(&fx.grant, &fx.scope, &reply, current)),
+            ErrorCode::ResourceNotFound
+        );
+        let other = Scope {
+            workspace: WorkspaceId::from_bytes([9; 16]).unwrap(),
+            ..fx.scope.clone()
+        };
+        assert_eq!(
+            code(rewind(&fx.grant, &other, &user, current)),
+            ErrorCode::ResourceNotFound
+        );
+        assert_eq!(fx.messages(&thread).len(), 2, "nothing was removed");
+
+        let R::ChatThreadRewind(r) = rewind(&fx.grant, &fx.scope, &user, current).unwrap() else {
+            panic!()
+        };
+        assert_eq!(r.text.as_str(), TEXT);
+        assert_eq!(r.context, ChatRewindContext::Fresh);
+        assert_eq!(r.attachments.0.len(), 1);
+        assert_ne!(r.attachments.0[0].attachment_id, file.attachment_id);
+        assert!(fx.messages(&thread).is_empty());
+        // The copy is an unsent upload of this thread: the edited message sends it.
+        let edited = ChatThread {
+            revision: r.thread.revision,
+            ..thread.clone()
+        };
+        fx.send_files(&edited, &[r.attachments.0[0].attachment_id])
+            .unwrap();
+        fx.wait_idle();
+
+        // While a reply runs nothing is removed.
+        std::fs::write(
+            fx.dir.join("bin/claude"),
+            "#!/bin/sh\ncat >/dev/null\nsleep 3\nprintf '%s\\n' '{\"type\":\"result\",\"result\":\"late\"}'",
+        )
+        .unwrap();
+        let rev = fx.threads()[0].revision;
+        let running = ChatThread {
+            revision: DecimalU64(rev),
+            ..thread.clone()
+        };
+        fx.send_with(&running, rev, &op()).unwrap();
+        let now = fx.threads()[0].revision;
+        let first = String::from(fx.messages(&thread)[0].message_id);
+        assert_eq!(
+            code(rewind(&fx.grant, &fx.scope, &first, now)),
+            ErrorCode::ChatBusy
+        );
+        fx.run(rpc("chat.stop", json!({"threadId":t}))).unwrap();
+    }
+
+    #[test]
+    fn a_cli_thread_moves_to_another_cli_and_replays_the_chat() {
+        let mut fx = fx(HELLO, ChatLevel::Full);
+        let bin = fx.dir.join("bin/claude");
+        fx.chat = Chat {
+            root: Some(fx.dir.join("chat")),
+            keys: None,
+            resolve: Some(Arc::new(move |cli| {
+                matches!(cli, "claude" | "codex").then(|| bin.clone())
+            })),
+            handle: Mutex::new(None),
+        };
+        let thread = fx.create("read-only").unwrap();
+        let engine = fx.chat.handle().unwrap().ctx.engine.clone();
+        engine
+            .with(|i| i.store.set_native_session(&tid(&thread), Some("sess")))
+            .unwrap();
+        let update = |provider: &str, rev: u64, op_id: &str| {
+            fx.run(rpc(
+                "chat.thread.update",
+                json!({"operationId":op_id,"threadId":tid(&thread),"expectedRevision":rev.to_string(),
+                    "providerId":provider,"model":"m"}),
+            ))
+        };
+        assert_eq!(
+            update("nope", thread.revision.0, &op()).unwrap_err().code(),
+            ErrorCode::InvalidArgument
+        );
+        let id = op();
+        let R::ChatThreadUpdate(moved) = update("codex", thread.revision.0, &id).unwrap() else {
+            panic!()
+        };
+        assert_eq!(moved.thread.provider_id.as_str(), "codex");
+        let (session, pending) = engine
+            .with(|i| {
+                Ok((
+                    i.store.native_session(&tid(&thread))?,
+                    i.store.pending_rewind(&tid(&thread))?,
+                ))
+            })
+            .unwrap();
+        assert_eq!(session, None, "the old CLI's session is not resumed");
+        assert_eq!(pending, Some(store::PendingRewind::Replay));
+        // A replay returns the same thread and changes nothing.
+        let R::ChatThreadUpdate(again) = update("codex", thread.revision.0, &id).unwrap() else {
+            panic!()
+        };
+        assert_eq!(again.thread, moved.thread);
+    }
+
+    #[test]
+    fn every_parity_method_is_scoped_to_the_grant_workspace() {
+        let fx = fx(HELLO, ChatLevel::Full);
+        let thread = fx.create("read-only").unwrap();
+        let other = Scope {
+            workspace: WorkspaceId::from_bytes([9; 16]).unwrap(),
+            ..fx.scope.clone()
+        };
+        let (t, m) = (tid(&thread), "0".repeat(32));
+        for (method, params) in [
+            (
+                "chat.turn.diff",
+                json!({"threadId":t,"messageId":m,"path":"a"}),
+            ),
+            (
+                "chat.turn.undo",
+                json!({"threadId":t,"messageId":m,"paths":null}),
+            ),
+            (
+                "chat.thread.commands",
+                json!({"threadId":t,"providerId":"claude"}),
+            ),
+            ("chat.thread.files", json!({"threadId":t})),
+            (
+                "chat.thread.update",
+                json!({"operationId":op(),"threadId":t,"expectedRevision":"1","providerId":"claude"}),
+            ),
+        ] {
+            let err = fx
+                .run_as(&fx.grant, &other, rpc(method, params), &mut None)
+                .unwrap_err();
+            assert_eq!(err.code(), ErrorCode::ResourceNotFound, "{method}");
+        }
+    }
+
+    #[test]
+    fn activity_and_changes_are_cut_to_fit_one_message() {
+        let huge = "\u{1}".repeat(store::DIFF_CAP);
+        let activity: Vec<_> = (0..store::MAX_ACTIVITIES)
+            .map(|i| store::Activity {
+                id: format!("t{i}"),
+                kind: store::ActivityKind::Edit,
+                title: "\u{1}".repeat(4096),
+                status: store::ActivityStatus::Completed,
+                at: 0,
+                detail: Some("\u{1}".repeat(store::DETAIL_CAP)),
+                diff: Some(store::ActivityDiff {
+                    path: "a".into(),
+                    before: Some(huge.clone()),
+                    after: huge.clone(),
+                }),
+                approval: None,
+                question: None,
+            })
+            .collect();
+        let files = (0..2000)
+            .map(|i| lomi_chat::checkpoint::FileChange {
+                path: format!("{}{i}", "\u{1}x".repeat(500)),
+                status: ChangeStatus::Added,
+                additions: 1,
+                deletions: 0,
+                binary: false,
+                agent: false,
+                undone: false,
+            })
+            .collect();
+        let message = store::ThreadMessage {
+            message_id: "0".repeat(32),
+            seq: 1,
+            role: Role::Assistant,
+            content: "\u{1}".repeat(store::MAX_CONTEXT),
+            state: MessageState::Completed,
+            instance_id: "claude".into(),
+            model: "m".into(),
+            stream_seq: 1,
+            stop_reason: None,
+            error: None,
+            error_kind: None,
+            retry_at_ms: None,
+            created_ms: 1,
+            attachments: Vec::new(),
+            activity,
+            usage: None,
+            changes: Some(store::TurnChanges {
+                files,
+                undone: false,
+            }),
+        };
+        let dto = to_message(&message).unwrap();
+        assert!(dto.truncated);
+        assert!(serde_json::to_vec(&dto).unwrap().len() <= MESSAGE_JSON_BUDGET + 1024);
+        let frame = ChatStreamFrame::Message { message: dto };
+        assert!(serde_json::to_vec(&frame).unwrap().len() < lomi_remote_protocol::MAX_MESSAGE_LEN);
     }
 }

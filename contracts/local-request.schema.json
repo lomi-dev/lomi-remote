@@ -11,6 +11,13 @@
       "maxItems": 256,
       "type": "array"
     },
+    "BoundedList10": {
+      "items": {
+        "$ref": "#/$defs/ChatPath"
+      },
+      "maxItems": 2000,
+      "type": "array"
+    },
     "BoundedList2": {
       "items": {
         "$ref": "#/$defs/LocalRootPath"
@@ -156,6 +163,15 @@
       },
       "type": "string"
     },
+    "ChatPath": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 4096
+    },
     "ChatPermissions": {
       "enum": [
         "read-only",
@@ -269,6 +285,28 @@
       "type": "string",
       "x-lomi-maxUtf8Bytes": 65536
     },
+    "ChatThreadCommandsParams": {
+      "additionalProperties": false,
+      "properties": {
+        "providerId": {
+          "$ref": "#/$defs/ChatProviderId"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "providerId"
+      ],
+      "type": "object"
+    },
     "ChatThreadCreateParams": {
       "additionalProperties": false,
       "properties": {
@@ -337,6 +375,18 @@
       ],
       "type": "object"
     },
+    "ChatThreadFilesParams": {
+      "additionalProperties": false,
+      "properties": {
+        "threadId": {
+          "$ref": "#/$defs/ChatThreadId"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
     "ChatThreadGetParams": {
       "additionalProperties": false,
       "properties": {
@@ -372,6 +422,30 @@
       "pattern": "^[0-9a-f]{32}$",
       "type": "string"
     },
+    "ChatThreadRewindParams": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedRevision": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "messageId": {
+          "$ref": "#/$defs/ChatMessageId"
+        },
+        "restoreFiles": {
+          "type": "boolean"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ChatThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "messageId",
+        "expectedRevision",
+        "restoreFiles"
+      ],
+      "type": "object"
+    },
     "ChatThreadSetPermissionsParams": {
       "additionalProperties": false,
       "properties": {
@@ -398,7 +472,7 @@
     },
     "ChatThreadUpdateParams": {
       "additionalProperties": false,
-      "description": "Omitted fields stay unchanged; `effort: null` clears it back to the provider default.",
+      "description": "Omitted fields stay unchanged; `effort: null` clears it back to the provider default.\n`providerId` moves the thread to another provider of the same kind between replies; a CLI\nthread then starts a new session that receives the conversation so far as text.",
       "properties": {
         "effort": {
           "anyOf": [
@@ -425,6 +499,16 @@
         },
         "operationId": {
           "$ref": "#/$defs/OperationId"
+        },
+        "providerId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatProviderId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "threadId": {
           "$ref": "#/$defs/ChatThreadId"
@@ -476,6 +560,52 @@
         "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"
       },
       "type": "string"
+    },
+    "ChatTurnDiffParams": {
+      "additionalProperties": false,
+      "properties": {
+        "messageId": {
+          "$ref": "#/$defs/ChatMessageId"
+        },
+        "path": {
+          "$ref": "#/$defs/ChatPath"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ChatThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "messageId",
+        "path"
+      ],
+      "type": "object"
+    },
+    "ChatTurnUndoParams": {
+      "additionalProperties": false,
+      "properties": {
+        "messageId": {
+          "$ref": "#/$defs/ChatMessageId"
+        },
+        "paths": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundedList10"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ChatThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "messageId"
+      ],
+      "type": "object"
     },
     "ChatWorkspaceMode": {
       "enum": [
@@ -4547,6 +4677,91 @@
             },
             "params": {
               "$ref": "#/$defs/ChatAttachmentBeginParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.turn.diff",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTurnDiffParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.turn.undo",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTurnUndoParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.thread.rewind",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatThreadRewindParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.thread.commands",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatThreadCommandsParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.thread.files",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatThreadFilesParams"
             }
           },
           "required": [

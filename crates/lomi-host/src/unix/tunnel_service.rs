@@ -619,6 +619,11 @@ fn is_chat(call: &RpcCall) -> bool {
             | ChatSend(_)
             | ChatAttachmentBegin(_)
             | ChatStop(_)
+            | ChatTurnDiff(_)
+            | ChatTurnUndo(_)
+            | ChatThreadRewind(_)
+            | ChatThreadCommands(_)
+            | ChatThreadFiles(_)
     )
 }
 fn files_context(call: &RpcCall) -> Option<&WorkspaceContext> {
@@ -839,13 +844,19 @@ fn rpc_call(ctx: &Ctx, envelope: &RpcEnvelope, bulk: &mut Option<Vec<u8>>) -> Ou
         let mut view = ctx.view(false)?;
         let mut target = Target::rpc(&workspace, call).map_err(denied)?;
         let coordinator = ctx.coordinator()?;
-        if let RpcCall::ChatSend(p) = call {
-            // The thread's own mode decides the consent needed to send.
+        let effect_thread = match call {
+            RpcCall::ChatSend(p) => Some(p.thread_id),
+            RpcCall::ChatTurnUndo(p) => Some(p.thread_id),
+            RpcCall::ChatThreadRewind(p) => Some(p.thread_id),
+            _ => None,
+        };
+        if let Some(id) = effect_thread {
+            // The thread's own mode decides the consent needed to send, undo or rewind.
             let thread = coordinator
                 .chat
                 .local_threads(workspace)?
                 .into_iter()
-                .find(|t| t.thread_id == String::from(p.thread_id));
+                .find(|t| t.thread_id == String::from(id));
             if let Some(thread) = thread {
                 target = target.with_chat_mode(remote_chat::to_thread(&thread)?.permissions);
             }

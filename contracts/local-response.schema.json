@@ -165,6 +165,41 @@
       "maxItems": 200,
       "type": "array"
     },
+    "BoundedList30": {
+      "items": {
+        "$ref": "#/$defs/ChatActivity"
+      },
+      "maxItems": 500,
+      "type": "array"
+    },
+    "BoundedList31": {
+      "items": {
+        "$ref": "#/$defs/ChatFileChange"
+      },
+      "maxItems": 2000,
+      "type": "array"
+    },
+    "BoundedList32": {
+      "items": {
+        "$ref": "#/$defs/ChatPath"
+      },
+      "maxItems": 2000,
+      "type": "array"
+    },
+    "BoundedList33": {
+      "items": {
+        "$ref": "#/$defs/ChatCommand"
+      },
+      "maxItems": 256,
+      "type": "array"
+    },
+    "BoundedList34": {
+      "items": {
+        "$ref": "#/$defs/ChatPath"
+      },
+      "maxItems": 20000,
+      "type": "array"
+    },
     "BoundedList4": {
       "items": {
         "$ref": "#/$defs/LocalProfileSummary"
@@ -232,6 +267,120 @@
       },
       "type": "array"
     },
+    "ChatActivity": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatActivityText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "diff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatActivityDiff"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ChatActivityId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ChatActivityKind"
+        },
+        "status": {
+          "$ref": "#/$defs/ChatActivityStatus"
+        },
+        "title": {
+          "$ref": "#/$defs/ChatActivityText"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "status",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ChatActivityDiff": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "$ref": "#/$defs/ChatActivityText"
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatActivityText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/ChatActivityText"
+        }
+      },
+      "required": [
+        "path",
+        "after"
+      ],
+      "type": "object"
+    },
+    "ChatActivityId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u0008\\u000B-\\u001F\\u007F-\\u009F]"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 256
+    },
+    "ChatActivityKind": {
+      "enum": [
+        "reasoning",
+        "read",
+        "edit",
+        "search",
+        "execute",
+        "fetch",
+        "agent",
+        "notice",
+        "question",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ChatActivityStatus": {
+      "enum": [
+        "running",
+        "completed",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "ChatActivityText": {
+      "maxLength": 16384,
+      "not": {
+        "pattern": "\\u0000"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 16384
+    },
     "ChatAttachment": {
       "additionalProperties": false,
       "properties": {
@@ -281,6 +430,35 @@
       ],
       "type": "string"
     },
+    "ChatChangeStatus": {
+      "enum": [
+        "added",
+        "modified",
+        "deleted",
+        "renamed"
+      ],
+      "type": "string"
+    },
+    "ChatCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "argumentHint": {
+          "$ref": "#/$defs/ChatActivityText"
+        },
+        "description": {
+          "$ref": "#/$defs/ChatActivityText"
+        },
+        "name": {
+          "$ref": "#/$defs/ChatName"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "argumentHint"
+      ],
+      "type": "object"
+    },
     "ChatCursor": {
       "maxLength": 256,
       "minLength": 1,
@@ -296,6 +474,58 @@
       "minLength": 1,
       "pattern": "^[a-z]{1,16}$",
       "type": "string"
+    },
+    "ChatErrorKind": {
+      "description": "Class of the error of a failed reply.",
+      "enum": [
+        "auth",
+        "rate_limit",
+        "network",
+        "missing_cli",
+        "context_length",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ChatFileChange": {
+      "additionalProperties": false,
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "agent": {
+          "type": "boolean"
+        },
+        "binary": {
+          "type": "boolean"
+        },
+        "deletions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "$ref": "#/$defs/ChatPath"
+        },
+        "status": {
+          "$ref": "#/$defs/ChatChangeStatus"
+        },
+        "undone": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "status",
+        "additions",
+        "deletions",
+        "binary",
+        "agent",
+        "undone"
+      ],
+      "type": "object"
     },
     "ChatFileName": {
       "maxLength": 512,
@@ -326,8 +556,21 @@
     "ChatMessage": {
       "additionalProperties": false,
       "properties": {
+        "activity": {
+          "$ref": "#/$defs/BoundedList30"
+        },
         "attachments": {
           "$ref": "#/$defs/BoundedList29"
+        },
+        "changes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatTurnChanges"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "content": {
           "$ref": "#/$defs/ChatMessageContent"
@@ -345,6 +588,16 @@
             }
           ]
         },
+        "errorKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatErrorKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "messageId": {
           "$ref": "#/$defs/ChatMessageId"
         },
@@ -353,6 +606,16 @@
         },
         "providerId": {
           "$ref": "#/$defs/ChatProviderId"
+        },
+        "retryAtMs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalU64"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "role": {
           "$ref": "#/$defs/ChatRole"
@@ -378,6 +641,16 @@
         },
         "truncated": {
           "type": "boolean"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -391,7 +664,8 @@
         "model",
         "streamSeq",
         "createdMs",
-        "attachments"
+        "attachments",
+        "activity"
       ],
       "type": "object"
     },
@@ -453,6 +727,15 @@
       },
       "type": "string",
       "x-lomi-maxUtf8Bytes": 256
+    },
+    "ChatPath": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 4096
     },
     "ChatPermissions": {
       "enum": [
@@ -531,6 +814,16 @@
         "providers"
       ],
       "type": "object"
+    },
+    "ChatRewindContext": {
+      "description": "How the agent regains the kept conversation after a rewind.",
+      "enum": [
+        "api",
+        "native",
+        "fresh",
+        "replay"
+      ],
+      "type": "string"
     },
     "ChatRole": {
       "enum": [
@@ -643,8 +936,36 @@
       ],
       "type": "object"
     },
+    "ChatThreadCommandsResult": {
+      "additionalProperties": false,
+      "properties": {
+        "commands": {
+          "$ref": "#/$defs/BoundedList33"
+        }
+      },
+      "required": [
+        "commands"
+      ],
+      "type": "object"
+    },
     "ChatThreadDeleteResult": {
       "additionalProperties": false,
+      "type": "object"
+    },
+    "ChatThreadFilesResult": {
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "$ref": "#/$defs/BoundedList34"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files",
+        "truncated"
+      ],
       "type": "object"
     },
     "ChatThreadGetResult": {
@@ -688,6 +1009,38 @@
       ],
       "type": "object"
     },
+    "ChatThreadRewindResult": {
+      "additionalProperties": false,
+      "properties": {
+        "attachments": {
+          "$ref": "#/$defs/BoundedList29"
+        },
+        "context": {
+          "$ref": "#/$defs/ChatRewindContext"
+        },
+        "restored": {
+          "$ref": "#/$defs/BoundedList32"
+        },
+        "skipped": {
+          "$ref": "#/$defs/BoundedList32"
+        },
+        "text": {
+          "$ref": "#/$defs/ChatMessageContent"
+        },
+        "thread": {
+          "$ref": "#/$defs/ChatThread"
+        }
+      },
+      "required": [
+        "thread",
+        "restored",
+        "skipped",
+        "context",
+        "text",
+        "attachments"
+      ],
+      "type": "object"
+    },
     "ChatThreadsListResult": {
       "additionalProperties": false,
       "properties": {
@@ -717,6 +1070,88 @@
         "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"
       },
       "type": "string"
+    },
+    "ChatTurnChanges": {
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "$ref": "#/$defs/BoundedList31"
+        },
+        "undone": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files",
+        "undone"
+      ],
+      "type": "object"
+    },
+    "ChatTurnDiffResult": {
+      "additionalProperties": false,
+      "properties": {
+        "diff": {
+          "$ref": "#/$defs/ChatMessageContent"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "diff",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "ChatTurnUndoResult": {
+      "additionalProperties": false,
+      "properties": {
+        "restored": {
+          "$ref": "#/$defs/BoundedList32"
+        },
+        "skipped": {
+          "$ref": "#/$defs/BoundedList32"
+        },
+        "thread": {
+          "$ref": "#/$defs/ChatThread"
+        }
+      },
+      "required": [
+        "thread",
+        "restored",
+        "skipped"
+      ],
+      "type": "object"
+    },
+    "ChatUsage": {
+      "additionalProperties": false,
+      "properties": {
+        "cachedInputTokens": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "costMicroUsd": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalU64"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inputTokens": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "outputTokens": {
+          "$ref": "#/$defs/DecimalU64"
+        }
+      },
+      "required": [
+        "inputTokens",
+        "outputTokens",
+        "cachedInputTokens"
+      ],
+      "type": "object"
     },
     "ChatWorkspaceMode": {
       "enum": [
@@ -3340,6 +3775,11 @@
         "chat.send",
         "chat.stop",
         "chat.attachment.begin",
+        "chat.turn.diff",
+        "chat.turn.undo",
+        "chat.thread.rewind",
+        "chat.thread.commands",
+        "chat.thread.files",
         "operation.status",
         "operation.cancel"
       ],
@@ -4629,6 +5069,91 @@
             },
             "params": {
               "$ref": "#/$defs/ChatAttachmentBeginResult"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.turn.diff",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTurnDiffResult"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.turn.undo",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTurnUndoResult"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.thread.rewind",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatThreadRewindResult"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.thread.commands",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatThreadCommandsResult"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.thread.files",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatThreadFilesResult"
             }
           },
           "required": [

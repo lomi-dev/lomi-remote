@@ -94,8 +94,12 @@ until the snapshot is out. A client cursor resumes only at the model's current `
 
 `OPEN {workspaceId, threadId, after?: {messageId, streamSeq}}`. Frames are JSON
 `ChatStreamFrame` (`lomi-remote-protocol/src/chat.rs`): `snapshot` (message parts, state,
-`streamSeq`), `delta`, `message`, `thread`, `threadDeleted`, `resync`. Resume sends a
-snapshot of the running message then deltas; the prompt is never resent. Backlog limit 128
+`streamSeq`), `delta`, `activity` (upsert by id of one tool call or reasoning block of the
+running message, its full current state), `message`, `thread`, `threadDeleted`, `resync`.
+Resume sends a snapshot of the running message, its 32 newest activities, then deltas; the
+prompt is never resent. Older activities come with `chat.thread.get` and the final message.
+A message carries `activity`, `usage`, `errorKind`, `retryAtMs` and the turn's `changes`;
+`truncated` marks content, activity details or a change list cut to fit 1 MiB. Backlog limit 128
 frames or 1 MiB (`QUEUE_FRAMES`, `QUEUE_BYTES`, `remote_chat.rs:46-47`), then `resync`.
 Text per frame at most 12 KiB, a `chat.send` text 64 KiB, a stored message copy 512 KiB.
 
@@ -104,7 +108,20 @@ Actions are rpc with `operationId`: `chat.send`, `chat.stop`, create/update/dele
 mode (`read-only|edit|full`) and every device gets a `thread` event. Raising needs the
 mode's `chat.permissions.*` right and the workspace ceiling (`SCOPE_DENIED`); lowering needs
 `chat.send`. A running reply gives `CHAT_BUSY`; an API thread stays `read-only`.
-`chat.thread.update` may change the model of a CLI thread between replies.
+`chat.thread.update` may change the model of a CLI thread between replies, and with
+`providerId` move it to another provider of the same kind (a CLI thread then starts a new
+session that receives the conversation as text).
+
+Desktop parity (no new grant): `chat.turn.diff {threadId, messageId, path}` (`chat.read`)
+returns the unified diff of one changed file of a turn; `chat.turn.undo {threadId,
+messageId, paths?}` restores a turn's files and `chat.thread.rewind {threadId, messageId,
+expectedRevision, restoreFiles}` deletes a user message and everything after it, optionally
+undoing later turns, and returns its text plus fresh unsent copies of its files (both need
+`chat.send` and the thread mode's right, `CHAT_BUSY` while a reply runs, an unknown
+deadline is `OUTCOME_UNKNOWN`). `chat.thread.commands {threadId?, providerId}`
+(`chat.read`) lists the agent's `/` commands the Host last saw; `chat.thread.files
+{threadId}` (`chat.send`) lists the thread folder's files for `@` mentions (Git
+`ls-files`, else a bounded walk; `truncated` past 20,000 paths or 1 MiB).
 
 **Providers.** `chat.providers` lists CLI providers and API providers (`ChatKind::Api|Cli`,
 OpenAI-compatible instances). API keys sit in the Host's secret storage; no method returns

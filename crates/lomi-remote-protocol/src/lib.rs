@@ -307,6 +307,11 @@ methods! {
     ChatSend => "chat.send",
     ChatStop => "chat.stop",
     ChatAttachmentBegin => "chat.attachment.begin",
+    ChatTurnDiff => "chat.turn.diff",
+    ChatTurnUndo => "chat.turn.undo",
+    ChatThreadRewind => "chat.thread.rewind",
+    ChatThreadCommands => "chat.thread.commands",
+    ChatThreadFiles => "chat.thread.files",
     OperationStatus => "operation.status",
     OperationCancel => "operation.cancel",
 }
@@ -366,7 +371,9 @@ impl Method {
             Method::ChatProviders
             | Method::ChatThreadsList
             | Method::ChatThreadGet
-            | Method::ChatSubscribe => &[WorkspaceRead, ChatRead],
+            | Method::ChatSubscribe
+            | Method::ChatTurnDiff
+            | Method::ChatThreadCommands => &[WorkspaceRead, ChatRead],
             // Mode-specific chat.permissions.* rights are checked by the Host at runtime.
             Method::ChatThreadCreate
             | Method::ChatThreadUpdate
@@ -374,7 +381,10 @@ impl Method {
             | Method::ChatThreadDelete
             | Method::ChatSend
             | Method::ChatAttachmentBegin
-            | Method::ChatStop => &[WorkspaceRead, ChatRead, ChatSend],
+            | Method::ChatStop
+            | Method::ChatTurnUndo
+            | Method::ChatThreadRewind
+            | Method::ChatThreadFiles => &[WorkspaceRead, ChatRead, ChatSend],
             Method::OperationStatus | Method::OperationCancel => {
                 return MethodRights::StoredOperationRights;
             }

@@ -232,6 +232,8 @@ pub(super) fn needs_control(method: Method) -> bool {
         | Method::ChatThreadsList
         | Method::ChatThreadGet
         | Method::ChatSubscribe
+        | Method::ChatTurnDiff
+        | Method::ChatThreadCommands
         | Method::OperationStatus => false,
         Method::TerminalCreate
         | Method::TerminalSplit
@@ -261,6 +263,10 @@ pub(super) fn needs_control(method: Method) -> bool {
         | Method::ChatSend
         | Method::ChatAttachmentBegin
         | Method::ChatStop
+        | Method::ChatTurnUndo
+        | Method::ChatThreadRewind
+        // Read-only, but it serves the composer and carries `chat.send` like every such call.
+        | Method::ChatThreadFiles
         | Method::OperationCancel => true,
     }
 }
@@ -312,7 +318,12 @@ pub(super) fn call_workspace(call: &RpcCall) -> Option<&WorkspaceId> {
         | ChatThreadDelete(_)
         | ChatSend(_)
         | ChatStop(_)
-        | ChatAttachmentBegin(_) => return None,
+        | ChatAttachmentBegin(_)
+        | ChatTurnDiff(_)
+        | ChatTurnUndo(_)
+        | ChatThreadRewind(_)
+        | ChatThreadCommands(_)
+        | ChatThreadFiles(_) => return None,
     })
 }
 

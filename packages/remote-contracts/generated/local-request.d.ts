@@ -570,6 +570,26 @@ export type RpcCall =
       params: ChatAttachmentBeginParams;
     }
   | {
+      method: "chat.turn.diff";
+      params: ChatTurnDiffParams;
+    }
+  | {
+      method: "chat.turn.undo";
+      params: ChatTurnUndoParams;
+    }
+  | {
+      method: "chat.thread.rewind";
+      params: ChatThreadRewindParams;
+    }
+  | {
+      method: "chat.thread.commands";
+      params: ChatThreadCommandsParams;
+    }
+  | {
+      method: "chat.thread.files";
+      params: ChatThreadFilesParams;
+    }
+  | {
       method: "operation.status";
       params: OperationStatusParams;
     }
@@ -631,6 +651,11 @@ export type ChatAttachmentId = string;
 export type BoundedList9 = ChatAttachmentId[];
 export type ChatText = string;
 export type ChatFileName = string;
+export type ChatPath = string;
+/**
+ * @maxItems 2000
+ */
+export type BoundedList10 = ChatPath[];
 export type RequestId = string;
 export type RequestKind = "request";
 export type ApplicationMajor = 2;
@@ -1081,12 +1106,15 @@ export interface ChatThreadCreateParams {
 }
 /**
  * Omitted fields stay unchanged; `effort: null` clears it back to the provider default.
+ * `providerId` moves the thread to another provider of the same kind between replies; a CLI
+ * thread then starts a new session that receives the conversation so far as text.
  */
 export interface ChatThreadUpdateParams {
   effort?: ChatEffort | null;
   expectedRevision: DecimalU64;
   model?: ChatModelId | null;
   operationId: OperationId;
+  providerId?: ChatProviderId | null;
   threadId: ChatThreadId;
   title?: ChatTitle | null;
 }
@@ -1114,6 +1142,29 @@ export interface ChatStopParams {
 export interface ChatAttachmentBeginParams {
   name: ChatFileName;
   size: DecimalU64;
+  threadId: ChatThreadId;
+}
+export interface ChatTurnDiffParams {
+  messageId: ChatMessageId;
+  path: ChatPath;
+  threadId: ChatThreadId;
+}
+export interface ChatTurnUndoParams {
+  messageId: ChatMessageId;
+  paths?: BoundedList10 | null;
+  threadId: ChatThreadId;
+}
+export interface ChatThreadRewindParams {
+  expectedRevision: DecimalU64;
+  messageId: ChatMessageId;
+  restoreFiles: boolean;
+  threadId: ChatThreadId;
+}
+export interface ChatThreadCommandsParams {
+  providerId: ChatProviderId;
+  threadId?: ChatThreadId | null;
+}
+export interface ChatThreadFilesParams {
   threadId: ChatThreadId;
 }
 export interface OperationStatusParams {
