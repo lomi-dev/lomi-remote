@@ -470,7 +470,8 @@ impl Mapper {
             ),
             _ => return,
         };
-        let ok = cli::str_at(item, &["status"]) == Some("completed")
+        // Reasoning items carry no status; only a reported non-completion fails.
+        let ok = cli::str_at(item, &["status"]).is_none_or(|s| s == "completed")
             && item["exitCode"].as_i64().is_none_or(|c| c == 0);
         let status = match (started, ok) {
             (true, _) => ActivityStatus::Running,
@@ -1013,9 +1014,14 @@ mod tests {
             &mut m,
             r#"{"method":"item/completed","params":{"item":{"type":"reasoning","id":"r","summary":[],"content":[]}}}"#,
         ));
+        // Reasoning items carry no `status`; they still complete.
         assert_eq!(
-            (done[0].kind, done[0].detail.as_deref()),
-            (ActivityKind::Reasoning, Some(big.as_str()))
+            (done[0].kind, done[0].status, done[0].detail.as_deref()),
+            (
+                ActivityKind::Reasoning,
+                ActivityStatus::Completed,
+                Some(big.as_str())
+            )
         );
         assert!(
             ev(
