@@ -2611,6 +2611,8 @@ async fn run_codex(
     let mut steers = steer_rx(job);
     // `turn/steer` requests awaiting their response, by request id.
     let mut steer_calls: HashMap<u64, SteerReq> = HashMap::new();
+    // Pending `request_user_input_async` questions, by scoped request id.
+    let mut asked: HashMap<String, Vec<QuestionItem>> = HashMap::new();
     let (mut turn, mut end) = (None::<String>, None);
     let (mut failure, mut oversized, mut interrupted) = (None::<String>, false, false);
     // Set once a stop was requested: the server then gets `INTERRUPT_WAIT` to end the turn.
@@ -2636,6 +2638,11 @@ async fn run_codex(
                 return stopped_outcome(acc);
             }
             Some(a) = rx.answers.recv() => {
+                // An async question's tool call already returned: the answer is a steer.
+                if let (Some(items), Some(t)) = (asked.remove(&a.request_id), &turn) {
+                    let text = codex_server::async_answer_text(&items, a.answers.as_ref());
+                    let _ = session.request("turn/steer", codex_server::steer_params(&thread, t, &text));
+                }
                 settle_answer(&mut acc, &job.message_id, sink, &a);
                 continue;
             }
@@ -2688,7 +2695,9 @@ async fn run_codex(
                         );
                     }
                     None => match codex_server::parse_question(&v) {
-                        Some(q) => on_question(&session, q, &mut acc, &job.message_id, sink),
+                        Some(q) => {
+                            on_question(&session, q, &mut acc, &job.message_id, sink);
+                        }
                         None => {
                             let _ = session.write(codex_server::unsupported_line(id));
                         }
@@ -2722,6 +2731,14 @@ async fn run_codex(
         }
         if v["method"] == "turn/started" {
             turn = codex_server::started_turn(&v).map(String::from).or(turn);
+        }
+        if let Some(q) = codex_server::parse_async_question(&v) {
+            let items = q.items.clone();
+            asked.insert(
+                on_question(&session, q, &mut acc, &job.message_id, sink),
+                items,
+            );
+            continue;
         }
         if p.compact && codex_server::compaction_done(&v) {
             acc.upsert(&job.message_id, sink, notice("context_compacted", None));
@@ -3057,14 +3074,15 @@ fn on_prompt(
     acc.upsert(message_id, sink, a);
 }
 
-/// Shows a `requestUserInput` request as a pending question on its item's activity.
+/// Shows a `requestUserInput` request as a pending question on its item's
+/// activity; returns its scoped request id.
 fn on_question(
     session: &CodexSession,
     q: codex_server::QuestionPrompt,
     acc: &mut Acc,
     message_id: &str,
     sink: &dyn EventSink,
-) {
+) -> String {
     // Registered before the UI sees it, so an immediate answer finds it.
     let scoped = session.add_question(&q);
     let mut a = q.activity(&scoped);
@@ -3072,6 +3090,7 @@ fn on_question(
         a.title.clone_from(&known.title);
     }
     acc.upsert(message_id, sink, a);
+    scoped
 }
 
 /// Handles a `control_request` line: permission prompts become pending approvals, the rest is refused.
@@ -4947,6 +4966,69 @@ read -r never
             serde_json::json!({"id":0,"result":{"answers":{"color":{"answers":["Green"]},"pin":{"answers":["1234"]}}}})
         );
         assert_eq!(engine.commands(Some(&tid), "", "")[0].name, "compact");
+        engine.kill_cli_groups();
+    }
+
+    /// Codex fake: asks through `request_user_input_async` (shape of a Codex 0.172
+    /// capture): the tool returns at once and the answer must arrive as a steer.
+    const CODEX_ASK_ASYNC: &str = r#"
+read -r init
+printf '%s\n' '{"id":1,"result":{"userAgent":"x"}}'
+read -r initialized
+read -r start
+printf '%s\n' '{"id":2,"result":{"thread":{"id":"0b3e8a1c-2d4f-4a6b-9c7d-1e2f3a4b5c6d"}}}'
+read -r first
+printf '%s\n' '{"id":3,"result":{"turn":{"id":"T1","status":"inProgress"}}}' '{"method":"turn/started","params":{"turn":{"id":"T1"}}}'
+printf '%s\n' '{"method":"item/completed","params":{"item":{"type":"agentMessage","moderation":null,"id":"call_f9","text":"Which color do you prefer?\n- red\n- blue","phase":"final_answer","memoryCitation":null,"delivery":"async","questions":[{"title":"Which color do you prefer?","options":["red","blue"]}]},"threadId":"0b3e8a1c-2d4f-4a6b-9c7d-1e2f3a4b5c6d","turnId":"T1"}}' '{"method":"item/completed","params":{"item":{"type":"sleep","id":"s1","durationMs":60000}}}'
+read -r steer
+printf '%s\n' "$steer" > steer.txt
+printf '%s\n' '{"id":4,"result":{"turnId":"T1"}}' '{"method":"item/agentMessage/delta","params":{"itemId":"M1","delta":"blue"}}' '{"method":"turn/completed","params":{"turn":{"id":"T1","status":"completed"}}}'
+read -r never
+"#;
+
+    #[tokio::test]
+    async fn codex_async_question_is_answered_with_a_steer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, thread) = setup_edit("codex", CODEX_ASK_ASYNC, dir.path());
+        let tid = thread.thread_id.clone();
+        let (_, mut rx) = send_as("codex", &engine, &tid, thread.revision, "s1").await;
+        let (activity, q) = pending_question(&mut rx).await;
+        assert_eq!(
+            (activity.id.as_str(), activity.kind),
+            ("call_f9", ActivityKind::Question)
+        );
+        assert_eq!(q.items[0].options[1].label, "blue");
+        // Only asked ids are accepted.
+        let bad = HashMap::from([("q9".to_string(), vec!["x".to_string()])]);
+        assert!(engine.answer(&tid, &q.request_id, Some(bad)).is_err());
+        let answers = HashMap::from([("q1".to_string(), vec!["blue".to_string()])]);
+        engine
+            .answer(&tid, &q.request_id, Some(answers.clone()))
+            .unwrap();
+        let (_, message) = final_of(&mut rx).await;
+        assert_eq!(
+            message.state,
+            MessageState::Completed,
+            "{:?}",
+            message.error
+        );
+        assert_eq!(message.content, "blue");
+        let stored = message.activity[0].question.as_ref().unwrap();
+        assert_eq!(
+            (stored.state, stored.answers.clone()),
+            (QuestionState::Answered, Some(answers))
+        );
+        let line: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("steer.txt")).unwrap())
+                .unwrap();
+        assert_eq!(line["method"], "turn/steer");
+        assert_eq!(line["params"]["expectedTurnId"], "T1");
+        assert!(
+            line["params"]["input"][0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("Which color do you prefer?\nblue")
+        );
         engine.kill_cli_groups();
     }
 

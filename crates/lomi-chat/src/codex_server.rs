@@ -203,10 +203,85 @@ pub fn parse_question(v: &Value) -> Option<QuestionPrompt> {
     })
 }
 
+/// Parses a `request_user_input_async` question (Codex 0.172+): a completed
+/// `agentMessage` with `delivery: "async"`. The tool call already returned, so
+/// the answer goes back as a `turn/steer` ([`async_answer_text`]); the prompt
+/// has no JSON-RPC id (`id` is null). None for any other message.
+pub fn parse_async_question(v: &Value) -> Option<QuestionPrompt> {
+    let item = &v["params"]["item"];
+    if v["method"] != "item/completed"
+        || item["type"] != "agentMessage"
+        || item["delivery"] != "async"
+    {
+        return None;
+    }
+    let item_id = cli::str_at(item, &["id"]).filter(|s| !s.is_empty())?;
+    let items: Vec<QuestionItem> = item["questions"]
+        .as_array()?
+        .iter()
+        .filter_map(|q| Some((cli::str_at(q, &["title"])?, q)))
+        .take(store::MAX_QUESTIONS)
+        .enumerate()
+        .map(|(n, (title, q))| QuestionItem {
+            id: format!("q{}", n + 1),
+            header: String::new(),
+            question: title.into(),
+            options: q["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|o| QuestionOption {
+                    label: o.into(),
+                    description: String::new(),
+                })
+                .collect(),
+            // The answer is plain text, so free text always works.
+            allow_other: true,
+            multi_select: false,
+            secret: false,
+        })
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    Some(QuestionPrompt {
+        id: Value::Null,
+        request_id: item_id.into(),
+        item_id: item_id.into(),
+        items,
+        secret: Vec::new(),
+    })
+}
+
+/// The user message that answers an async question; `None` declines it.
+pub fn async_answer_text(
+    items: &[QuestionItem],
+    answers: Option<&HashMap<String, Vec<String>>>,
+) -> String {
+    let Some(answers) = answers else {
+        return "I declined to answer your question; continue without it.".into();
+    };
+    let lines: Vec<String> = items
+        .iter()
+        .filter_map(|i| {
+            let a = answers.get(&i.id).filter(|a| !a.is_empty())?;
+            Some(format!("{}\n{}", i.question, a.join(", ")))
+        })
+        .collect();
+    format!("My answer to your question:\n\n{}", lines.join("\n\n"))
+}
+
 impl QuestionPrompt {
     /// The activity of a question; its item may not have been announced before.
     pub fn activity(&self, scoped: &str) -> Activity {
-        let title = self.items.first().map_or("", |i| i.header.as_str());
+        let title = self.items.first().map_or("", |i| {
+            if i.header.is_empty() {
+                &i.question
+            } else {
+                &i.header
+            }
+        });
         let mut a = cli::activity(
             &self.item_id,
             ActivityKind::Question,
@@ -687,7 +762,10 @@ impl CodexSession {
             crate::session::valid_answers(&ids.keys().map(String::as_str).collect::<Vec<_>>(), a)?;
         }
         let p = self.take(request_id, true)?;
-        self.write(answers_line(&p.id, answers.as_ref()))?;
+        // An async question (null id) is answered by the turn loop with a steer.
+        if !p.id.is_null() {
+            self.write(answers_line(&p.id, answers.as_ref()))?;
+        }
         // The UI copy of a secret answer is never stored.
         let shown = answers.map(|mut a| {
             a.retain(|k, _| {
@@ -712,7 +790,7 @@ impl CodexSession {
             .lock()
             .map(|mut m| m.drain().map(|(_, p)| p).collect())
             .unwrap_or_default();
-        for p in all {
+        for p in all.into_iter().filter(|p| !p.id.is_null()) {
             let _ = self.write(if p.question.is_some() {
                 answers_line(&p.id, None)
             } else {
@@ -1096,6 +1174,27 @@ mod tests {
             steer_params("T", "U", "go"),
             json!({"threadId":"T","expectedTurnId":"U","input":[{"type":"text","text":"go"}]})
         );
+        // Codex 0.172 `request_user_input_async`: a completed async agent message.
+        let q = parse_async_question(&v(
+            r#"{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"call_f9","text":"Which color do you prefer?\n- red\n- blue","phase":"final_answer","memoryCitation":null,"delivery":"async","questions":[{"title":"Which color do you prefer?","options":["red","blue"]},{"title":"Why?"}]},"threadId":"t","turnId":"u"}}"#,
+        ))
+        .unwrap();
+        assert_eq!((q.id.clone(), q.item_id.as_str()), (Value::Null, "call_f9"));
+        assert_eq!(q.items[0].options[1].label, "blue");
+        assert!(q.items[1].options.is_empty() && q.items.iter().all(|i| i.allow_other));
+        assert_eq!(q.activity("7:call_f9").title, "Which color do you prefer?");
+        assert!(
+            parse_async_question(&v(
+                r#"{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m","text":"hi","delivery":null,"questions":null}}}"#
+            ))
+            .is_none()
+        );
+        let a = HashMap::from([("q1".to_string(), vec!["blue".to_string()])]);
+        assert_eq!(
+            async_answer_text(&q.items, Some(&a)),
+            "My answer to your question:\n\nWhich color do you prefer?\nblue"
+        );
+        assert!(async_answer_text(&q.items, None).contains("declined"));
         assert!(compaction_done(&v(
             r#"{"method":"item/completed","params":{"item":{"type":"contextCompaction","id":"c"}}}"#
         )));
