@@ -2092,6 +2092,7 @@ fn run_with_managed_callbacks_using_auth_bound(
 
 /// File watches, tunnels and PTYs share the Host's descriptors, and macOS starts at 256: raise
 /// the soft limit towards the hard one (best effort; children inherit it).
+#[cfg(unix)]
 fn raise_fd_limit() {
     const WANTED: libc::rlim_t = 4096;
     let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
@@ -2115,6 +2116,7 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
     expected_profile_id: Option<IpcProfileId>,
     existing_profile: bool,
 ) -> Result<(), HostError> {
+    #[cfg(unix)]
     raise_fd_limit();
     require_host_account()?;
     lomi_platform::installation::check_current_executable().map_err(|_| HostError::Unavailable)?;
