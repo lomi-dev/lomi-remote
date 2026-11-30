@@ -226,6 +226,10 @@ export type RpcCall =
       params: ChatRespondParams;
     }
   | {
+      method: "cli.usage";
+      params: CliUsageParams;
+    }
+  | {
       method: "operation.status";
       params: OperationStatusParams;
     }
@@ -315,6 +319,30 @@ export type ChatActivityId = string;
  * Answer to a tool-permission prompt (`chat.respond`).
  */
 export type ChatDecision = ("allow" | "deny") | "allow_session";
+/**
+ * A CLI agent the Host can recognize in a terminal or run for a chat.
+ */
+export type CliId =
+  | "codex"
+  | "agy"
+  | "cursor"
+  | "claude"
+  | "gemini"
+  | "copilot"
+  | "opencode"
+  | "openclaw"
+  | "hermes"
+  | "pi"
+  | "kilo"
+  | "qwen"
+  | "kiro"
+  | "vibe"
+  | "kimi"
+  | "grok";
+/**
+ * @maxItems 16
+ */
+export type BoundedList8 = CliId[];
 export type RequestId = string;
 export type TimeoutMs = number;
 export type RequestKind = "request";
@@ -670,6 +698,10 @@ export interface ChatRespondParams {
   decision: ChatDecision;
   requestId: ChatActivityId;
   threadId: ChatThreadId;
+}
+export interface CliUsageParams {
+  clis: BoundedList8;
+  context: WorkspaceContext;
 }
 export interface OperationStatusParams {
   context: WorkspaceContext;

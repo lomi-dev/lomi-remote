@@ -2280,3 +2280,23 @@ fn recheck_without_streams_forgets_a_stale_blind_window() {
     hub.recheck();
     assert!(hub.blind.is_none());
 }
+
+#[test]
+fn cli_usage_serves_a_read_level_device_without_credentials() {
+    let mut fx = Fx::new(false);
+    let mut reader = fx.observer();
+    let ctx = ctx_of(&fx);
+    // No terminal runs a CLI: only the requested chat CLIs are checked. Gemini reports no
+    // usage, so the answer needs no credential and no network.
+    let got = reader.request(
+        0,
+        "usage",
+        None,
+        json!({"method": "cli.usage", "params": {"context": ctx, "clis": ["gemini", "gemini"]}}),
+    );
+    let reports = result_of(&got)["reports"].as_array().unwrap().clone();
+    assert_eq!(reports.len(), 1, "{got}");
+    assert_eq!(reports[0]["cli"], "gemini");
+    assert_eq!(reports[0]["status"], "unsupported");
+    assert_eq!(reports[0]["windows"], json!([]));
+}

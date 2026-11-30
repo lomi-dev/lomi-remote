@@ -60,6 +60,7 @@ use super::{
     remote_files,
     remote_files_watch::RemoteWatch,
     remote_terminal::{fault, terminal as terminal_error},
+    remote_usage,
     rpc::{ConnectionState, dispatch},
     tunnel_authz::{Denied, DeviceAccess, Granted, Target, authorize, call_workspace},
     tunnel_consent::{ControlError, DeviceConsent, Mode},
@@ -900,6 +901,34 @@ fn rpc_call(ctx: &Ctx, envelope: &RpcEnvelope, bulk: &mut Option<Vec<u8>>) -> Ou
                 return Err(fault(ErrorCode::DeadlineExceeded));
             }
             return read.map(Ok);
+        }
+        if let RpcCall::CliUsage(p) = call {
+            if p.context.workspace_epoch != state.workspace_epoch {
+                return Err(fault(ErrorCode::StaleEpoch));
+            }
+            // The Host's own CLIs: those in the workspace's terminals, the chat CLIs the
+            // device shows, and the CLIs of chat turns running now (from any device).
+            let mut chats = p.clis.0.clone();
+            chats.extend(
+                coordinator
+                    .chat
+                    .running_clis(workspace)
+                    .iter()
+                    .filter_map(|cli| {
+                        serde_json::from_value::<lomi_remote_protocol::CliId>(serde_json::json!(
+                            cli
+                        ))
+                        .ok()
+                    }),
+            );
+            let deadline = Instant::now() + Duration::from_millis(envelope.timeout_ms.get());
+            let usage = remote_usage::execute(
+                coordinator.terminals.clone(),
+                &project.state,
+                chats,
+                deadline,
+            )?;
+            return Ok(Ok(RpcResult::CliUsage(usage)));
         }
         if is_chat(call) {
             let scope = Scope {

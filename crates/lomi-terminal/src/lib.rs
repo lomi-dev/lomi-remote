@@ -1541,6 +1541,13 @@ impl TerminalService {
             }
         }
     }
+    /// The foreground process group of the session's terminal: what the user runs in it now.
+    #[cfg(unix)]
+    pub fn foreground_process_group(&self, id: TerminalSessionId) -> Result<Option<u32>> {
+        let session = self.session(id)?;
+        let core = session.core.lock().map_err(|_| Error::StateFailed)?;
+        Ok(core.pty.foreground_group())
+    }
     pub fn stats(&self, id: TerminalSessionId) -> Result<SessionStats> {
         Ok(self
             .session(id)?

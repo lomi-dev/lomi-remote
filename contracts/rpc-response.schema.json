@@ -144,6 +144,20 @@
       "maxItems": 20000,
       "type": "array"
     },
+    "BoundedList28": {
+      "items": {
+        "$ref": "#/$defs/CliUsageReport"
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
+    "BoundedList29": {
+      "items": {
+        "$ref": "#/$defs/CliUsageWindow"
+      },
+      "maxItems": 32,
+      "type": "array"
+    },
     "BoundedList3": {
       "items": {
         "$ref": "#/$defs/FileMetadata"
@@ -1287,6 +1301,161 @@
       "minimum": 1,
       "type": "integer"
     },
+    "CliId": {
+      "description": "A CLI agent the Host can recognize in a terminal or run for a chat.",
+      "enum": [
+        "codex",
+        "agy",
+        "cursor",
+        "claude",
+        "gemini",
+        "copilot",
+        "opencode",
+        "openclaw",
+        "hermes",
+        "pi",
+        "kilo",
+        "qwen",
+        "kiro",
+        "vibe",
+        "kimi",
+        "grok"
+      ],
+      "type": "string"
+    },
+    "CliUsageReport": {
+      "additionalProperties": false,
+      "properties": {
+        "accountKey": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UsageAccountKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cli": {
+          "$ref": "#/$defs/CliId"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DisplayText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retryAtMs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalU64"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/CliUsageStatus"
+        },
+        "updatedMs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalU64"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "windows": {
+          "$ref": "#/$defs/BoundedList29"
+        }
+      },
+      "required": [
+        "cli",
+        "status",
+        "windows"
+      ],
+      "type": "object"
+    },
+    "CliUsageResult": {
+      "additionalProperties": false,
+      "properties": {
+        "reports": {
+          "$ref": "#/$defs/BoundedList28"
+        }
+      },
+      "required": [
+        "reports"
+      ],
+      "type": "object"
+    },
+    "CliUsageStatus": {
+      "oneOf": [
+        {
+          "enum": [
+            "ready",
+            "unauthenticated",
+            "unsupported",
+            "error",
+            "rate-limited"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "keychain-access-required",
+          "description": "The Host's Keychain must allow the read; the Host never prompts for it remotely.",
+          "type": "string"
+        }
+      ]
+    },
+    "CliUsageWindow": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/DisplayText"
+        },
+        "remainingPermille": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UsagePermille"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resetsAtMs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalU64"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "windowSeconds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalU64"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
     "ConsumerAuthorizationId": {
       "maxLength": 36,
       "minLength": 36,
@@ -2052,6 +2221,7 @@
         "chat.steer",
         "chat.answer",
         "chat.respond",
+        "cli.usage",
         "operation.status",
         "operation.cancel"
       ],
@@ -3337,6 +3507,23 @@
           "additionalProperties": false,
           "properties": {
             "method": {
+              "const": "cli.usage",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/CliUsageResult"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
               "const": "operation.status",
               "type": "string"
             },
@@ -3689,6 +3876,21 @@
     "TimeoutMs": {
       "maximum": 120000,
       "minimum": 1,
+      "type": "integer"
+    },
+    "UsageAccountKey": {
+      "maxLength": 128,
+      "minLength": 1,
+      "not": {
+        "pattern": "[^A-Za-z0-9_-]"
+      },
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 128
+    },
+    "UsagePermille": {
+      "maximum": 1000,
+      "minimum": 0,
       "type": "integer"
     },
     "WorkingDirectoryValue": {

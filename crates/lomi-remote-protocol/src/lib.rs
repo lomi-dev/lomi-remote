@@ -14,6 +14,7 @@ pub mod rpc;
 pub mod streams;
 pub mod terminal_wire;
 pub mod tunnel;
+mod usage;
 pub use chat::*;
 pub use errors::*;
 pub use http::*;
@@ -28,6 +29,7 @@ pub use streams::{
     FileWatchFrame, TerminalStreamFrame, WorkspaceStreamFrame, decode_terminal_frame,
     decode_watch_frame, decode_workspace_frame,
 };
+pub use usage::*;
 
 macro_rules! fixed_version {
     ($name:ident, $value:literal) => {
@@ -315,6 +317,7 @@ methods! {
     ChatSteer => "chat.steer",
     ChatAnswer => "chat.answer",
     ChatRespond => "chat.respond",
+    CliUsage => "cli.usage",
     OperationStatus => "operation.status",
     OperationCancel => "operation.cancel",
 }
@@ -335,9 +338,11 @@ impl Method {
     pub fn rights(self) -> MethodRights {
         use Capability::*;
         MethodRights::Static(match self {
-            Method::WorkspaceGet | Method::WorkspaceCapabilities | Method::WorkspaceSubscribe => {
-                &[WorkspaceRead]
-            }
+            // The Host's quota for the workspace's CLIs: shown on every device of the workspace.
+            Method::WorkspaceGet
+            | Method::WorkspaceCapabilities
+            | Method::WorkspaceSubscribe
+            | Method::CliUsage => &[WorkspaceRead],
             Method::TerminalCreate
             | Method::TerminalSplit
             | Method::TerminalRename

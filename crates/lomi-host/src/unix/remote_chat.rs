@@ -1732,6 +1732,32 @@ impl Chat {
         }
     }
 
+    /// CLIs of `workspace`'s chat turns running now; none while the chat service is stopped
+    /// (a usage poll never starts it).
+    pub(super) fn running_clis(&self, workspace: WorkspaceId) -> Vec<String> {
+        let Some(h) = self.running() else {
+            return Vec::new();
+        };
+        let ws = String::from(workspace);
+        let threads = h.call(
+            Instant::now() + Duration::from_secs(5),
+            false,
+            move |ctx| async move {
+                blk(move || ctx.engine.with(|i| i.store.list_workspace(&ws))).await
+            },
+        );
+        let mut clis: Vec<String> = threads
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.kind == ThreadKind::Cli && t.streaming)
+            .map(|t| t.instance_id)
+            .collect();
+        clis.sort();
+        clis.dedup();
+        clis
+    }
     pub(super) fn local_threads(
         &self,
         workspace: WorkspaceId,

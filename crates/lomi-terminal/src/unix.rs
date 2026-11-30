@@ -326,6 +326,11 @@ impl Pty {
             _ => None,
         }
     }
+    /// The terminal's foreground process group (`tcgetpgrp` on the master side).
+    pub(super) fn foreground_group(&self) -> Option<u32> {
+        let group = unsafe { libc::tcgetpgrp(self.poll_fd()?) };
+        u32::try_from(group).ok().filter(|group| *group > 0)
+    }
     pub(super) fn worker_fd(&self) -> std::os::fd::RawFd {
         self.master.as_ref().unwrap().as_raw_fd().unwrap()
     }

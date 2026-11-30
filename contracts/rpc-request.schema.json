@@ -56,6 +56,13 @@
       "maxItems": 16,
       "type": "array"
     },
+    "BoundedList8": {
+      "items": {
+        "$ref": "#/$defs/CliId"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
     "ChatActivityId": {
       "maxLength": 256,
       "minLength": 1,
@@ -694,6 +701,44 @@
         "private"
       ],
       "type": "string"
+    },
+    "CliId": {
+      "description": "A CLI agent the Host can recognize in a terminal or run for a chat.",
+      "enum": [
+        "codex",
+        "agy",
+        "cursor",
+        "claude",
+        "gemini",
+        "copilot",
+        "opencode",
+        "openclaw",
+        "hermes",
+        "pi",
+        "kilo",
+        "qwen",
+        "kiro",
+        "vibe",
+        "kimi",
+        "grok"
+      ],
+      "type": "string"
+    },
+    "CliUsageParams": {
+      "additionalProperties": false,
+      "properties": {
+        "clis": {
+          "$ref": "#/$defs/BoundedList8"
+        },
+        "context": {
+          "$ref": "#/$defs/WorkspaceContext"
+        }
+      },
+      "required": [
+        "context",
+        "clis"
+      ],
+      "type": "object"
     },
     "CommitMessage": {
       "maxLength": 16384,
@@ -2542,6 +2587,23 @@
             },
             "params": {
               "$ref": "#/$defs/ChatRespondParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "cli.usage",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/CliUsageParams"
             }
           },
           "required": [

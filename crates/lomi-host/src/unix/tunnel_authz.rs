@@ -234,6 +234,7 @@ pub(super) fn needs_control(method: Method) -> bool {
         | Method::ChatSubscribe
         | Method::ChatTurnDiff
         | Method::ChatThreadCommands
+        | Method::CliUsage
         | Method::OperationStatus => false,
         Method::TerminalCreate
         | Method::TerminalSplit
@@ -309,6 +310,7 @@ pub(super) fn call_workspace(call: &RpcCall) -> Option<&WorkspaceId> {
         TerminalRenew(p) | TerminalRelease(p) => &p.terminal.workspace.workspace_id,
         TerminalInput(p) => &p.terminal.workspace.workspace_id,
         TerminalResize(p) => &p.terminal.workspace.workspace_id,
+        CliUsage(p) => &p.context.workspace_id,
         OperationStatus(p) => &p.context.workspace_id,
         OperationCancel(p) => &p.context.workspace_id,
         ChatProviders(_)

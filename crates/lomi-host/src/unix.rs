@@ -82,6 +82,7 @@ mod remote_git_mutations;
 mod remote_namespace_effect;
 mod remote_terminal;
 mod remote_terminal_lifecycle;
+mod remote_usage;
 mod rpc;
 mod tunnel_authz;
 mod tunnel_consent;

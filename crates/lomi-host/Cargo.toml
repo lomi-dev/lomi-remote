@@ -23,6 +23,7 @@ lomi-native-git = { path = "../lomi-native-git" }
 lomi-native-custody = { path = "../lomi-native-custody" }
 lomi-git = { path = "../lomi-git" }
 lomi-chat = { path = "../lomi-chat" }
+lomi-cli-usage = { path = "../lomi-cli-usage" }
 tokio = { version = "1", features = ["time", "sync", "macros", "process", "io-util", "fs", "net", "rt"] }
 serde_json = "=1.0.151"
 sha2 = "=0.10.9"

@@ -76,6 +76,7 @@ export type Method =
   | "chat.steer"
   | "chat.answer"
   | "chat.respond"
+  | "cli.usage"
   | "operation.status"
   | "operation.cancel";
 export type OperationParameterHash = string;

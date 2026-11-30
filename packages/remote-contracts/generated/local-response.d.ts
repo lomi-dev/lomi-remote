@@ -640,6 +640,10 @@ export type RpcResult =
       params: ChatAck;
     }
   | {
+      method: "cli.usage";
+      params: CliUsageResult;
+    }
+  | {
       method: "operation.status";
       params: OperationReceipt;
     }
@@ -729,6 +733,7 @@ export type Method =
   | "chat.steer"
   | "chat.answer"
   | "chat.respond"
+  | "cli.usage"
   | "operation.status"
   | "operation.cancel";
 export type OperationParameterHash = string;
@@ -917,6 +922,38 @@ export type BoundedList37 = ChatCommand[];
  * @maxItems 20000
  */
 export type BoundedList38 = ChatPath[];
+export type UsageAccountKey = string;
+/**
+ * A CLI agent the Host can recognize in a terminal or run for a chat.
+ */
+export type CliId =
+  | "codex"
+  | "agy"
+  | "cursor"
+  | "claude"
+  | "gemini"
+  | "copilot"
+  | "opencode"
+  | "openclaw"
+  | "hermes"
+  | "pi"
+  | "kilo"
+  | "qwen"
+  | "kiro"
+  | "vibe"
+  | "kimi"
+  | "grok";
+export type CliUsageStatus =
+  ("ready" | "unauthenticated" | "unsupported" | "error" | "rate-limited") | "keychain-access-required";
+export type UsagePermille = number;
+/**
+ * @maxItems 32
+ */
+export type BoundedList40 = CliUsageWindow[];
+/**
+ * @maxItems 64
+ */
+export type BoundedList39 = CliUsageReport[];
 export type ApplicationMajor = 2;
 export type ErrorCode =
   | "INVALID_ARGUMENT"
@@ -1528,6 +1565,24 @@ export interface ChatThreadFilesResult {
   truncated: boolean;
 }
 export interface ChatAck {}
+export interface CliUsageResult {
+  reports: BoundedList39;
+}
+export interface CliUsageReport {
+  accountKey?: UsageAccountKey | null;
+  cli: CliId;
+  message?: DisplayText | null;
+  retryAtMs?: DecimalU64 | null;
+  status: CliUsageStatus;
+  updatedMs?: DecimalU64 | null;
+  windows: BoundedList40;
+}
+export interface CliUsageWindow {
+  label: DisplayText;
+  remainingPermille?: UsagePermille | null;
+  resetsAtMs?: DecimalU64 | null;
+  windowSeconds?: DecimalU64 | null;
+}
 export interface RemoteError {
   code: ErrorCode;
   details: ErrorDetails;

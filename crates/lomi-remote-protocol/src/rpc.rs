@@ -809,6 +809,8 @@ pub enum RpcCall {
     ChatAnswer(ChatAnswerParams),
     #[serde(rename = "chat.respond")]
     ChatRespond(ChatRespondParams),
+    #[serde(rename = "cli.usage")]
+    CliUsage(crate::CliUsageParams),
     #[serde(rename = "operation.status")]
     OperationStatus(OperationStatusParams),
     #[serde(rename = "operation.cancel")]
@@ -929,6 +931,8 @@ pub enum RpcResult {
     ChatAnswer(ChatAck),
     #[serde(rename = "chat.respond")]
     ChatRespond(ChatAck),
+    #[serde(rename = "cli.usage")]
+    CliUsage(crate::CliUsageResult),
     #[serde(rename = "operation.status")]
     OperationStatus(OperationReceipt),
     #[serde(rename = "operation.cancel")]
@@ -1025,6 +1029,7 @@ impl RpcCall {
             Self::ChatSteer(_) => Method::ChatSteer,
             Self::ChatAnswer(_) => Method::ChatAnswer,
             Self::ChatRespond(_) => Method::ChatRespond,
+            Self::CliUsage(_) => Method::CliUsage,
             Self::OperationStatus(_) => Method::OperationStatus,
             Self::OperationCancel(_) => Method::OperationCancel,
         }
@@ -1149,6 +1154,7 @@ impl RpcResult {
             Self::ChatSteer(_) => Method::ChatSteer,
             Self::ChatAnswer(_) => Method::ChatAnswer,
             Self::ChatRespond(_) => Method::ChatRespond,
+            Self::CliUsage(_) => Method::CliUsage,
             Self::OperationStatus(_) => Method::OperationStatus,
             Self::OperationCancel(_) => Method::OperationCancel,
         }
