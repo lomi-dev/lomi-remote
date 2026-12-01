@@ -109,7 +109,8 @@ records. The tunnel's own call results are not shown as `callDone`; unclaimed `c
   `approvalPending` (+`code`, `deadline` = monotonic ms), `open` (+`directory`), `closed` (+`reason`);
   `controlPending {code, deadline}` (the owner is asked on the Host to confirm control: the Host sent a `Control`
   frame (type 6, stream 0, postcard `HostGreeting::ControlPending`); `code` is this core's own confirmation code,
-  the Host's copy must equal it or the tunnel closes with `codeMismatch`; show it and let the owner type it on
+  derived from the Host's `reveal` (a reveal that does not match the handshake commitment closes the tunnel with
+  `codeMismatch`); show it and let the owner type it on
   the Host; `deadline` = monotonic ms);
     `updateRequired {olderSide}`; `staleEpoch {authEpoch, hostAccessEpoch, runtimeGeneration}`; `outcomeUnknown
   {requestId}` (one per rpc request still unanswered when the tunnel closed; never resent); `streamOpened {stream,
