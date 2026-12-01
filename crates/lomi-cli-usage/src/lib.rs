@@ -1403,29 +1403,13 @@ fn read_claude_keychain_via_security(
     service: &str,
     account: &str,
 ) -> Result<Option<String>, AuthReadError> {
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     const UNAVAILABLE: &str = "The system credential store is locked or unavailable.";
-    let mut child = Command::new("/usr/bin/security")
-        .args(["find-generic-password", "-s", service, "-a", account, "-w"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| AuthReadError::Error(UNAVAILABLE))?;
-    // shortcut: stdout is drained after exit, so output above the pipe buffer
-    // would stall; Claude credentials are a few KiB, far below that limit.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(AuthReadError::Error(UNAVAILABLE));
-            }
-        }
-    };
+    let mut command = Command::new("/usr/bin/security");
+    command.args(["find-generic-password", "-s", service, "-a", account, "-w"]);
+    let (status, secret) =
+        run_capturing_stdout(command, MAX_CREDENTIAL_BYTES, Duration::from_secs(3))
+            .ok_or(AuthReadError::Error(UNAVAILABLE))?;
     // 44 is errSecItemNotFound.
     if status.code() == Some(44) {
         return Ok(None);
@@ -1433,15 +1417,47 @@ fn read_claude_keychain_via_security(
     if !status.success() {
         return Err(AuthReadError::Error(UNAVAILABLE));
     }
-    let mut secret = String::new();
-    child
-        .stdout
-        .take()
-        .ok_or(AuthReadError::Error(UNAVAILABLE))?
-        .take(MAX_CREDENTIAL_BYTES as u64 + 1)
-        .read_to_string(&mut secret)
-        .map_err(|_| AuthReadError::Error(UNAVAILABLE))?;
     decode_native_keychain(Ok(secret))
+}
+
+/// Runs `command` with stdin and stderr closed and reads at most `limit + 1` bytes of its stdout
+/// while it runs, so output above the pipe buffer cannot stall the child (audit D3-14). `None`:
+/// it did not start, did not end within `deadline` (it is killed), or printed invalid UTF-8.
+#[cfg(any(test, target_os = "macos"))]
+fn run_capturing_stdout(
+    mut command: std::process::Command,
+    limit: usize,
+    deadline: Duration,
+) -> Option<(std::process::ExitStatus, String)> {
+    use std::process::Stdio;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    // The reader stops after `limit + 1` bytes and closes the pipe, which ends a chatty child.
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    });
+    let end = Instant::now() + deadline;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return None;
+            }
+        }
+    };
+    let bytes = reader.join().ok()??;
+    Some((status, String::from_utf8(bytes).ok()?))
 }
 
 #[cfg(target_os = "macos")]
@@ -2755,6 +2771,44 @@ mod chat_target_tests {
         let paths = cli_titles::usage_default_paths(None).unwrap();
         assert!(!paths.has_auth_argument_override);
         assert_eq!(paths.home, std::env::var_os("HOME").map(PathBuf::from));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod captured_stdout_tests {
+    use super::*;
+
+    fn shell(script: &str) -> std::process::Command {
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[test]
+    fn output_far_above_the_pipe_buffer_does_not_stall_the_child() {
+        let start = Instant::now();
+        // 200 KiB, more than a 64 KiB pipe holds.
+        let (status, out) = run_capturing_stdout(
+            shell("head -c 204800 /dev/zero | tr '\\0' a"),
+            1024 * 1024,
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert!(status.success());
+        assert_eq!(out.len(), 204_800);
+        assert!(start.elapsed() < Duration::from_secs(3), "child was stalled");
+    }
+
+    #[test]
+    fn output_above_the_limit_is_cut_and_a_hung_child_is_killed() {
+        let (_, out) = run_capturing_stdout(
+            shell("head -c 204800 /dev/zero | tr '\\0' a"),
+            1000,
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!(out.len(), 1001);
+        assert!(run_capturing_stdout(shell("sleep 5"), 1000, Duration::from_millis(100)).is_none());
     }
 }
 
