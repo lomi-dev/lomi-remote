@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -139,4 +139,34 @@ test('empty catalog environment emits the not-yet-published message', async () =
   const scripts = await renderInstallers({});
   assert.match(scripts['install.sh'], /no signed release is published/);
   assert.match(scripts['install.ps1'], /no signed release is published/);
+});
+
+test('a first stage cut right after the entry function name does not run', async () => {
+  const catalog = makeCatalog();
+  const scripts = await renderInstallers({
+    LOMI_REMOTE_INSTALLATION_CATALOG_JSON: canonicalText(catalog),
+    LOMI_REMOTE_INSTALLATION_CATALOG_SHA256: sha256(canonicalText(catalog)),
+  });
+  const whole = scripts['install.sh'];
+  const run = (script, args) => spawnSync('sh', ['-s', '--', ...args], { input: script, encoding: 'utf8' });
+  const cutAt = whole.lastIndexOf('lomi_remote_install_main "$@"') + 'lomi_remote_install_main'.length;
+  const cut = run(whole.slice(0, cutAt), ['uninstall']);
+  assert.notEqual(cut.status, 0);
+  assert.match(cut.stderr, /incomplete/);
+  const complete = run(whole, ['--version']);
+  assert.equal(complete.status, 0);
+  assert.equal(complete.stdout.trim(), version);
+});
+
+test('macOS root phase runs a root-owned copy with a clean environment', async () => {
+  const catalog = makeCatalog();
+  const scripts = await renderInstallers({
+    LOMI_REMOTE_INSTALLATION_CATALOG_JSON: canonicalText(catalog),
+    LOMI_REMOTE_INSTALLATION_CATALOG_SHA256: sha256(canonicalText(catalog)),
+  });
+  const shell = scripts['install.sh'];
+  assert.match(shell, /sudo \/usr\/bin\/env -i PATH=\/usr\/bin:\/bin:\/usr\/sbin:\/sbin/);
+  assert.match(shell, /chown -RP root:wheel/);
+  assert.doesNotMatch(shell, /sudo \/bin\/sh "\$installer"/);
+  assert.equal(spawnSync('sh', ['-n'], { input: shell }).status, 0);
 });

@@ -2,9 +2,25 @@
 # First-stage installer for the public `curl | sh` entry point.
 # Keep all executable logic inside this function. The final invocation is
 # deliberately the last line so a truncated download cannot run a partial
-# first stage.
+# first stage. The function also requires the final sentinel argument, so a cut
+# right after the function name cannot turn `uninstall` into `install`.
 
 lomi_remote_install_main() {
+    # The caller appends this sentinel after the user's arguments. A download
+    # cut before it must not run with default (install) arguments.
+    for lomi_last do :; done
+    [ "${lomi_last-}" = --lomi-stage1-complete ] || {
+        printf '%s\n' 'Lomi Remote installer: the downloaded installer is incomplete' >&2
+        return 1
+    }
+    lomi_count=$#
+    while [ "$lomi_count" -gt 1 ]; do
+        set -- "$@" "$1"
+        shift
+        lomi_count=$((lomi_count - 1))
+    done
+    shift
+
     set -eu
     umask 077
 
@@ -257,10 +273,29 @@ EOF
             codesign --verify --strict "$updater" >/dev/null 2>&1 \
                 || fail 'macOS updater code signature is invalid'
             status "Starting the verified macOS installer for v$RELEASE_VERSION..."
-            sudo /bin/sh "$installer" "$macos_mode" "$macos_account" \
+            # The extracted bundle is writable by the invoking user. Root first
+            # copies it into a root-owned directory, re-verifies the copy and
+            # runs only that copy, with a fixed PATH and a clean environment.
+            sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root \
+                TERM="${TERM:-dumb}" /bin/sh -c '
+                set -eu
+                umask 077
+                source=$1
+                shift
+                destination=$(/usr/bin/mktemp -d /var/root/lomi-remote-install.XXXXXXXX)
+                trap "/bin/rm -rf \"\$destination\"" 0
+                trap "exit 1" HUP INT TERM
+                /usr/bin/ditto "$source" "$destination/bundle"
+                /usr/sbin/chown -RP root:wheel "$destination/bundle"
+                /bin/chmod -R go-w "$destination/bundle"
+                [ -z "$(/usr/bin/find "$destination/bundle" -type l)" ] || exit 1
+                /usr/bin/codesign --verify --strict "$destination/bundle/install.sh" >/dev/null 2>&1 || exit 1
+                /usr/bin/codesign --verify --strict "$destination/bundle/lomi-update-trust" >/dev/null 2>&1 || exit 1
+                /bin/sh "$destination/bundle/install.sh" "$@"
+            ' lomi-root-stage "$bundle" "$macos_mode" "$macos_account" \
                 "$macos_host_mode" "$@" </dev/null
             ;;
     esac
 }
 
-lomi_remote_install_main "$@"
+lomi_remote_install_main "$@" --lomi-stage1-complete

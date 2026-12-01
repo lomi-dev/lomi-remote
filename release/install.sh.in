@@ -12,6 +12,10 @@ PINNED_ROOT_SHA256=@@ROOT_SHA256_SHELL@@
 EXPECTED_TEAM_ID=@@TEAM_ID_SHELL@@
 GRACE_SECONDS=20
 
+# This script runs as root on macOS. Resolve every tool from the system
+# directories only, never from the caller's PATH (audit H2-3).
+case "$PLATFORM" in macos-*) PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH ;; esac
+
 fail() {
     printf '%s\n' "Lomi Remote installer: $1" >&2
     exit 1
