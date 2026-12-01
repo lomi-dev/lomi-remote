@@ -606,7 +606,8 @@ def product_metadata(binary: Path, target: str) -> tuple[str, int]:
             env=env,
             text=True,
             stderr=subprocess.PIPE,
-            timeout=10,
+            # The first Rosetta run translates the whole binary; on a loaded runner that alone took >10 s.
+            timeout=120 if host != target else 10,
         )
         metadata = json.loads(output)
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, json.JSONDecodeError):
