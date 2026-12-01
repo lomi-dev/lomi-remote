@@ -122,31 +122,7 @@ pub fn validate_relative(path: &str) -> Result<(), ErrorCode> {
         return Err(ErrorCode::ScopeDenied);
     }
     for part in path.split('/') {
-        let lower = part.to_ascii_lowercase();
-        if part.is_empty()
-            || matches!(part, "." | "..")
-            || lower.starts_with(".env")
-            || lomi_fs_policy::is_private_staging_name(part.as_bytes())
-            || matches!(
-                lower.as_str(),
-                ".git"
-                    | ".ssh"
-                    | ".aws"
-                    | ".azure"
-                    | ".gnupg"
-                    | ".codex"
-                    | ".netrc"
-                    | ".npmrc"
-                    | ".pypirc"
-                    | "credentials"
-                    | "credentials.json"
-                    | "id_rsa"
-                    | "id_ed25519"
-            )
-            || [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"]
-                .iter()
-                .any(|suffix| lower.ends_with(suffix))
-        {
+        if part.is_empty() || matches!(part, "." | "..") || crate::is_denied_component(part) {
             return Err(ErrorCode::ScopeDenied);
         }
     }
