@@ -252,7 +252,65 @@ function Test-AuthenticodeFile([string] $Path) {
     return ($signature.SignerCertificate.Thumbprint -replace '\s', '').ToUpperInvariant() -ceq $ExpectedSignerThumbprint.ToUpperInvariant()
 }
 
-$BrokerBootstrapSource = @'
+# Privileged modes (audit W1-3, W1-5). PowerShell reads this script after its
+# signature check, and Add-Type compiles into %TEMP%; both are races when the
+# bundle or the temporary directory is writable by an ordinary user.
+$TrustedSids = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+
+function Test-AdminOnlyPath([string] $Path, [bool] $Ancestor) {
+    $rights = [Security.AccessControl.FileSystemRights]
+    # Rights that let a principal change or replace content or the ACL. An
+    # ancestor may still allow creating new children (C:\ does).
+    $mask = $rights::Delete -bor $rights::DeleteSubdirectoriesAndFiles -bor $rights::ChangePermissions -bor $rights::TakeOwnership
+    if (-not $Ancestor) {
+        $mask = $mask -bor $rights::WriteData -bor $rights::AppendData -bor $rights::WriteExtendedAttributes -bor $rights::WriteAttributes
+    }
+    $acl = Get-Acl -LiteralPath $Path
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($TrustedSids -notcontains $owner) { return $false }
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+        # An inherit-only entry applies to children, which are checked themselves.
+        if (($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
+        if ($TrustedSids -contains $rule.IdentityReference.Value -or $rule.IdentityReference.Value -ceq 'S-1-3-0') { continue }
+        if (($rule.FileSystemRights -band $mask) -ne 0) { return $false }
+    }
+    return $true
+}
+
+function Assert-AdminOnlyBundle([string] $Directory, [string] $Script) {
+    $ok = $true
+    try {
+        $ok = (Test-AdminOnlyPath $Directory $false) -and (Test-AdminOnlyPath $Script $false)
+        for ($parent = [IO.Path]::GetDirectoryName($Directory); $ok -and $null -ne $parent; $parent = [IO.Path]::GetDirectoryName($parent)) {
+            $ok = Test-AdminOnlyPath $parent $true
+        }
+    } catch { $ok = $false }
+    if (-not $ok) {
+        Stop-Installer 'privileged modes must run from a directory that only administrators can modify; extract the verified bundle to an administrator-only directory (for example under C:\Program Files) and retry'
+    }
+}
+
+function Add-BrokerBootstrapType {
+    $private = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) ('LomiRemoteInstall-' + [Guid]::NewGuid().ToString('N'))
+    $security = New-Object Security.AccessControl.DirectorySecurity
+    $security.SetAccessRuleProtection($true, $false)
+    foreach ($sid in $TrustedSids[0..1]) {
+        $security.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+            (New-Object Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+    }
+    [void][IO.Directory]::CreateDirectory($private, $security)
+    $savedTemp = $env:TEMP; $savedTmp = $env:TMP
+    try {
+        $env:TEMP = $private; $env:TMP = $private
+        Add-Type -TypeDefinition $BrokerBootstrapSource -Language CSharp -ErrorAction Stop | Out-Null
+    } finally {
+        $env:TEMP = $savedTemp; $env:TMP = $savedTmp
+        Remove-Item -LiteralPath $private -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+$BrokerBootstrapSource = @
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -724,12 +782,13 @@ public static class LomiBrokerBootstrap {
 '@
 
 $BundleDir = Split-Path -Parent ([IO.Path]::GetFullPath($MyInvocation.MyCommand.Path))
+if ($BrokerMode -or $HostServiceMode) { Assert-AdminOnlyBundle $BundleDir ([IO.Path]::GetFullPath($MyInvocation.MyCommand.Path)) }
 $BundleUpdater = Join-Path $BundleDir 'lomi-update-trust.exe'
 if (-not $HostServiceMode -and -not (Test-Path -LiteralPath $BundleUpdater -PathType Leaf)) { Stop-Installer 'verified updater is missing' }
 if (-not (Test-AuthenticodeFile $MyInvocation.MyCommand.Path)) { Stop-Installer 'installer script has an invalid or unexpected Authenticode signature' }
 if ($BrokerMode) {
     try {
-        Add-Type -TypeDefinition $BrokerBootstrapSource -Language CSharp -ErrorAction Stop | Out-Null
+        Add-BrokerBootstrapType
         $Bootstrap = [LomiBrokerBootstrap]::Prepare($BundleUpdater)
         $Updater = $Bootstrap.FilePath
     } catch { Stop-Installer 'could not create a protected updater copy for the broker operation' }
@@ -756,7 +815,7 @@ if ($HostServiceMode) {
     } finally { $currentIdentity.Dispose() }
 
     try {
-        Add-Type -TypeDefinition $BrokerBootstrapSource -Language CSharp -ErrorAction Stop | Out-Null
+        Add-BrokerBootstrapType
     } catch { Stop-Installer 'could not initialize protected Host bootstrap checks' }
     try {
         $selectedSid = [LomiBrokerBootstrap]::AccountSid($HostServiceRequest.Account)

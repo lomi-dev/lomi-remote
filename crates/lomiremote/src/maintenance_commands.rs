@@ -29,12 +29,6 @@ type LocalClient = lomi_platform::unix::LocalClient;
 type LocalClient = lomi_platform::windows::LocalClient;
 
 #[derive(Clone, Copy)]
-enum Action {
-    Update,
-    Uninstall,
-}
-
-#[derive(Clone, Copy)]
 struct Identity {
     host: HostId,
     profile: IpcProfileId,
@@ -87,6 +81,19 @@ impl Failure {
             exit: 7,
         }
     }
+
+    /// The signed release was refused before anything changed.
+    const fn refused() -> Self {
+        Self {
+            code: "UPDATE_REFUSED_NOTHING_CHANGED",
+            exit: 7,
+        }
+    }
+}
+
+/// Tell the person why the updater said no; the code alone cannot.
+fn report_refusal(error: &dyn std::fmt::Display) {
+    eprintln!("Update refused: {error}");
 }
 
 pub fn run(profile: &Path, name: &str, args: &ArgMatches) -> u8 {
@@ -291,10 +298,8 @@ fn run_update(profile: &Path, args: &ArgMatches) -> u8 {
                 );
             }
             #[cfg(target_os = "macos")]
-            match maybe_handoff_macos(&context, Action::Update, expected_version, false) {
-                Ok(Some(code)) => return code,
-                Ok(None) => {}
-                Err(error) => return report(error, args.get_flag("json")),
+            if let Err(error) = require_admin_for_managed_host(&context) {
+                return report(error, args.get_flag("json"));
             }
             report_result(
                 update(&context, expected_version),
@@ -345,10 +350,8 @@ fn run_uninstall(profile: &Path, args: &ArgMatches) -> u8 {
                 );
             }
             #[cfg(target_os = "macos")]
-            match maybe_handoff_macos(&context, Action::Uninstall, None, args.get_flag("purge")) {
-                Ok(Some(code)) => return code,
-                Ok(None) => {}
-                Err(error) => return report(error, args.get_flag("json")),
+            if let Err(error) = require_admin_for_managed_host(&context) {
+                return report(error, args.get_flag("json"));
             }
             report_result(
                 uninstall(&context, args.get_flag("purge")),
@@ -1875,7 +1878,10 @@ fn update_after_recovery(context: &Context, expected_version: Option<&str>) -> R
                 binding.mode(),
                 expected_version,
             )
-            .map_err(|_| Failure::uncertain())?;
+            .map_err(|error| {
+                report_refusal(&error);
+                Failure::uncertain()
+            })?;
         return Ok(());
     }
 
@@ -1899,7 +1905,10 @@ fn update_after_recovery(context: &Context, expected_version: Option<&str>) -> R
                 None,
                 expected_version,
             )
-            .map_err(|_| Failure::uncertain())?;
+            .map_err(|error| {
+                report_refusal(&error);
+                Failure::uncertain()
+            })?;
         return Ok(());
     }
 
@@ -1930,6 +1939,10 @@ fn update_after_recovery(context: &Context, expected_version: Option<&str>) -> R
                 #[cfg(target_os = "macos")]
                 if macos_admin_binding(context)?.is_none() {
                     let _ = restore_if_was_running(context);
+                }
+                // No activation is pending, so a refusal changed nothing.
+                if error.code == Failure::uncertain().code {
+                    return Err(Failure::refused());
                 }
             }
             Err(error)
@@ -2048,7 +2061,10 @@ fn install_public_release(
                 pins.platform,
                 expected_version,
             )
-            .map_err(|_| Failure::uncertain())?;
+            .map_err(|error| {
+                report_refusal(&error);
+                Failure::uncertain()
+            })?;
     }
     #[cfg(not(windows))]
     {
@@ -2061,7 +2077,10 @@ fn install_public_release(
                 pins.platform,
                 expected_version,
             )
-            .map_err(|_| Failure::uncertain())?;
+            .map_err(|error| {
+                report_refusal(&error);
+                Failure::uncertain()
+            })?;
     }
     Ok(())
 }
@@ -2717,44 +2736,15 @@ fn macos_admin_binding(
     }
 }
 
+/// An administrator-managed Host is maintained only through the verified
+/// administrator installer or the root entry; an ordinary user cannot hand off.
 #[cfg(target_os = "macos")]
-fn maybe_handoff_macos(
-    context: &Context,
-    action: Action,
-    version: Option<&str>,
-    purge: bool,
-) -> Result<Option<u8>, Failure> {
-    let Some(_binding) = macos_admin_binding(context)? else {
-        return Ok(None);
-    };
-    if lomi_platform::service_macos::is_administrator() {
-        return Ok(None);
+fn require_admin_for_managed_host(context: &Context) -> Result<(), Failure> {
+    if macos_admin_binding(context)?.is_some() && !lomi_platform::service_macos::is_administrator()
+    {
+        return Err(Failure::unavailable());
     }
-    let executable = context.executable.as_os_str();
-    let mut command = std::process::Command::new("/usr/bin/sudo");
-    command
-        .arg("-H")
-        .arg("--")
-        .arg(executable)
-        .arg("--internal-maintenance-macos-v1")
-        .arg(match action {
-            Action::Update => "update",
-            Action::Uninstall => "uninstall",
-        })
-        .arg(&context.profile);
-    if let Some(version) = version {
-        command.arg(version);
-    }
-    if purge {
-        command.arg("purge");
-    }
-    let status = command.status().map_err(|_| Failure::unavailable())?;
-    Ok(Some(
-        status
-            .code()
-            .and_then(|code| u8::try_from(code).ok())
-            .unwrap_or(7),
-    ))
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

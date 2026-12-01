@@ -116,6 +116,34 @@ runner service restores its default plist; preserve this setting when doing so.
 Public pull requests do not run the tag workflow. Repository write access can
 run release code on this signing machine; restrict write access accordingly.
 
+Repository settings that protect the runner and the keys (audit 2026-12, H2-1
+and H2-12):
+
+- GitHub environment `lomi-release`: required reviewer is the owner; allowed
+  refs are tags `v*` and branch `main`. Every job of `release.yml` that uses a
+  signing key or runs on the self-hosted runner (`linux`, `macos`, `windows`,
+  `publish`) declares `environment: lomi-release`, so each of those jobs waits
+  for approval and only then receives the environment secrets.
+- GitHub environment `lomi-metadata`: branch `main` only, no reviewer. Used by
+  the scheduled `refresh-release-metadata.yml`.
+- Fork pull request workflows need approval for all outside contributors, a tag
+  ruleset protects `v*`, and the runner has a job-started allowlist hook that
+  refuses jobs that are not the release workflows on protected refs. Keep the
+  hook in place when re-registering or reinstalling the runner.
+- The Linux bootstrap signing key is still used inside the Linux build jobs
+  (`ci_build.py`); separating it into the publish job needs a release-pipeline
+  change and is not done yet.
+
+Secrets belong to environments, not to the repository:
+
+| Secret | Environment |
+|---|---|
+| `LOMI_LINUX_BOOTSTRAP_KEY` | `lomi-release` |
+| `LOMI_TUF_TARGETS_KEY`, `LOMI_TUF_SNAPSHOT_KEY`, `LOMI_TUF_TIMESTAMP_KEY`, `LOMI_RELEASE_INDEX_KEY` | `lomi-release` |
+| `LOMI_TUF_TARGETS_KEY`, `LOMI_TUF_SNAPSHOT_KEY`, `LOMI_TUF_TIMESTAMP_KEY`, `LOMI_RELEASE_INDEX_KEY` (same values) | `lomi-metadata` |
+
+Delete the repository-level copies after moving them.
+
 Public repository variables select the existing local Apple identity:
 
 - `LOMI_MACOS_RELEASE_ENABLED=true`
@@ -146,9 +174,14 @@ that no Windows package is published; it does not install an unsigned binary.
 ## Trust keys and metadata refresh
 
 The public trust root and index/bootstrap public keys are in `release/trust/`.
-Private keys are outside Git, currently in
-`~/Library/Application Support/LomiRemote/release-signing` (directory 0700,
-files 0600). Back up this directory securely, especially `root.pem`.
+Private keys are outside Git. The root private key (`root.pem`) must be kept
+offline (removable media or a hardware token) and must not live on the account
+that runs the release runner: anything the runner can execute can read a 0600
+file of the same user. The older location
+`~/Library/Application Support/LomiRemote/release-signing` no longer exists on
+the release Mac; the owner must confirm where `root.pem` actually is and that
+it is not reachable from the runner account (audit H2-2, open). Back up the
+root key securely.
 The root private key is not uploaded to GitHub. Do not regenerate the public
 root for an existing installation; use a properly signed TUF root rotation.
 
@@ -156,7 +189,13 @@ Online repository secrets are `LOMI_TUF_TARGETS_KEY`, `LOMI_TUF_SNAPSHOT_KEY`,
 `LOMI_TUF_TIMESTAMP_KEY`, and `LOMI_RELEASE_INDEX_KEY`. Each has a separate
 Ed25519 key. `refresh-release-metadata.yml` renews metadata daily without
 rebuilding or changing the release binaries. The signed index and timestamp
-expire after seven days; monitor workflow failures before they expire.
+expire after seven days (the gateway accepts at most eight); snapshot metadata
+lasts 30 days and targets 365 days. Monitor workflow failures before they
+expire: GitHub disables scheduled workflows in a repository with no activity
+for 60 days, so also run an independent check (cron on another machine) that
+alerts when `timestamp.json` expires in under 48 hours, and re-enable the
+schedule manually if it was disabled. Lengthening the timestamp window needs a
+gateway change (`release/gateway/worker.mjs`, 8-day cap) and is not done.
 
 Metadata files have immutable names. Refresh uploads them before replacing the
 signed recovery envelope, then the primary `release-index.json` envelope. Both
@@ -166,6 +205,13 @@ refresh restores the primary before touching its sole valid recovery copy.
 The detached
 `.sig` is optional audit evidence. Old cached indexes keep referring to their
 existing metadata.
+
+The Linux bootstrap Ed25519 signature adds no trust independent of the first
+stage: the preflight embeds the expected key digest and manifest text, so
+whoever can change the first stage can change the pin as well. The real anchor
+is the integrity of the stage-1 `install.sh` (TLS, the gateway and the index
+key). Treat the bootstrap key as custody cost, not as a second factor (audit
+2026-12, H2-9).
 
 ## Stable download gateway
 

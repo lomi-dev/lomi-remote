@@ -61,6 +61,7 @@ class InstallerOutputTests(unittest.TestCase):
             "base='/Library/Application Support'": f"base='{self.support_base}'",
             "/usr/bin/sudo": str(self.bin_directory / "sudo"),
             "GRACE_SECONDS=20": "GRACE_SECONDS=0",
+            "PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH": f'PATH="{self.bin_directory}:$PATH"; export PATH',
         }
         for placeholder, value in replacements.items():
             self.assertIn(placeholder, rendered)

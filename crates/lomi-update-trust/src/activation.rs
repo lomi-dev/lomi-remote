@@ -48,6 +48,33 @@ pub(crate) fn validate_admin_boot_directory(path: &Path) -> Result<()> {
     validate_directory_mode(path, 0, 0o755)
 }
 
+/// Another user can replace entries of a world-writable or group-writable
+/// directory without the sticky bit. Group write is tolerated only on a
+/// directory owned by the caller whose group is the caller's private group
+/// (no other members), which is how most Linux distributions create `~/.local`.
+pub(crate) fn writable_by_others(metadata: &fs::Metadata) -> bool {
+    writable_by_others_with(metadata, private_group_of_caller(metadata))
+}
+
+fn writable_by_others_with(metadata: &fs::Metadata, private_group: bool) -> bool {
+    let mode = metadata.mode();
+    if mode & 0o1000 != 0 {
+        return false;
+    }
+    mode & 0o002 != 0 || (mode & 0o020 != 0 && !private_group)
+}
+
+fn private_group_of_caller(metadata: &fs::Metadata) -> bool {
+    if metadata.uid() != uid() || metadata.gid() != unsafe { libc::getegid() } {
+        return false;
+    }
+    // SAFETY: single-threaded lookup; the entry is only read before returning.
+    unsafe {
+        let group = libc::getgrgid(metadata.gid());
+        !group.is_null() && ((*group).gr_mem.is_null() || (*(*group).gr_mem).is_null())
+    }
+}
+
 fn validate_directory_mode(path: &Path, expected_uid: u32, expected_mode: u32) -> Result<()> {
     if !path.is_absolute() || fs::canonicalize(path)? != path {
         return Err(invalid(
@@ -59,15 +86,15 @@ fn validate_directory_mode(path: &Path, expected_uid: u32, expected_mode: u32) -
         current.push(component.as_os_str());
         let metadata = fs::symlink_metadata(&current)?;
         let trusted_owner = metadata.uid() == 0 || metadata.uid() == uid();
-        let writable = metadata.mode() & 0o022 != 0;
         if metadata.file_type().is_symlink()
             || !metadata.is_dir()
             || !trusted_owner
-            || (writable && metadata.mode() & 0o1000 == 0)
+            || writable_by_others(&metadata)
         {
-            return Err(invalid(
-                "activation path has an unsafe owner, mode or component",
-            ));
+            return Err(invalid(&format!(
+                "activation path component {} has an unsafe owner or mode (not owned by root or you, a symbolic link, or writable by another user); run chmod go-w on it",
+                current.display()
+            )));
         }
     }
     let metadata = fs::symlink_metadata(path)?;
@@ -1755,6 +1782,8 @@ fn activate(
         current_companion.clone(),
         current_companion,
     )?;
+    // Best effort: a failed cleanup must not fail an activated release.
+    let _ = prune_unreferenced_objects(root);
     Ok(object)
 }
 
@@ -1847,29 +1876,59 @@ fn uninstall_inner(root: &Path) -> Result<usize> {
         }
         let target = format!("objects/sha256/{digest}");
         if verify_object(root, &target).is_ok() {
-            let sidecar = release_sidecar(root, &target)?;
-            match fs::symlink_metadata(&sidecar) {
-                Ok(sidecar_metadata) => {
-                    if sidecar_metadata.file_type().is_symlink()
-                        || !sidecar_metadata.is_file()
-                        || sidecar_metadata.uid() != uid()
-                        || sidecar_metadata.mode() & 0o777 != 0o400
-                        || sidecar_metadata.nlink() != 1
-                        || sidecar_metadata.len() > 16 * 1024
-                    {
-                        return Err(invalid("refusing to remove unsafe release metadata"));
-                    }
-                    fs::remove_file(&sidecar)?;
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-            fs::remove_file(entry.path())?;
+            remove_object(root, &target, &entry.path())?;
             removed += 1;
         }
     }
     sync_dir(&hashes)?;
     Ok(removed)
+}
+
+fn remove_object(root: &Path, target: &str, object: &Path) -> Result<()> {
+    let sidecar = release_sidecar(root, target)?;
+    match fs::symlink_metadata(&sidecar) {
+        Ok(sidecar_metadata) => {
+            if sidecar_metadata.file_type().is_symlink()
+                || !sidecar_metadata.is_file()
+                || sidecar_metadata.uid() != uid()
+                || sidecar_metadata.mode() & 0o777 != 0o400
+                || sidecar_metadata.nlink() != 1
+                || sidecar_metadata.len() > 16 * 1024
+            {
+                return Err(invalid("refusing to remove unsafe release metadata"));
+            }
+            fs::remove_file(&sidecar)?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    fs::remove_file(object)?;
+    Ok(())
+}
+
+/// Drop content objects that no pointer references any more; only the active
+/// and previous release pairs are needed for rollback and recovery.
+fn prune_unreferenced_objects(root: &Path) -> Result<()> {
+    let mut keep = Vec::new();
+    for name in [ACTIVE, PREVIOUS, ACTIVE_COMPANION, PREVIOUS_COMPANION] {
+        keep.extend(read_pointer(root, name)?);
+    }
+    let hashes = root.join("objects/sha256");
+    for entry in fs::read_dir(&hashes)? {
+        let entry = entry?;
+        let Some(digest) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let target = format!("objects/sha256/{digest}");
+        if parse_digest(&digest).is_ok()
+            && !keep.contains(&target)
+            && verify_object(root, &target).is_ok()
+        {
+            remove_object(root, &target, &entry.path())?;
+        }
+    }
+    sync_dir(&hashes)?;
+    Ok(())
 }
 
 fn create_or_check_private_dir(path: &Path) -> Result<()> {
@@ -2146,5 +2205,72 @@ mod linux_schema_fence_tests {
             fs::read(root.join(STABLE_EXECUTABLE)).unwrap(),
             b"Linux schema-16 target"
         );
+    }
+}
+
+#[cfg(test)]
+mod ancestor_mode_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn directory(mode: u32) -> (tempfile::TempDir, fs::Metadata) {
+        let temporary = tempfile::tempdir().unwrap();
+        fs::set_permissions(temporary.path(), fs::Permissions::from_mode(mode)).unwrap();
+        let metadata = fs::symlink_metadata(temporary.path()).unwrap();
+        (temporary, metadata)
+    }
+
+    #[test]
+    fn group_write_needs_a_private_group() {
+        let (_directory, metadata) = directory(0o775);
+        assert!(!writable_by_others_with(&metadata, true));
+        assert!(writable_by_others_with(&metadata, false));
+    }
+
+    #[test]
+    fn world_write_is_always_unsafe_without_sticky() {
+        let (_a, world) = directory(0o777);
+        assert!(writable_by_others_with(&world, true));
+        let (_b, sticky) = directory(0o1777);
+        assert!(!writable_by_others_with(&sticky, false));
+        let (_c, private) = directory(0o755);
+        assert!(!writable_by_others_with(&private, false));
+    }
+
+    #[test]
+    fn unsafe_component_error_names_the_path() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temporary.path()).unwrap();
+        let loose = root.join("loose");
+        let leaf = loose.join("install");
+        fs::create_dir_all(&leaf).unwrap();
+        fs::set_permissions(&loose, fs::Permissions::from_mode(0o777)).unwrap();
+        fs::set_permissions(&leaf, fs::Permissions::from_mode(0o700)).unwrap();
+        let message = validate_directory(&leaf).unwrap_err().to_string();
+        assert!(message.contains(loose.to_str().unwrap()), "{message}");
+    }
+}
+
+#[cfg(test)]
+mod object_pruning_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_active_and_previous_objects_survive_updates() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        for image in [&b"image one"[..], b"image two", b"image three"] {
+            activate_verified_bytes(&root, image).unwrap();
+        }
+        let mut names: Vec<_> = fs::read_dir(root.join("objects/sha256"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        let mut expected = vec![digest_hex(b"image two"), digest_hex(b"image three")];
+        expected.sort();
+        assert_eq!(names, expected);
+        rollback(&root, "linux-x86_64", 0).ok();
     }
 }

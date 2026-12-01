@@ -38,6 +38,8 @@ case "$EXPECTED_PLATFORM:$host_arch" in
     *) fail 'release platform does not match this Linux machine' ;;
 esac
 lomi_expected_option=
+lomi_action=install
+lomi_purge=0
 for lomi_argument do
     case "$lomi_expected_option" in
         version)
@@ -53,13 +55,16 @@ for lomi_argument do
             case "$lomi_argument" in
                 --version) lomi_expected_option=version ;;
                 --install-dir) lomi_expected_option=install-dir ;;
-                install|uninstall|--no-path) ;;
-                *) fail 'use install|uninstall [--version VERSION] [--install-dir ABSOLUTE_PATH] [--no-path]' ;;
+                install|uninstall) lomi_action=$lomi_argument ;;
+                --no-path) ;;
+                --purge) lomi_purge=1 ;;
+                *) fail 'use install|uninstall [--version VERSION] [--install-dir ABSOLUTE_PATH] [--no-path] (uninstall also accepts --purge)' ;;
             esac
             ;;
     esac
 done
 [ -z "$lomi_expected_option" ] || fail 'installer option is missing its value'
+[ "$lomi_purge" -eq 0 ] || [ "$lomi_action" = uninstall ] || fail '--purge is valid only with uninstall'
 
 openssl_version=$(openssl version 2>/dev/null) || fail 'OpenSSL 3 or later is required'
 # Ed25519 pkeyutl -rawin exists from 3.0 on; rolling distributions already ship 4.x.

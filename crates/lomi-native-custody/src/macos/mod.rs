@@ -322,15 +322,36 @@ pub fn staged_worker(storage_root: &Path) -> Result<PathBuf, String> {
     private_directory(storage_root)?;
     stage_worker()
 }
+/// A per-account directory inside the user's private temporary tree. A
+/// predictable name in the shared /private/tmp could be pre-created by another
+/// local account, which would block this account's NativeGit.
+fn worker_base() -> Result<PathBuf, String> {
+    let mut buffer = [0 as libc::c_char; 1024];
+    let length = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buffer.as_mut_ptr(),
+            buffer.len(),
+        )
+    };
+    if length == 0 || length > buffer.len() {
+        return Err(failure());
+    }
+    let directory = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }
+        .to_str()
+        .map_err(|_| failure())?;
+    // Sandbox rules match canonical paths (/var is a symlink to /private/var).
+    let directory = fs::canonicalize(directory).map_err(|_| failure())?;
+    private_directory(&directory)?;
+    Ok(directory.join("lomi-host-workers"))
+}
 fn stage_worker() -> Result<PathBuf, String> {
     let source = std::env::current_exe()
         .map_err(|_| failure())?
         .canonicalize()
         .map_err(|_| failure())?;
     let expected = binary_digest(&source)?;
-    let base = PathBuf::from(format!("/private/tmp/lomi-host-workers-{}", unsafe {
-        libc::geteuid()
-    }));
+    let base = worker_base()?;
     match fs::DirBuilder::new().mode(0o700).create(&base) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}

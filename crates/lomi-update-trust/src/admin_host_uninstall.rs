@@ -152,6 +152,9 @@ pub(super) fn run(args: &[String]) -> lomi_update_trust::Result<()> {
     let mut command = Command::new(&executable);
     command
         .current_dir("/")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("LC_ALL", "C")
         .arg("--internal-maintenance-macos-v1")
         .arg("uninstall")
         .arg(&profile)

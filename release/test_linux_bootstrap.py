@@ -283,6 +283,18 @@ class LinuxBootstrapTests(unittest.TestCase):
         self.assertIn(b"INSTALL_ARG=<install>", result.stdout)
         self.assertIn(b"INSTALL_ARG=</tmp/python fallback path>", result.stdout)
 
+    def test_purge_is_forwarded_only_to_uninstall(self) -> None:
+        self._prepare_release()
+
+        result = self._run_bootstrap("python", "uninstall", "--purge")
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+        self.assertIn(b"INSTALL_ARG=<--purge>", result.stdout)
+
+        result = self._run_bootstrap("python", "install", "--purge")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"--purge is valid only with uninstall", result.stderr)
+        self.assertNotIn(b"UPDATER_EXECUTABLE", result.stdout)
+
     def test_python_fallback_ignores_pythonpath_module_shadowing(self) -> None:
         self._prepare_release()
         shadow = self.directory / "pythonpath-shadow"

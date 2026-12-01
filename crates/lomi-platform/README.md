@@ -74,7 +74,13 @@ atomically without hardlinks, and sync the directory. Errors before rename
 preserve the prior bundle. A directory sync failure after rename reports
 `CommitUncertain`: callers must inspect state before retrying. A process crash
 may leave a private `.host-secrets-*.tmp` remnant; it is never reused, restored or
-published automatically. Backup/restore fencing, controlled remnant cleanup and
-cross-system credential rotation recovery remain separate deliverables. No
+published automatically, and opening the store (while holding its exclusive lock)
+deletes such remnants that are regular files owned by the account. Backup/restore
+fencing and cross-system credential rotation recovery remain separate deliverables. No
 protection against malicious processes under the same UID or administrators is
 claimed, and disk copies contain plaintext.
+
+A bundle kept in the Linux Secret Service is readable by every process of the
+same user session while the collection is unlocked (`secret-tool`, `busctl`);
+the Keychain ACL on macOS is the only per-application barrier. This is a
+platform limit, not a bug of the Host (audit 2026-12, X3-5).

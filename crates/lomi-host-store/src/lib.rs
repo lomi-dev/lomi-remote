@@ -57,6 +57,8 @@ pub use workspace_removal::*;
 #[cfg(any(unix, windows))]
 mod profile_purge;
 #[cfg(any(unix, windows))]
+mod profile_purge_devices;
+#[cfg(any(unix, windows))]
 pub use profile_purge::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

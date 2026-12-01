@@ -226,11 +226,15 @@ pub fn first_run(binding: &setup::ServiceBinding) -> DefaultAuth {
         return DefaultAuth::NotFresh;
     }
     ensure_autostart(binding);
-    match bootstrap::automatic_auth_configuration(binding.mode != LocalStartMode::Boot) {
+    // Plaintext storage is never chosen here without the person's consent.
+    match bootstrap::automatic_auth_configuration(binding.mode != LocalStartMode::Boot, false) {
         Ok(configuration) => match configure_auth(&mut host, configuration) {
             Ok(()) => DefaultAuth::Configured,
             Err(code) => DefaultAuth::Failed(code),
         },
+        Err(bootstrap::BootstrapError::ProtectedFileConsentRequired) => {
+            DefaultAuth::Failed("PROTECTED_FILE_CONSENT_REQUIRED")
+        }
         Err(_) => DefaultAuth::Failed("AUTH_CONFIGURATION_UNAVAILABLE"),
     }
 }

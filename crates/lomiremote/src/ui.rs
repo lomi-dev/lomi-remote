@@ -1696,7 +1696,7 @@ impl Dashboard {
         let login_session = self
             .start_mode
             .is_some_and(|mode| mode != LocalStartMode::Boot);
-        let configuration = match bootstrap::automatic_auth_configuration(login_session) {
+        let configuration = match bootstrap::automatic_auth_configuration(login_session, false) {
             Ok(configuration) => configuration,
             Err(error) => {
                 self.login_message = Some(bootstrap_error_message(error));
@@ -1747,7 +1747,7 @@ fn bootstrap_error_message(error: BootstrapError) -> &'static str {
     match error {
         BootstrapError::ConfigurationRequired => "Public host pins are not embedded in this build.",
         BootstrapError::ProtectedFileConsentRequired => {
-            "Acknowledge the permissions-only storage warning before continuing."
+            "This Host can only keep its sign-in in a plaintext file protected by OS permissions. To accept that, run: lomiremote auth configure --ack-os-permissions-only"
         }
         BootstrapError::KeychainPathRequired => "Enter the existing macOS Keychain file path.",
         BootstrapError::InvalidKeychainPath => {

@@ -5,6 +5,7 @@ use crossterm::{
     terminal,
 };
 use lomi_host::{GitCredentials, git_credentials::HostGitCredentials};
+use lomi_remote_protocol::ipc::LocalAuthConfiguration;
 use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
@@ -78,6 +79,40 @@ fn read_field(prompt: &str, target: &mut Vec<u8>) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The secret storage must be the one the Host itself uses, so it is read from
+/// the Host's stored configuration; the flags only describe a first choice and
+/// may not contradict it (audit X3-7). A running Host's store is not readable
+/// here, so only then (or when nothing is stored) the flags decide.
+fn host_auth_configuration(profile: &Path, args: &ArgMatches) -> Result<LocalAuthConfiguration, String> {
+    let stored = match lomi_host::inspect_setup(profile) {
+        lomi_host::SetupInspection::Ready(observation) => observation.auth_configuration,
+        _ => None,
+    };
+    let keychain = args.get_one::<PathBuf>("keychain-path").map(PathBuf::as_path);
+    let acknowledged = args.get_flag("ack-os-permissions-only");
+    choose_configuration(stored, keychain.is_some() || acknowledged, || {
+        crate::bootstrap::default_auth_configuration(keychain, acknowledged)
+            .map_err(|error| error.to_string())
+    })
+}
+
+fn choose_configuration(
+    stored: Option<LocalAuthConfiguration>,
+    flags_given: bool,
+    requested: impl FnOnce() -> Result<LocalAuthConfiguration, String>,
+) -> Result<LocalAuthConfiguration, String> {
+    let Some(stored) = stored else {
+        return requested();
+    };
+    if flags_given {
+        let requested = requested()?;
+        if requested.provider != stored.provider || requested.keychain_path != stored.keychain_path {
+            return Err("AUTH_CONFIGURATION_MISMATCH".into());
+        }
+    }
+    Ok(stored)
+}
+
 pub fn run(profile: &Path, args: &ArgMatches) -> u8 {
     let result = (|| -> Result<(), String> {
         let (command, args) = args.subcommand().ok_or("INVALID_ARGUMENT")?;
@@ -88,12 +123,7 @@ pub fn run(profile: &Path, args: &ArgMatches) -> u8 {
             return Err("CONFIRMATION_REQUIRED".into());
         }
         let url = args.get_one::<String>("url").ok_or("INVALID_ARGUMENT")?;
-        let configuration = crate::bootstrap::default_auth_configuration(
-            args.get_one::<PathBuf>("keychain-path")
-                .map(PathBuf::as_path),
-            args.get_flag("ack-os-permissions-only"),
-        )
-        .map_err(|error| error.to_string())?;
+        let configuration = host_auth_configuration(profile, args)?;
         let storage = HostGitCredentials::new(profile.to_owned(), configuration)
             .map_err(|error| error.to_string())?;
         let credentials = if command == "set" {
@@ -144,12 +174,7 @@ pub fn run_chat_key(profile: &Path, args: &ArgMatches) -> u8 {
         let provider = args
             .get_one::<String>("provider")
             .ok_or("INVALID_ARGUMENT")?;
-        let configuration = crate::bootstrap::default_auth_configuration(
-            args.get_one::<PathBuf>("keychain-path")
-                .map(PathBuf::as_path),
-            args.get_flag("ack-os-permissions-only"),
-        )
-        .map_err(|error| error.to_string())?;
+        let configuration = host_auth_configuration(profile, args)?;
         let storage = HostGitCredentials::new(profile.to_owned(), configuration)
             .map_err(|error| error.to_string())?;
         let mut key = GitCredentials {
@@ -175,5 +200,44 @@ pub fn run_chat_key(profile: &Path, args: &ArgMatches) -> u8 {
             eprintln!("{code}");
             4
         }
+    }
+}
+
+#[cfg(test)]
+mod configuration_tests {
+    use super::*;
+
+    fn configuration(provider: &str, acknowledgement: Option<&str>) -> LocalAuthConfiguration {
+        serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "origin": "https://auth.example.test",
+            "clientId": "lomi-host",
+            "provider": provider,
+            "keychainPath": null,
+            "protectedFileAcknowledgement": acknowledgement,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_hosts_stored_provider_wins_and_conflicting_flags_are_rejected() {
+        let file = configuration("protectedFile", Some("osPermissionsOnly"));
+        let keyring = configuration("linuxSecretService", None);
+        // No flags: the stored configuration is used, whatever the CLI would pick.
+        assert_eq!(
+            choose_configuration(Some(file.clone()), false, || Ok(keyring.clone())).unwrap(),
+            file
+        );
+        // Flags that select another store than the Host uses are refused.
+        assert_eq!(
+            choose_configuration(Some(file.clone()), true, || Ok(keyring.clone())).unwrap_err(),
+            "AUTH_CONFIGURATION_MISMATCH"
+        );
+        // Matching flags are fine; nothing stored: the flags decide.
+        assert!(choose_configuration(Some(file.clone()), true, || Ok(file.clone())).is_ok());
+        assert_eq!(
+            choose_configuration(None, false, || Ok(keyring.clone())).unwrap(),
+            keyring
+        );
     }
 }

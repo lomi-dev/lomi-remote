@@ -859,6 +859,8 @@ def main() -> None:
     release_version, maximum_profile_schema = product_metadata(product_binary, target)
     if args.minimum_profile_schema > maximum_profile_schema:
         fail("minimum existing-profile schema exceeds the built product schema")
+    # The updater refuses signed releases older than the one it ships with.
+    env["LOMI_MIN_RELEASE_VERSION"] = release_version
     updater_features = "release-root"
     if local_test_ca_path is not None:
         updater_features += ",local-release-test"

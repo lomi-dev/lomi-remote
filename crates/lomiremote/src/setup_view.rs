@@ -1926,7 +1926,21 @@ fn auth_configuration(
         )?;
         return Err(setup::SetupError::InteractionUnavailable);
     }
-    match bootstrap::automatic_auth_configuration(binding.mode != LocalStartMode::Boot) {
+    let login_session = binding.mode != LocalStartMode::Boot;
+    let mut result = bootstrap::automatic_auth_configuration(login_session, false);
+    if matches!(result, Err(bootstrap::BootstrapError::ProtectedFileConsentRequired)) {
+        // No encrypted store is reachable for this Host. Say so and ask.
+        let accepted = confirm(
+            "Store the sign-in in a file?",
+            "This Host cannot use the system Keychain or Secret Service. Its sign-in and device key would be kept in a plaintext file protected only by operating-system permissions (readable by anything running as this account, and by backups). Continue?",
+            false,
+        )?;
+        if accepted != Some(true) {
+            return Err(setup::SetupError::ChoicesRequired);
+        }
+        result = bootstrap::automatic_auth_configuration(login_session, true);
+    }
+    match result {
         Ok(configuration) => Ok(Some(configuration)),
         Err(bootstrap::BootstrapError::UnsupportedProvider) => {
             notice("Lomi Remote cannot store a sign-in on this operating system.")?;

@@ -12,6 +12,10 @@ PINNED_ROOT_SHA256=@@ROOT_SHA256_SHELL@@
 EXPECTED_TEAM_ID=@@TEAM_ID_SHELL@@
 GRACE_SECONDS=20
 
+# This script runs as root on macOS. Resolve every tool from the system
+# directories only, never from the caller's PATH (audit H2-3).
+case "$PLATFORM" in macos-*) PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH ;; esac
+
 fail() {
     printf '%s\n' "Lomi Remote installer: $1" >&2
     exit 1
@@ -574,13 +578,18 @@ fi
 if [ -L "$INSTALL_DIR" ]; then
     fail 'install directory cannot be a symbolic link'
 fi
+install_dir_created=0
 if [ ! -e "$INSTALL_DIR" ]; then
     mkdir -p "$INSTALL_DIR" || fail 'cannot create install directory'
     chmod 700 "$INSTALL_DIR" || fail 'cannot protect install directory'
+    install_dir_created=1
 fi
 INSTALL_DIR=$(CDPATH= cd -P "$INSTALL_DIR" && pwd -P) || fail 'cannot canonicalize install directory'
-"$UPDATER" validate-install-dir "$INSTALL_DIR" \
-    || fail 'existing install directory is unowned or has unsafe permissions'
+if ! "$UPDATER" validate-install-dir "$INSTALL_DIR"; then
+    # Do not leave the empty directory this run created.
+    [ "$install_dir_created" -eq 0 ] || rmdir "$INSTALL_DIR" 2>/dev/null || :
+    fail "install directory $INSTALL_DIR is unowned or has an unsafe path component (see the path above)"
+fi
 TRUST_DIR="$INSTALL_DIR/trust"
 CLI="$INSTALL_DIR/lomiremote"
 profile_exists=0

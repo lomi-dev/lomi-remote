@@ -76,6 +76,12 @@ const STATE_FILES: [&str; 5] = [
     "latest_known_time.json",
 ];
 const BOOTSTRAP_PIN_FILE: &str = "bootstrap-root.sha256";
+/// A small backward step (NTP correction, VM resume) must not lock the
+/// installation; larger rollbacks still fail so expired metadata stays expired.
+const CLOCK_ROLLBACK_TOLERANCE_SECONDS: i64 = 600;
+fn clock_behind_watermark(watermark: Timestamp, now: Timestamp) -> bool {
+    watermark.as_second() > now.as_second() + CLOCK_ROLLBACK_TOLERANCE_SECONDS
+}
 fn invalid(message: &str) -> Box<dyn std::error::Error + Send + Sync> {
     io::Error::new(io::ErrorKind::InvalidData, message).into()
 }
@@ -121,9 +127,11 @@ fn private_dir(path: &Path) -> Result<()> {
     for ancestor in path.ancestors().skip(1) {
         let parent = fs::symlink_metadata(ancestor)?;
         let trusted_owner = parent.uid() == 0 || parent.uid() == unsafe { libc::geteuid() };
-        let writable = parent.mode() & 0o022 != 0;
-        if !parent.is_dir() || !trusted_owner || (writable && parent.mode() & 0o1000 == 0) {
-            return Err(invalid("trust directory has an unsafe ancestor"));
+        if !parent.is_dir() || !trusted_owner || activation::writable_by_others(&parent) {
+            return Err(invalid(&format!(
+                "trust directory has an unsafe ancestor: {}",
+                ancestor.display()
+            )));
         }
     }
     Ok(())
@@ -315,6 +323,37 @@ fn load_active_windows_host_pair(
     })
 }
 
+/// The release this updater was built for; set by `release/build_release.py`.
+/// A fresh trust directory has no rollback memory, so the client itself refuses
+/// signed releases older than the updater that verifies them.
+const MINIMUM_RELEASE_VERSION: Option<&str> = option_env!("LOMI_MIN_RELEASE_VERSION");
+
+fn release_triple(version: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = version.split('.').map(|part| part.parse::<u64>().ok());
+    let triple = (parts.next()??, parts.next()??, parts.next()??);
+    parts.next().is_none().then_some(triple)
+}
+
+pub(crate) fn require_minimum_release_version(
+    custom: &serde_json::Value,
+    minimum: Option<&str>,
+) -> Result<()> {
+    let Some(minimum) = minimum else {
+        return Ok(());
+    };
+    let released = custom
+        .get("lomiRelease")
+        .and_then(|release| release.get("version"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(release_triple);
+    match (released, release_triple(minimum)) {
+        (Some(released), Some(minimum)) if released >= minimum => Ok(()),
+        _ => Err(invalid(
+            "signed release is older than the release of this updater",
+        )),
+    }
+}
+
 pub(crate) fn require_release_version(custom: &serde_json::Value, expected: &str) -> Result<()> {
     if expected.is_empty()
         || expected.len() > 128
@@ -440,8 +479,10 @@ impl State {
                 .as_deref()
                 .ok_or_else(|| invalid("missing committed clock"))?,
         )?;
-        if clock > Timestamp::now() {
-            return Err(invalid("clock moved behind committed watermark"));
+        if clock_behind_watermark(clock, Timestamp::now()) {
+            return Err(invalid(
+                "the system clock is behind the last trusted time recorded by this installation; set the correct time (for example enable network time) and retry",
+            ));
         }
         if self.generation == 0 {
             if self.files[1..4].iter().any(Option::is_some) {
@@ -4433,6 +4474,7 @@ impl TrustStore {
             if let Some(expected) = expected_version {
                 require_release_version(&custom, expected)?;
             }
+            require_minimum_release_version(&custom, MINIMUM_RELEASE_VERSION)?;
             let mut stream = repo
                 .read_target(&name)
                 .await?
@@ -4735,5 +4777,37 @@ impl Transport for BoundedHttps {
                     Box::new(error),
                 )
             })?
+    }
+}
+
+#[cfg(test)]
+mod clock_tolerance_tests {
+    use super::*;
+
+    #[test]
+    fn small_clock_rollback_is_tolerated_and_large_is_not() {
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let ahead = |seconds: i64| Timestamp::from_second(now.as_second() + seconds).unwrap();
+        assert!(!clock_behind_watermark(ahead(5), now));
+        assert!(!clock_behind_watermark(ahead(CLOCK_ROLLBACK_TOLERANCE_SECONDS), now));
+        assert!(clock_behind_watermark(ahead(CLOCK_ROLLBACK_TOLERANCE_SECONDS + 1), now));
+    }
+}
+
+#[cfg(test)]
+mod minimum_release_tests {
+    use super::*;
+
+    fn custom(version: &str) -> serde_json::Value {
+        serde_json::json!({"lomiRelease": {"version": version}})
+    }
+
+    #[test]
+    fn older_signed_release_is_rejected_by_the_embedded_minimum() {
+        assert!(require_minimum_release_version(&custom("0.2.9"), Some("0.3.0")).is_err());
+        assert!(require_minimum_release_version(&custom("0.3.0"), Some("0.3.0")).is_ok());
+        assert!(require_minimum_release_version(&custom("0.10.0"), Some("0.3.0")).is_ok());
+        assert!(require_minimum_release_version(&custom("junk"), Some("0.3.0")).is_err());
+        assert!(require_minimum_release_version(&custom("0.1.0"), None).is_ok());
     }
 }

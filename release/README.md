@@ -527,6 +527,13 @@ host account SID:
 .\install.ps1 file-security install --owner-sid S-1-5-21-ACCOUNT-SID --confirm-system-service
 ```
 
+The privileged `file-security` and `host-service` modes refuse to run unless
+the extracted bundle directory, `install.ps1` and all their ancestors can be
+modified only by SYSTEM, Administrators or TrustedInstaller. Extract the
+verified ZIP to such a directory (for example below `C:\Program Files`) before
+running them. They also compile their helper into a private directory that only
+administrators can access, not the elevated user's `%TEMP%`.
+
 Replace the example SID with the actual ordinary host account SID. The install
 mode requires the explicit `--confirm-system-service` flag. The signed installer
 verifies its own Authenticode signature and the bundled updater before taking
