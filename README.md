@@ -62,4 +62,5 @@ node scripts/check-cross-target-provenance.mjs
 ```
 
 The terminal dependency inventory and local patches can be verified with
-`python3 tools/check_terminal_vendor.py`.
+`python3 tools/check_terminal_vendor.py`; the vendored Noise library (`snow`) with
+`python3 tools/check_snow_vendor.py`.

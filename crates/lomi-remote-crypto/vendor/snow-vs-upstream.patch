@@ -1,0 +1,636 @@
+diff -ru a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -82,7 +82,6 @@
+     "subtle/std",
+     "ring/std",
+     "blake2/std",
+-    "sha2/std",
+ ]
+ use-aes-gcm = [
+     "aes-gcm",
+@@ -193,7 +192,8 @@
+ optional = true
+ 
+ [dependencies.sha2]
+-version = "0.10"
++version = "=0.11.0"
++features = ["zeroize"]
+ optional = true
+ default-features = false
+ 
+@@ -243,5 +243,7 @@
+ [lints.rust]
+ unsafe_code = "forbid"
+ 
+-[profile.test]
+-opt-level = 1
++[dependencies.zeroize]
++version = "=1.8.2"
++features = ["alloc"]
++
+diff -ru a/benches/benches.rs b/benches/benches.rs
+--- a/benches/benches.rs
++++ b/benches/benches.rs
+@@ -3,7 +3,7 @@
+ extern crate criterion;
+ 
+ use criterion::{Criterion, Throughput};
+-use snow::{params::NoiseParams, Builder};
++use snow::{Builder, params::NoiseParams};
+ 
+ const MSG_SIZE: usize = 4096;
+ 
+diff -ru a/build.rs b/build.rs
+--- a/build.rs
++++ b/build.rs
+@@ -1,4 +1,4 @@
+-use rustc_version::{version_meta, Channel};
++use rustc_version::{Channel, version_meta};
+ use std::env;
+ 
+ fn main() {
+diff -ru a/src/builder.rs b/src/builder.rs
+--- a/src/builder.rs
++++ b/src/builder.rs
+@@ -1,4 +1,5 @@
+ use core::fmt::Debug;
++use zeroize::Zeroizing;
+ 
+ #[cfg(not(feature = "std"))]
+ use alloc::{boxed::Box, vec, vec::Vec};
+@@ -251,15 +252,15 @@
+ 
+         let re = Toggle::off([0_u8; MAXDHLEN]);
+ 
+-        let mut psks = [None::<[u8; PSKLEN]>; 10];
++        let mut psks = Zeroizing::new([None::<[u8; PSKLEN]>; 10]);
+         for (i, psk) in self.psks.iter().enumerate() {
+             if let Some(key) = *psk {
+                 if key.len() != PSKLEN {
+                     return Err(InitStage::ValidatePskLengths.into());
+                 }
+-                let mut k = [0_u8; PSKLEN];
++                let mut k = Zeroizing::new([0_u8; PSKLEN]);
+                 k.copy_from_slice(key);
+-                psks[i] = Some(k);
++                psks[i] = Some(*k);
+             }
+         }
+ 
+diff -ru a/src/cipherstate.rs b/src/cipherstate.rs
+--- a/src/cipherstate.rs
++++ b/src/cipherstate.rs
+@@ -188,11 +188,7 @@
+     // 2^64-1 is reserved and may not be used in the state machine (5.1).
+     //
+     // It is used by the default cipher rekey function (4.2).
+-    if current == u64::MAX {
+-        Err(Error::State(StateProblem::Exhausted))
+-    } else {
+-        Ok(())
+-    }
++    if current == u64::MAX { Err(Error::State(StateProblem::Exhausted)) } else { Ok(()) }
+ }
+ 
+ impl From<CipherState> for StatelessCipherState {
+diff -ru a/src/handshakestate.rs b/src/handshakestate.rs
+--- a/src/handshakestate.rs
++++ b/src/handshakestate.rs
+@@ -21,6 +21,7 @@
+     convert::{TryFrom, TryInto},
+     fmt,
+ };
++use zeroize::Zeroizing;
+ 
+ /// A state machine encompassing the handshake phase of a Noise session.
+ ///
+@@ -39,7 +40,7 @@
+     pub(crate) re: Toggle<[u8; MAXDHLEN]>,
+     pub(crate) initiator: bool,
+     pub(crate) params: NoiseParams,
+-    pub(crate) psks: [Option<[u8; PSKLEN]>; 10],
++    pub(crate) psks: Zeroizing<[Option<[u8; PSKLEN]>; 10]>,
+     #[cfg(feature = "hfs")]
+     pub(crate) kem: Option<Box<dyn Kem>>,
+     #[cfg(feature = "hfs")]
+@@ -142,7 +143,7 @@
+             re,
+             initiator,
+             params,
+-            psks: *psks,
++            psks: Zeroizing::new(*psks),
+             #[cfg(feature = "hfs")]
+             kem: None,
+             #[cfg(feature = "hfs")]
+@@ -162,8 +163,8 @@
+         self.kem = Some(kem);
+     }
+ 
+-    fn dh(&self, token: DhToken) -> Result<[u8; MAXDHLEN], Error> {
+-        let mut dh_out = [0_u8; MAXDHLEN];
++    fn dh(&self, token: DhToken) -> Result<Zeroizing<[u8; MAXDHLEN]>, Error> {
++        let mut dh_out = Zeroizing::new([0_u8; MAXDHLEN]);
+         let (dh, key) = match (token, self.is_initiator()) {
+             (DhToken::Ee, _) => (&self.e, &self.re),
+             (DhToken::Ss, _) => (&self.s, &self.rs),
+@@ -173,7 +174,7 @@
+         if !(dh.is_on() && key.is_on()) {
+             return Err(StateProblem::MissingKeyMaterial.into());
+         }
+-        dh.dh(&**key, &mut dh_out)?;
++        dh.dh(&**key, &mut dh_out[..])?;
+         Ok(dh_out)
+     }
+ 
+@@ -259,9 +260,9 @@
+                         .symmetricstate
+                         .encrypt_and_mix_hash(self.s.pubkey(), &mut message[byte_index..])?;
+                 },
+-                Token::Psk(n) => match self.psks[usize::from(n)] {
++                Token::Psk(n) => match self.psks[usize::from(n)].as_ref() {
+                     Some(psk) => {
+-                        self.symmetricstate.mix_key_and_hash(&psk);
++                        self.symmetricstate.mix_key_and_hash(psk);
+                     },
+                     None => {
+                         return Err(StateProblem::MissingPsk.into());
+@@ -393,9 +394,9 @@
+                     self.symmetricstate.decrypt_and_mix_hash(data, &mut self.rs[..pub_len])?;
+                     self.rs.enable();
+                 },
+-                Token::Psk(n) => match self.psks[usize::from(n)] {
++                Token::Psk(n) => match self.psks[usize::from(n)].as_ref() {
+                     Some(psk) => {
+-                        self.symmetricstate.mix_key_and_hash(&psk);
++                        self.symmetricstate.mix_key_and_hash(psk);
+                     },
+                     None => {
+                         return Err(StateProblem::MissingPsk.into());
+@@ -459,9 +460,9 @@
+             return Err(Error::Input);
+         }
+ 
+-        let mut new_psk = [0_u8; PSKLEN];
++        let mut new_psk = Zeroizing::new([0_u8; PSKLEN]);
+         new_psk.copy_from_slice(key);
+-        self.psks[location] = Some(new_psk);
++        self.psks[location] = Some(*new_psk);
+ 
+         Ok(())
+     }
+diff -ru a/src/params/mod.rs b/src/params/mod.rs
+--- a/src/params/mod.rs
++++ b/src/params/mod.rs
+@@ -1,4 +1,3 @@
+-#![allow(clippy::match_on_vec_items)]
+ #![allow(clippy::enum_glob_use)]
+ 
+ //! All structures related to Noise parameter definitions (cryptographic primitive choices, protocol
+diff -ru a/src/resolvers/default.rs b/src/resolvers/default.rs
+--- a/src/resolvers/default.rs
++++ b/src/resolvers/default.rs
+@@ -1,5 +1,6 @@
+ #[cfg(not(feature = "std"))]
+ use alloc::boxed::Box;
++use zeroize::{Zeroize, Zeroizing};
+ 
+ // DH
+ #[cfg(feature = "use-curve25519")]
+@@ -218,16 +219,16 @@
+     }
+ 
+     fn set(&mut self, privkey: &[u8]) {
+-        let mut bytes = [0_u8; CIPHERKEYLEN];
++        let mut bytes = Zeroizing::new([0_u8; CIPHERKEYLEN]);
+         copy_slices!(privkey, bytes);
+-        self.privkey = bytes;
++        self.privkey.copy_from_slice(&*bytes);
+         self.derive_pubkey();
+     }
+ 
+     fn generate(&mut self, rng: &mut dyn Random) -> Result<(), Error> {
+-        let mut bytes = [0_u8; CIPHERKEYLEN];
+-        rng.try_fill_bytes(&mut bytes)?;
+-        self.privkey = bytes;
++        let mut bytes = Zeroizing::new([0_u8; CIPHERKEYLEN]);
++        rng.try_fill_bytes(&mut bytes[..])?;
++        self.privkey.copy_from_slice(&*bytes);
+         self.derive_pubkey();
+         Ok(())
+     }
+@@ -244,8 +245,12 @@
+         let mut pubkey_owned = [0_u8; CIPHERKEYLEN];
+         assert!(pubkey.len() >= 32, "invalid public key length passed into dh function");
+         copy_slices!(&pubkey[..32], pubkey_owned);
+-        let result = MontgomeryPoint(pubkey_owned).mul_clamped(self.privkey).to_bytes();
+-        copy_slices!(result, out);
++        let result =
++            Zeroizing::new(MontgomeryPoint(pubkey_owned).mul_clamped(self.privkey).to_bytes());
++        if result.iter().fold(0_u8, |acc, b| acc | b) == 0 {
++            return Err(Error::Dh);
++        }
++        copy_slices!(&*result, out);
+         Ok(())
+     }
+ }
+@@ -287,7 +292,7 @@
+ 
+     fn generate(&mut self, rng: &mut dyn Random) -> Result<(), Error> {
+         let mut bytes = [0_u8; 32];
+-        rng.try_fill_bytes(&mut bytes)?;
++        rng.try_fill_bytes(&mut bytes[..])?;
+         self.privkey = bytes;
+         self.derive_pubkey();
+         Ok(())
+@@ -382,7 +387,8 @@
+ 
+         copy_slices!(plaintext, out);
+ 
+-        let tag = ChaCha20Poly1305::new(&self.key.into())
++        let tag = ChaCha20Poly1305::new_from_slice(&self.key)
++            .expect("fixed key length")
+             .encrypt_in_place_detached(&nonce_bytes.into(), authtext, &mut out[0..plaintext.len()])
+             .unwrap();
+ 
+@@ -405,7 +411,8 @@
+ 
+         copy_slices!(ciphertext[..message_len], out);
+ 
+-        ChaCha20Poly1305::new(&self.key.into())
++        ChaCha20Poly1305::new_from_slice(&self.key)
++            .expect("fixed key length")
+             .decrypt_in_place_detached(
+                 &nonce_bytes.into(),
+                 authtext,
+@@ -434,7 +441,8 @@
+ 
+         copy_slices!(plaintext, out);
+ 
+-        let tag = XChaCha20Poly1305::new(&self.key.into())
++        let tag = XChaCha20Poly1305::new_from_slice(&self.key)
++            .expect("fixed key length")
+             .encrypt_in_place_detached(&nonce_bytes.into(), authtext, &mut out[0..plaintext.len()])
+             .unwrap();
+ 
+@@ -457,7 +465,8 @@
+ 
+         copy_slices!(ciphertext[..message_len], out);
+ 
+-        XChaCha20Poly1305::new(&self.key.into())
++        XChaCha20Poly1305::new_from_slice(&self.key)
++            .expect("fixed key length")
+             .decrypt_in_place_detached(
+                 &nonce_bytes.into(),
+                 authtext,
+@@ -493,8 +502,9 @@
+     }
+ 
+     fn result(&mut self, out: &mut [u8]) {
+-        let hash = self.hasher.finalize_reset();
+-        copy_slices!(hash.as_slice(), out);
++        let mut hash = self.hasher.finalize_reset();
++        copy_slices!(&hash[..], out);
++        hash.zeroize();
+     }
+ }
+ 
+@@ -521,8 +531,9 @@
+     }
+ 
+     fn result(&mut self, out: &mut [u8]) {
+-        let hash = self.hasher.finalize_reset();
+-        copy_slices!(hash.as_slice(), out);
++        let mut hash = self.hasher.finalize_reset();
++        copy_slices!(&hash[..], out);
++        hash.zeroize();
+     }
+ }
+ 
+@@ -549,7 +560,7 @@
+     }
+ 
+     fn result(&mut self, out: &mut [u8]) {
+-        let hash = self.hasher.finalize_reset();
++        let mut hash = self.hasher.finalize_reset();
+         out[..64].copy_from_slice(&hash);
+     }
+ }
+@@ -577,7 +588,7 @@
+     }
+ 
+     fn result(&mut self, out: &mut [u8]) {
+-        let hash = self.hasher.finalize_reset();
++        let mut hash = self.hasher.finalize_reset();
+         out[..32].copy_from_slice(&hash);
+     }
+ }
+@@ -997,5 +1008,18 @@
+         } else {
+             assert!(rng.is_none());
+         }
++    }
++}
++
++#[cfg(feature = "use-curve25519")]
++impl Drop for Dh25519 {
++    fn drop(&mut self) {
++        self.privkey.zeroize();
++    }
++}
++#[cfg(feature = "use-chacha20poly1305")]
++impl Drop for CipherChaChaPoly {
++    fn drop(&mut self) {
++        self.key.zeroize();
+     }
+ }
+diff -ru a/src/resolvers/ring.rs b/src/resolvers/ring.rs
+--- a/src/resolvers/ring.rs
++++ b/src/resolvers/ring.rs
+@@ -1,9 +1,9 @@
+ use super::CryptoResolver;
+ use crate::{
++    Error,
+     constants::{CIPHERKEYLEN, TAGLEN},
+     params::{CipherChoice, DHChoice, HashChoice},
+     types::{Cipher, Dh, Hash, Random},
+-    Error,
+ };
+ use ring::{
+     aead::{self, LessSafeKey, UnboundKey},
+diff -ru a/src/symmetricstate.rs b/src/symmetricstate.rs
+--- a/src/symmetricstate.rs
++++ b/src/symmetricstate.rs
+@@ -1,5 +1,6 @@
+ #[cfg(not(feature = "std"))]
+ use alloc::boxed::Box;
++use zeroize::{Zeroize, Zeroizing};
+ 
+ use crate::{
+     cipherstate::CipherState,
+@@ -8,7 +9,7 @@
+     types::Hash,
+ };
+ 
+-#[derive(Copy, Clone)]
++#[derive(Clone)]
+ pub(crate) struct SymmetricStateData {
+     h: [u8; MAXHASHLEN],
+     ck: [u8; MAXHASHLEN],
+@@ -46,7 +47,8 @@
+ 
+     pub fn mix_key(&mut self, data: &[u8]) {
+         let hash_len = self.hasher.hash_len();
+-        let mut hkdf_output = ([0_u8; MAXHASHLEN], [0_u8; MAXHASHLEN]);
++        let mut hkdf_output = Zeroizing::new(([0_u8; MAXHASHLEN], [0_u8; MAXHASHLEN]));
++        let hkdf_output = &mut *hkdf_output;
+         self.hasher.hkdf(
+             &self.inner.ck[..hash_len],
+             data,
+@@ -57,7 +59,7 @@
+         );
+ 
+         // TODO(mcginty): use `split_array_ref` once stable to avoid memory inefficiency
+-        let mut cipher_key = [0_u8; CIPHERKEYLEN];
++        let mut cipher_key = Zeroizing::new([0_u8; CIPHERKEYLEN]);
+         cipher_key.copy_from_slice(&hkdf_output.1[..CIPHERKEYLEN]);
+ 
+         self.inner.ck = hkdf_output.0;
+@@ -75,7 +77,9 @@
+ 
+     pub fn mix_key_and_hash(&mut self, data: &[u8]) {
+         let hash_len = self.hasher.hash_len();
+-        let mut hkdf_output = ([0_u8; MAXHASHLEN], [0_u8; MAXHASHLEN], [0_u8; MAXHASHLEN]);
++        let mut hkdf_output =
++            Zeroizing::new(([0_u8; MAXHASHLEN], [0_u8; MAXHASHLEN], [0_u8; MAXHASHLEN]));
++        let hkdf_output = &mut *hkdf_output;
+         self.hasher.hkdf(
+             &self.inner.ck[..hash_len],
+             data,
+@@ -88,7 +92,7 @@
+         self.mix_hash(&hkdf_output.1[..hash_len]);
+ 
+         // TODO(mcginty): use `split_array_ref` once stable to avoid memory inefficiency
+-        let mut cipher_key = [0_u8; CIPHERKEYLEN];
++        let mut cipher_key = Zeroizing::new([0_u8; CIPHERKEYLEN]);
+         cipher_key.copy_from_slice(&hkdf_output.2[..CIPHERKEYLEN]);
+         self.cipherstate.set(&cipher_key, 0);
+     }
+@@ -130,11 +134,12 @@
+     }
+ 
+     pub fn split(&mut self, child1: &mut CipherState, child2: &mut CipherState) {
+-        let mut hkdf_output = ([0_u8; MAXHASHLEN], [0_u8; MAXHASHLEN]);
++        let mut hkdf_output = Zeroizing::new(([0_u8; MAXHASHLEN], [0_u8; MAXHASHLEN]));
++        let hkdf_output = &mut *hkdf_output;
+         self.split_raw(&mut hkdf_output.0, &mut hkdf_output.1);
+ 
+         // TODO(mcginty): use `split_array_ref` once stable to avoid memory inefficiency
+-        let mut cipher_keys = ([0_u8; CIPHERKEYLEN], [0_u8; CIPHERKEYLEN]);
++        let mut cipher_keys = Zeroizing::new(([0_u8; CIPHERKEYLEN], [0_u8; CIPHERKEYLEN]));
+         cipher_keys.0.copy_from_slice(&hkdf_output.0[..CIPHERKEYLEN]);
+         cipher_keys.1.copy_from_slice(&hkdf_output.1[..CIPHERKEYLEN]);
+         child1.set(&cipher_keys.0, 0);
+@@ -147,7 +152,7 @@
+     }
+ 
+     pub(crate) fn checkpoint(&mut self) -> SymmetricStateData {
+-        self.inner
++        self.inner.clone()
+     }
+ 
+     pub(crate) fn restore(&mut self, checkpoint: SymmetricStateData) {
+@@ -157,5 +162,12 @@
+     pub fn handshake_hash(&self) -> &[u8] {
+         let hash_len = self.hasher.hash_len();
+         &self.inner.h[..hash_len]
++    }
++}
++
++impl Drop for SymmetricStateData {
++    fn drop(&mut self) {
++        self.ck.zeroize();
++        self.h.zeroize();
+     }
+ }
+diff -ru a/src/transportstate.rs b/src/transportstate.rs
+--- a/src/transportstate.rs
++++ b/src/transportstate.rs
+@@ -153,11 +153,7 @@
+     /// Will result in `Error::State` if not in transport mode.
+     #[must_use]
+     pub fn receiving_nonce(&self) -> u64 {
+-        if self.initiator {
+-            self.cipherstates.1.nonce()
+-        } else {
+-            self.cipherstates.0.nonce()
+-        }
++        if self.initiator { self.cipherstates.1.nonce() } else { self.cipherstates.0.nonce() }
+     }
+ 
+     /// Get the forthcoming outbound nonce value.
+@@ -167,11 +163,7 @@
+     /// Will result in `Error::State` if not in transport mode.
+     #[must_use]
+     pub fn sending_nonce(&self) -> u64 {
+-        if self.initiator {
+-            self.cipherstates.0.nonce()
+-        } else {
+-            self.cipherstates.1.nonce()
+-        }
++        if self.initiator { self.cipherstates.0.nonce() } else { self.cipherstates.1.nonce() }
+     }
+ 
+     /// Check if this session was started with the "initiator" role.
+diff -ru a/src/types.rs b/src/types.rs
+--- a/src/types.rs
++++ b/src/types.rs
+@@ -1,8 +1,9 @@
+ //! The traits for cryptographic implementations that can be used by Noise.
++use zeroize::Zeroizing;
+ 
+ use crate::{
+-    constants::{CIPHERKEYLEN, MAXBLOCKLEN, MAXHASHLEN, TAGLEN},
+     Error,
++    constants::{CIPHERKEYLEN, MAXBLOCKLEN, MAXHASHLEN, TAGLEN},
+ };
+ 
+ /// CSPRNG operations
+@@ -78,12 +79,12 @@
+     /// Rekey according to Section 4.2 of the Noise Specification, with a default
+     /// implementation guaranteed to be secure for all ciphers.
+     fn rekey(&mut self) {
+-        let mut ciphertext = [0; CIPHERKEYLEN + TAGLEN];
+-        let ciphertext_len = self.encrypt(u64::MAX, &[], &[0; CIPHERKEYLEN], &mut ciphertext);
++        let mut ciphertext = Zeroizing::new([0; CIPHERKEYLEN + TAGLEN]);
++        let ciphertext_len = self.encrypt(u64::MAX, &[], &[0; CIPHERKEYLEN], &mut ciphertext[..]);
+         assert_eq!(ciphertext_len, ciphertext.len(), "unexpected ciphertext length for rekey");
+ 
+         // TODO(mcginty): use `split_array_ref` once stable to avoid memory inefficiency
+-        let mut key = [0_u8; CIPHERKEYLEN];
++        let mut key = Zeroizing::new([0_u8; CIPHERKEYLEN]);
+         key.copy_from_slice(&ciphertext[..CIPHERKEYLEN]);
+ 
+         self.set(&key);
+@@ -117,8 +118,8 @@
+         assert!(key.len() <= self.block_len(), "unexpectedly large key length for hmac");
+         let block_len = self.block_len();
+         let hash_len = self.hash_len();
+-        let mut ipad = [0x36_u8; MAXBLOCKLEN];
+-        let mut opad = [0x5c_u8; MAXBLOCKLEN];
++        let mut ipad = Zeroizing::new([0x36_u8; MAXBLOCKLEN]);
++        let mut opad = Zeroizing::new([0x5c_u8; MAXBLOCKLEN]);
+         for count in 0..key.len() {
+             ipad[count] ^= key[count];
+             opad[count] ^= key[count];
+@@ -126,8 +127,8 @@
+         self.reset();
+         self.input(&ipad[..block_len]);
+         self.input(data);
+-        let mut inner_output = [0_u8; MAXHASHLEN];
+-        self.result(&mut inner_output);
++        let mut inner_output = Zeroizing::new([0_u8; MAXHASHLEN]);
++        self.result(&mut inner_output[..]);
+         self.reset();
+         self.input(&opad[..block_len]);
+         self.input(&inner_output[..hash_len]);
+@@ -147,25 +148,25 @@
+         out3: &mut [u8],
+     ) {
+         let hash_len = self.hash_len();
+-        let mut temp_key = [0_u8; MAXHASHLEN];
+-        self.hmac(chaining_key, input_key_material, &mut temp_key);
+-        self.hmac(&temp_key, &[1_u8], out1);
++        let mut temp_key = Zeroizing::new([0_u8; MAXHASHLEN]);
++        self.hmac(chaining_key, input_key_material, &mut temp_key[..]);
++        self.hmac(&temp_key[..], &[1_u8], out1);
+         if outputs == 1 {
+             return;
+         }
+ 
+-        let mut in2 = [0_u8; MAXHASHLEN + 1];
++        let mut in2 = Zeroizing::new([0_u8; MAXHASHLEN + 1]);
+         copy_slices!(out1[0..hash_len], &mut in2);
+         in2[hash_len] = 2;
+-        self.hmac(&temp_key, &in2[..=hash_len], out2);
++        self.hmac(&temp_key[..], &in2[..=hash_len], out2);
+         if outputs == 2 {
+             return;
+         }
+ 
+-        let mut in3 = [0_u8; MAXHASHLEN + 1];
++        let mut in3 = Zeroizing::new([0_u8; MAXHASHLEN + 1]);
+         copy_slices!(out2[0..hash_len], &mut in3);
+         in3[hash_len] = 3;
+-        self.hmac(&temp_key, &in3[..=hash_len], out3);
++        self.hmac(&temp_key[..], &in3[..=hash_len], out3);
+     }
+ }
+ 
+diff -ru a/src/utils.rs b/src/utils.rs
+--- a/src/utils.rs
++++ b/src/utils.rs
+@@ -26,11 +26,7 @@
+     }
+ 
+     pub fn get(&self) -> Option<&T> {
+-        if self.on {
+-            Some(&self.inner)
+-        } else {
+-            None
+-        }
++        if self.on { Some(&self.inner) } else { None }
+     }
+ }
+ 
+diff -ru a/tests/general.rs b/tests/general.rs
+--- a/tests/general.rs
++++ b/tests/general.rs
+@@ -6,11 +6,11 @@
+ 
+ use hex::FromHex;
+ use snow::{
+-    resolvers::{CryptoResolver, DefaultResolver},
+     Builder, Error,
++    resolvers::{CryptoResolver, DefaultResolver},
+ };
+ 
+-use rand_core::{impls, RngCore};
++use rand_core::{RngCore, impls};
+ use snow::{params::*, types::*};
+ use x25519_dalek as x25519;
+ 
+@@ -252,7 +252,9 @@
+     let len = h_i.write_message(&[], &mut buf)?;
+     assert_eq!(len, 96);
+ 
+-    let expected = Vec::<u8>::from_hex("79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51ad51eef529db0dd9127d4aa59a9183e118337d75a4e55e7e00f85c3d20ede536dd0112eec8c3b2a514018a90ab685b027dd24aa0c70b0c0f00524cc23785028b9")?;
++    let expected = Vec::<u8>::from_hex(
++        "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51ad51eef529db0dd9127d4aa59a9183e118337d75a4e55e7e00f85c3d20ede536dd0112eec8c3b2a514018a90ab685b027dd24aa0c70b0c0f00524cc23785028b9",
++    )?;
+ 
+     println!("\nreality:  {}", hex::encode(&buf[..len]));
+     println!("expected: {}", hex::encode(&expected));
+@@ -323,7 +325,9 @@
+     let len = h_r.read_message(&buf[..len], &mut buf2)?;
+     assert_eq!(len, 0);
+ 
+-    let expected = Vec::<u8>::from_hex("072b7bbd237ac602c4aa938db36998f31ca4750752d1758d59850c627d0bdbc51205592c3baa101b4a31f062695b7c1dbee99d5123fbd2ad03052078c570e028")?;
++    let expected = Vec::<u8>::from_hex(
++        "072b7bbd237ac602c4aa938db36998f31ca4750752d1758d59850c627d0bdbc51205592c3baa101b4a31f062695b7c1dbee99d5123fbd2ad03052078c570e028",
++    )?;
+     println!("\nreality:  {}", hex::encode(&buf[..64]));
+     println!("expected: {}", hex::encode(&expected));
+     assert_eq!(&buf[..64], &expected[..]);
+diff -ru a/tests/vectors.rs b/tests/vectors.rs
+--- a/tests/vectors.rs
++++ b/tests/vectors.rs
+@@ -8,7 +8,7 @@
+     de::{self, Deserialize, Deserializer, Unexpected, Visitor},
+     ser::{Serialize, Serializer},
+ };
+-use snow::{params::*, Builder, HandshakeState};
++use snow::{Builder, HandshakeState, params::*};
+ use std::{
+     fmt,
+     fmt::Write as _,
