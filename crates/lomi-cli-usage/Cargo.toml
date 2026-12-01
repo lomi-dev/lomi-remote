@@ -26,7 +26,7 @@ zeroize = "1.8.2"
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "=3.6.3", features = ["sync-secret-service", "crypto-rust"] }
+keyring = { version = "=3.6.3", features = ["async-secret-service", "async-io", "crypto-rust"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "=3.6.3", features = ["windows-native"] }
