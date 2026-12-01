@@ -552,13 +552,13 @@
       "workspace-presentation.ts": "a05a18e99054184df3927a3b235b03510fd0df27a00a7a2952c7f42190d72361",
       "workspace-selection.ts": "9e28a10281669f52bb0dc39f8d58debc5c06020376c09a398b2828515441fa0d"
     },
-    "mobileModuleProvenanceSha256": "79cdf156a11fdf3847b5852d35cb8dfac128453bb89c84f60be8ae5f6c4ae666",
+    "mobileModuleProvenanceSha256": "97eaf0711b828711209a2fdaebc3039e28b975c356db3d64672d929145634b85",
     "mobileBuildInputs": {
       ".easignore": "de1e0a166472f6e3eab5fc38897f9ee3a0d6473b7c784da0bd39dfdbb3594e6b",
-      "app.config.ts": "8d0f57f7f6c3c31e8cc5a0effb4d41e80e05aa9cb5046381a4298976c56c0f0c",
+      "app.config.ts": "84e4833bfb212b50c7d32b7045c6d11c626162d99eb26c1f08615d97bf3cd49d",
       "eas.json": "37ec0c7c530e673cf1ed7473d965d891152f0599f055c5e292f9a3c39c8bb8cb",
       "metro.config.js": "cdfc32f6d41954761206a0af18d3df75f454cd04de6954000a540d48d8bcf681",
-      "package.json": "807f3a2f8b8a049b08abc781e2e0de1f431fa13dbc486a4fa22f61102a0adb7e",
+      "package.json": "92f77d710e5f36cfe1a81ab1965814757a93d49dfcf23c77c52c1e2b3ea27b18",
       "pnpm-lock.yaml": "0d647cb61fbd5edffb972a68cff68e5a2d6029677842ddf90e8146c266a865bf",
       "scripts/build-renderer.mjs": "6bc7da2f2489e6e97b7b02d3859fd8396a61d8f255d2169b22ffe9501e6a449b",
       "scripts/check-crypto.py": "6517e0747e08c8af9bbdb71d6d8a5dffa8a1cb97970afb1fd73906a37ee64dc7",
