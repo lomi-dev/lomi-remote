@@ -1782,6 +1782,8 @@ fn activate(
         current_companion.clone(),
         current_companion,
     )?;
+    // Best effort: a failed cleanup must not fail an activated release.
+    let _ = prune_unreferenced_objects(root);
     Ok(object)
 }
 
@@ -1874,29 +1876,59 @@ fn uninstall_inner(root: &Path) -> Result<usize> {
         }
         let target = format!("objects/sha256/{digest}");
         if verify_object(root, &target).is_ok() {
-            let sidecar = release_sidecar(root, &target)?;
-            match fs::symlink_metadata(&sidecar) {
-                Ok(sidecar_metadata) => {
-                    if sidecar_metadata.file_type().is_symlink()
-                        || !sidecar_metadata.is_file()
-                        || sidecar_metadata.uid() != uid()
-                        || sidecar_metadata.mode() & 0o777 != 0o400
-                        || sidecar_metadata.nlink() != 1
-                        || sidecar_metadata.len() > 16 * 1024
-                    {
-                        return Err(invalid("refusing to remove unsafe release metadata"));
-                    }
-                    fs::remove_file(&sidecar)?;
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-            fs::remove_file(entry.path())?;
+            remove_object(root, &target, &entry.path())?;
             removed += 1;
         }
     }
     sync_dir(&hashes)?;
     Ok(removed)
+}
+
+fn remove_object(root: &Path, target: &str, object: &Path) -> Result<()> {
+    let sidecar = release_sidecar(root, target)?;
+    match fs::symlink_metadata(&sidecar) {
+        Ok(sidecar_metadata) => {
+            if sidecar_metadata.file_type().is_symlink()
+                || !sidecar_metadata.is_file()
+                || sidecar_metadata.uid() != uid()
+                || sidecar_metadata.mode() & 0o777 != 0o400
+                || sidecar_metadata.nlink() != 1
+                || sidecar_metadata.len() > 16 * 1024
+            {
+                return Err(invalid("refusing to remove unsafe release metadata"));
+            }
+            fs::remove_file(&sidecar)?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    fs::remove_file(object)?;
+    Ok(())
+}
+
+/// Drop content objects that no pointer references any more; only the active
+/// and previous release pairs are needed for rollback and recovery.
+fn prune_unreferenced_objects(root: &Path) -> Result<()> {
+    let mut keep = Vec::new();
+    for name in [ACTIVE, PREVIOUS, ACTIVE_COMPANION, PREVIOUS_COMPANION] {
+        keep.extend(read_pointer(root, name)?);
+    }
+    let hashes = root.join("objects/sha256");
+    for entry in fs::read_dir(&hashes)? {
+        let entry = entry?;
+        let Some(digest) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let target = format!("objects/sha256/{digest}");
+        if parse_digest(&digest).is_ok()
+            && !keep.contains(&target)
+            && verify_object(root, &target).is_ok()
+        {
+            remove_object(root, &target, &entry.path())?;
+        }
+    }
+    sync_dir(&hashes)?;
+    Ok(())
 }
 
 fn create_or_check_private_dir(path: &Path) -> Result<()> {
@@ -2216,5 +2248,29 @@ mod ancestor_mode_tests {
         fs::set_permissions(&leaf, fs::Permissions::from_mode(0o700)).unwrap();
         let message = validate_directory(&leaf).unwrap_err().to_string();
         assert!(message.contains(loose.to_str().unwrap()), "{message}");
+    }
+}
+
+#[cfg(test)]
+mod object_pruning_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_active_and_previous_objects_survive_updates() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        for image in [&b"image one"[..], b"image two", b"image three"] {
+            activate_verified_bytes(&root, image).unwrap();
+        }
+        let mut names: Vec<_> = fs::read_dir(root.join("objects/sha256"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        let mut expected = vec![digest_hex(b"image two"), digest_hex(b"image three")];
+        expected.sort();
+        assert_eq!(names, expected);
+        rollback(&root, "linux-x86_64", 0).ok();
     }
 }
