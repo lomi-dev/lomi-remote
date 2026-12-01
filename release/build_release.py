@@ -233,8 +233,9 @@ def linux_bootstrap_manifest(
 
 def require_openssl3() -> None:
     output = run_openssl_bounded(["openssl", "version"])
-    if not output.startswith(b"OpenSSL 3."):
-        fail("Linux bootstrap signing requires OpenSSL 3")
+    # Ed25519 signing with pkeyutl -rawin exists from 3.0 on; rolling distributions ship 4.x.
+    if not re.match(rb"OpenSSL ([3-9]|[1-9][0-9])\.", output):
+        fail("Linux bootstrap signing requires OpenSSL 3 or later")
 
 
 def create_linux_bootstrap_outputs(
