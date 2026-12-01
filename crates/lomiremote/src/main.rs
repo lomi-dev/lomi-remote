@@ -244,7 +244,8 @@ fn run_setup_flow(profile: &Path, args: Option<&ArgMatches>) -> u8 {
             };
             if interactive {
                 let auth = lomiremote::setup_entry::first_run(&binding);
-                ui::run_with_auth(&mut IpcBackend(profile, host_id), auth).map_or(4, |_| 0)
+                ui::run_with_auth(&mut IpcBackend(profile, host_id), auth, binding.mode)
+                    .map_or(4, |_| 0)
             } else {
                 0
             }

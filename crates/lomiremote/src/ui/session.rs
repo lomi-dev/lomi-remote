@@ -114,7 +114,11 @@ mod tests {
     #[test]
     fn sign_in_on_unconfigured_host_configures_storage_silently_then_starts_login() {
         let mut backend = FakeBackend::new(LocalAuthPhase::Unconfigured);
-        let mut session = Session::new(Dashboard::default());
+        // A boot-mode Host must get the file even where a login Keychain exists.
+        let mut session = Session::new(Dashboard {
+            start_mode: Some(lomi_remote_protocol::ipc::LocalStartMode::Boot),
+            ..Dashboard::default()
+        });
         session.poll(&mut backend);
         session.dispatch_key(
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
@@ -133,7 +137,6 @@ mod tests {
             );
             return;
         }
-        // The start mode is unknown to this backend, so the boot-safe file is used.
         assert!(backend.calls.iter().any(|call| matches!(
             call,
             LocalCall::AuthConfigure(request)
@@ -375,7 +378,10 @@ impl Session {
         } else {
             // Drop panels, transient codes, confirmations and input targets on
             // logout, revocation, or loss of the authenticated Host connection.
-            self.dashboard = Dashboard::default();
+            self.dashboard = Dashboard {
+                start_mode: self.dashboard.start_mode,
+                ..Dashboard::default()
+            };
         }
         true
     }

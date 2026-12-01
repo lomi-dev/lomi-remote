@@ -264,6 +264,8 @@ pub struct Dashboard {
     login_presentation: Option<LocalLoginPresentation>,
     login_message: Option<&'static str>,
     devices: devices::Devices,
+    /// The registered service mode, when known; it decides sign-in storage.
+    start_mode: Option<LocalStartMode>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1690,12 +1692,10 @@ impl Dashboard {
     /// Pick sign-in storage for the Host's start mode and save it, with no
     /// questions: a boot-mode Host gets the protected file, others the OS store.
     pub(super) fn configure_auth_automatically(&mut self, backend: &mut impl Backend) -> bool {
-        // An unreadable mode falls back to the protected file, which every mode can use.
-        let login_session = matches!(
-            backend.request(LocalCall::SetupStartModeRead {}),
-            Ok(LocalResult::SetupStartMode(preference))
-                if preference.start_mode != LocalStartMode::Boot
-        );
+        // An unknown mode gets the protected file, which every mode can use.
+        let login_session = self
+            .start_mode
+            .is_some_and(|mode| mode != LocalStartMode::Boot);
         let configuration = match bootstrap::automatic_auth_configuration(login_session) {
             Ok(configuration) => configuration,
             Err(error) => {
@@ -1828,9 +1828,13 @@ pub fn run(backend: &mut impl Backend) -> io::Result<()> {
 pub fn run_with_auth(
     backend: &mut impl Backend,
     auth: crate::setup_entry::DefaultAuth,
+    start_mode: LocalStartMode,
 ) -> io::Result<()> {
     use crate::setup_entry::DefaultAuth;
-    let mut state = Dashboard::default();
+    let mut state = Dashboard {
+        start_mode: Some(start_mode),
+        ..Dashboard::default()
+    };
     match auth {
         DefaultAuth::Failed(_) => {
             state.login_open = true;
