@@ -1270,7 +1270,7 @@ fn cli_job(
     let (args, stdin) = if live {
         (cli::claude_session_argv(&inv), None)
     } else if server {
-        (vec!["app-server".into()], None)
+        (cli::codex_server_argv(inv.permissions), None)
     } else if agent {
         (vec!["acp".into()], None)
     } else {
