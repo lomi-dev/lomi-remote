@@ -190,6 +190,14 @@ impl SignIn {
         std::mem::take(&mut self.configuration_requested)
     }
 
+    /// Storage was just configured: forget the stale Unconfigured status and
+    /// continue the sign-in the user asked for.
+    pub(super) fn configuration_saved(&mut self) {
+        self.status = None;
+        self.configuration_error = None;
+        self.activate_sign_in();
+    }
+
     pub(super) fn configuration_error(&mut self, message: &'static str) {
         self.configuration_error = Some(message);
         self.modal_open = false;
@@ -321,7 +329,7 @@ impl SignIn {
         true
     }
 
-    pub(super) fn activate_sign_in(&mut self) {
+    fn activate_sign_in(&mut self) {
         if self.needs_configuration() {
             self.request_configuration();
             return;
@@ -388,10 +396,16 @@ impl SignIn {
     }
 
     fn issue_login_start(&mut self, backend: &mut impl Backend, now: Instant) {
+        if self.needs_configuration() {
+            // Sign in was pressed before the first status arrived.
+            self.start_requested = false;
+            self.status_message = None;
+            self.request_configuration();
+            return;
+        }
         if self.ready()
             || (self.is_revoking() && !self.can_retry_pending_revoke())
             || self.is_locked()
-            || self.needs_configuration()
         {
             self.start_requested = false;
             return;
@@ -524,6 +538,11 @@ impl SignIn {
                         Ok(LocalResult::LoginAccepted(accepted)) => {
                             // Use the accepted server operation ID and generation.
                             self.accept_login_start(accepted, now);
+                        }
+                        Err("AUTH_UNCONFIGURED") | Err("AUTH_CONFIGURATION_MISSING") => {
+                            self.presentation_requested = false;
+                            self.status_message = None;
+                            self.request_configuration();
                         }
                         Err(error) => {
                             self.login_error = Some(login_start_error(error));

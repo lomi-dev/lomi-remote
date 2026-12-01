@@ -8,6 +8,7 @@ pub(super) struct Session {
     sign_in: SignIn,
     dashboard: Dashboard,
     authenticated: bool,
+    auto_configured: bool,
     pub(super) quit_requested: bool,
 }
 
@@ -148,6 +149,41 @@ mod tests {
                 .chain(&backend.async_calls)
                 .any(|call| matches!(call, LocalCall::LoginStart(_)))
         );
+    }
+
+    #[test]
+    fn sign_in_pressed_before_first_status_still_configures_and_starts_login() {
+        if crate::bootstrap::public_release_pins().is_none() {
+            return;
+        }
+        let mut backend = FakeBackend::new(LocalAuthPhase::Unconfigured);
+        backend.block_async = true;
+        let mut session = Session::new(Dashboard::default());
+        session.poll(&mut backend);
+        // Enter lands while the first status request is still in flight.
+        session.dispatch_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut backend,
+        );
+        let status = backend.request(LocalCall::LoginStatus {});
+        backend.async_senders.remove(0).send(status).unwrap();
+        backend.block_async = false;
+        for _ in 0..4 {
+            session.poll(&mut backend);
+        }
+        let configures = backend
+            .calls
+            .iter()
+            .filter(|call| matches!(call, LocalCall::AuthConfigure(_)))
+            .count();
+        assert_eq!(configures, 1);
+        assert!(
+            backend
+                .async_calls
+                .iter()
+                .any(|call| matches!(call, LocalCall::LoginStart(_)))
+        );
+        assert!(!frame(&session).contains("Keychain"));
     }
 
     #[test]
@@ -317,12 +353,14 @@ impl Session {
             sign_in: SignIn::default(),
             dashboard,
             authenticated: false,
+            auto_configured: false,
             quit_requested: false,
         }
     }
 
     pub(super) fn poll(&mut self, backend: &mut impl Backend) -> bool {
         let changed = self.sign_in.poll(backend);
+        self.maybe_configure(backend);
         let ready = self.sign_in.ready();
         if ready == self.authenticated {
             return if ready {
@@ -390,11 +428,16 @@ impl Session {
         if !self.sign_in.take_configuration_request() {
             return;
         }
-        if self.dashboard.configure_auth_automatically(backend) {
-            self.sign_in.poll(backend);
-            self.sign_in.activate_sign_in();
-        } else if let Some(message) = self.dashboard.login_message {
-            self.sign_in.configuration_error(message);
+        // Configure at most once per session so a stale status cannot loop.
+        if !self.auto_configured && self.dashboard.configure_auth_automatically(backend) {
+            self.auto_configured = true;
+            self.sign_in.configuration_saved();
+        } else {
+            self.sign_in.configuration_error(
+                self.dashboard
+                    .login_message
+                    .unwrap_or("Sign-in could not be prepared. Restart Lomi Remote and try again."),
+            );
         }
     }
 }
