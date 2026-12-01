@@ -2,7 +2,7 @@
 
 use crate::types::*;
 
-pub(crate) use lomi_fs_policy::is_private_staging_name;
+pub(crate) use lomi_fs_policy::{is_hfs_dotgit, is_private_staging_name};
 
 pub(crate) fn mint() -> EntryRef {
     EntryRef::from_bytes(*uuid::Uuid::new_v4().as_bytes())

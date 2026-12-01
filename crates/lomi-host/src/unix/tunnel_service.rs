@@ -69,7 +69,7 @@ use lomi_host_http::uplink::{
     self,
     tunnels::{AttestedDevice, CircuitId, Command, Config, Handle, Streams, TunnelService},
 };
-use lomi_host_store::ProjectRecord;
+use lomi_host_store::{HostStore, ProjectRecord};
 use lomi_remote_crypto::Identity;
 use lomi_remote_protocol::terminal_wire::{TerminalClientMessage, TerminalHostMessage};
 use lomi_remote_protocol::{
@@ -155,6 +155,24 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
 }
+/// Accepts a chat grant id (hex device key) while the device still holds a valid grant.
+pub(super) fn device_gate(
+    store: Arc<Mutex<HostStore>>,
+    now: impl Fn() -> u64 + Send + Sync + 'static,
+) -> super::remote_chat::DeviceGate {
+    Arc::new(move |grant_id| {
+        let Some(key) = super::tunnel_devices::unhex::<32>(grant_id) else {
+            return true;
+        };
+        let grant = store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_grant(&key);
+        // A store that cannot be read is no revocation signal.
+        grant.map_or(true, |g| g.is_some_and(|g| g.is_valid(now())))
+    })
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -685,8 +703,14 @@ fn is_mutation(call: &RpcCall) -> bool {
 /// Reads requests, takes a permit and hands each call to its own thread.
 fn rpc_loop(ctx: Arc<Ctx>, jobs: Receiver<Vec<u8>>) {
     while let Ok(bytes) = jobs.recv() {
-        // A request that does not parse has no id to answer; the device times it out.
+        // A request that fails validation still gets an answer when it carries a usable id
+        // (audit A1); without one there is nobody to answer.
         let Ok(envelope) = RpcEnvelope::decode(&bytes) else {
+            if let Some(id) = invalid_request_id(&bytes)
+                && let Some(out) = encode(&response(&id, None, Err(fault(ErrorCode::InvalidArgument))))
+            {
+                ctx.reply(out);
+            }
             continue;
         };
         let (id, operation) = (
@@ -722,6 +746,29 @@ fn rpc_loop(ctx: Arc<Ctx>, jobs: Receiver<Vec<u8>>) {
             busy(&ctx);
         }
     }
+}
+
+/// The `requestId` of a request that did not validate, when it has a well-formed one.
+fn invalid_request_id(bytes: &[u8]) -> Option<RequestId> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    serde_json::from_value(value.get("requestId")?.clone()).ok()
+}
+
+/// The chat CLIs `cli.usage` may look at for a device (audit H4-2): usage needs a right to see
+/// terminals or chats of the workspace, and the CLIs the device names itself (not running in the
+/// workspace) only count when it may read chats.
+fn cli_usage_targets(
+    capabilities: &CapabilitySet,
+    requested: &[CliId],
+    running: Vec<CliId>,
+) -> Result<Vec<CliId>, RemoteError> {
+    let chat = capabilities.contains(Capability::ChatRead);
+    if !chat && !capabilities.contains(Capability::TerminalObserve) {
+        return Err(fault(ErrorCode::ScopeDenied));
+    }
+    let mut clis = if chat { requested.to_vec() } else { Vec::new() };
+    clis.extend(running);
+    Ok(clis)
 }
 
 /// Runs one request and puts its answer (and a transfer, if any) on the wire.
@@ -908,19 +955,20 @@ fn rpc_call(ctx: &Ctx, envelope: &RpcEnvelope, bulk: &mut Option<Vec<u8>>) -> Ou
             }
             // The Host's own CLIs: those in the workspace's terminals, the chat CLIs the
             // device shows, and the CLIs of chat turns running now (from any device).
-            let mut chats = p.clis.0.clone();
-            chats.extend(
-                coordinator
-                    .chat
-                    .running_clis(workspace)
-                    .iter()
-                    .filter_map(|cli| {
-                        serde_json::from_value::<lomi_remote_protocol::CliId>(serde_json::json!(
-                            cli
-                        ))
+            let running: Vec<_> = coordinator
+                .chat
+                .running_clis(workspace)
+                .iter()
+                .filter_map(|cli| {
+                    serde_json::from_value::<lomi_remote_protocol::CliId>(serde_json::json!(cli))
                         .ok()
-                    }),
-            );
+                })
+                .collect();
+            let capabilities = view
+                .access
+                .capabilities(&workspace)
+                .ok_or_else(|| fault(ErrorCode::WorkspaceUnshared))?;
+            let chats = cli_usage_targets(&capabilities, &p.clis.0, running)?;
             let deadline = Instant::now() + Duration::from_millis(envelope.timeout_ms.get());
             let usage = remote_usage::execute(
                 coordinator.terminals.clone(),
@@ -2523,13 +2571,15 @@ pub(super) fn install(
     let Some(owner) = coordinator.upgrade() else {
         return false;
     };
-    // Default D5 variant 2 (`Auto`); the owner's saved choice wins.
+    // Default `Confirm` (audit H4-1); the owner's saved choice wins.
     let store = owner.owner.store_handle();
     let mode = store
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .device_mode()
-        .map_or(Mode::Auto, Mode::from);
+        .map_or(Mode::Confirm, Mode::from);
+    // A device's running chat generations end with its grant (revoked, expired; audit G1-2).
+    owner.chat.set_device_gate(device_gate(store.clone(), now_ms));
     let consent = DeviceConsent::new(store, account, mode);
     if let Ok(fp) = identity.public_bundle().bundle.fingerprint() {
         consent.set_host_fingerprint(fp);
@@ -2632,4 +2682,35 @@ pub(super) fn service_for_test(
         tunnels: HashMap::new(),
         stalled,
     })
+}
+
+#[cfg(test)]
+mod cli_usage_gate {
+    use super::*;
+
+    fn caps(list: &[Capability]) -> CapabilitySet {
+        CapabilitySet::try_from(list.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn workspace_read_alone_cannot_trigger_a_credential_read() {
+        let read = caps(&[Capability::WorkspaceRead]);
+        let err = cli_usage_targets(&read, &[CliId::Claude], vec![]).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::ScopeDenied);
+    }
+
+    #[test]
+    fn terminal_observers_see_only_what_runs_and_chat_readers_may_name_clis() {
+        let terminal = caps(&[Capability::WorkspaceRead, Capability::TerminalObserve]);
+        assert_eq!(
+            cli_usage_targets(&terminal, &[CliId::Claude], vec![CliId::Codex]).unwrap(),
+            vec![CliId::Codex],
+            "a CLI the device names is ignored without chat access"
+        );
+        let chat = caps(&[Capability::WorkspaceRead, Capability::ChatRead]);
+        assert_eq!(
+            cli_usage_targets(&chat, &[CliId::Claude], vec![CliId::Codex]).unwrap(),
+            vec![CliId::Claude, CliId::Codex]
+        );
+    }
 }

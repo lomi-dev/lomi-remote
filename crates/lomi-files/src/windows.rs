@@ -826,9 +826,11 @@ fn check_native_mutation_phase(
     }
 }
 
-/// NTFS compares names case-insensitively; the registry must too.
+/// Registry key of a name: the exact spelling the listing gave. NTFS folds case with its own
+/// `$UpCase` table, which differs from `str::to_lowercase`, so two distinct NTFS names must not
+/// share a key (audit W2-4); a different spelling of the same file only costs one more node.
 fn fold(name: &[u8]) -> Vec<u8> {
-    String::from_utf8_lossy(name).to_lowercase().into_bytes()
+    name.to_vec()
 }
 
 // ---- handles ----------------------------------------------------------------
@@ -4598,7 +4600,16 @@ impl FileRoot {
             let Ok((handle, _)) = self.open_dir(dir) else {
                 continue;
             };
-            let mut names = read_dir_names(handle.as_raw_handle())?;
+            // A directory too large to list is skipped and reported as truncated; it must not
+            // end the search of the others (audit W2-7).
+            let mut names = match read_dir_names(handle.as_raw_handle()) {
+                Ok(names) => names,
+                Err(Error::Limit) => {
+                    budget_hit = true;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             names.sort();
             for name in names {
                 if !std::str::from_utf8(&name).is_ok_and(valid_component) {

@@ -1119,6 +1119,50 @@ fn unsharing_a_workspace_resets_its_live_terminal_stream() {
     assert_eq!(ctl.reset_code(s), Some(u64::from(RESET_UNSHARED)));
 }
 
+/// Audit A1: a request that fails validation is answered, not left to time out.
+#[test]
+fn rpc_request_failing_validation_gets_invalid_argument() {
+    let mut fx = Fx::new(false);
+    let mut ctl = fx.controller();
+    let context = serde_json::to_value(&fx.a.state.context).unwrap();
+    let reply = ctl.request(
+        0,
+        "bad-shape",
+        None,
+        json!({"method": "files.stat", "params": {
+            "context": context, "entryId": "", "fileRevision": null}}),
+    );
+    assert_eq!(reply["type"], "error", "{reply}");
+    assert_eq!(reply["error"]["code"], "INVALID_ARGUMENT", "{reply}");
+}
+
+/// Audit A3: `workspace.capabilities` reports what the device may do, not the owner's rights.
+#[test]
+fn workspace_capabilities_show_the_devices_own_rights() {
+    let mut fx = Fx::new(false);
+    let context = serde_json::to_value(&fx.a.state.context).unwrap();
+    let call = json!({"method": "workspace.capabilities", "params": {"context": context}});
+    let capabilities = |rig: &mut Rig, id: &str| -> Vec<String> {
+        let reply = rig.request(0, id, None, call.clone());
+        assert_eq!(reply["type"], "result", "{reply}");
+        reply["result"]["params"]["capabilities"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{reply}"))
+            .iter()
+            .map(|c| c.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut observer = fx.observer();
+    let seen = capabilities(&mut observer, "observer");
+    assert!(seen.contains(&"files.read".to_owned()), "{seen:?}");
+    for denied in ["files.write", "terminal.control", "terminal.manage", "git.write"] {
+        assert!(!seen.contains(&denied.to_owned()), "{denied} in {seen:?}");
+    }
+    let mut controller = fx.controller();
+    let seen = capabilities(&mut controller, "controller");
+    assert!(seen.contains(&"files.write".to_owned()), "{seen:?}");
+}
+
 #[test]
 fn rpc_files_read_ok_and_unshared_workspace_refused() {
     let mut fx = Fx::new(false);
@@ -1669,7 +1713,7 @@ fn devices_mode_is_applied_and_persisted() {
         Ok(LocalResult::DeviceMode(m)) => m.mode,
         other => panic!("{other:?}"),
     };
-    assert_eq!(get(&fx), LocalDeviceMode::Auto);
+    assert_eq!(get(&fx), LocalDeviceMode::Auto, "the rig was built with Auto");
     let set = LocalDeviceModeState {
         mode: LocalDeviceMode::Confirm,
     };

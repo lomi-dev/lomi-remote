@@ -1576,7 +1576,7 @@ fn start(
 
 /// Applies revocations the Host store noted (any path that fenced, unshared,
 /// removed or locked authorization) so generations never outlive access.
-fn spawn_watchdog(handle: std::sync::Weak<Handle>) {
+fn spawn_watchdog(handle: std::sync::Weak<Handle>, gate: DeviceGateSlot) {
     let _ = std::thread::Builder::new()
         .name("lomi-chat-revoke".into())
         .spawn(move || {
@@ -1587,13 +1587,20 @@ fn spawn_watchdog(handle: std::sync::Weak<Handle>) {
                     return;
                 }
                 h.apply(lomi_host_store::take_chat_revocations());
+                h.sweep_devices(&gate);
             }
         });
 }
 
+/// Tells whether the device grant behind a running generation (the grant id, the hex device key)
+/// is still accepted: not revoked, not expired.
+pub(super) type DeviceGate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+type DeviceGateSlot = Arc<Mutex<Option<DeviceGate>>>;
+
 /// Lazily started chat service of one Host profile.
 #[derive(Default)]
 pub(super) struct Chat {
+    gate: DeviceGateSlot,
     root: Option<PathBuf>,
     keys: Option<KeyReader>,
     #[cfg(test)]
@@ -1621,6 +1628,7 @@ impl Chat {
             root: Some(root),
             keys: None,
             resolve: Some(Arc::new(resolve)),
+            gate: DeviceGateSlot::default(),
             handle: Mutex::new(None),
         }
     }
@@ -1652,7 +1660,7 @@ impl Chat {
         if probe {
             // Revocations noted before the service existed concern nothing running.
             let _ = lomi_host_store::take_chat_revocations();
-            spawn_watchdog(Arc::downgrade(&handle));
+            spawn_watchdog(Arc::downgrade(&handle), self.gate.clone());
         }
         *slot = Some(handle.clone());
         Ok(handle)
@@ -1717,10 +1725,22 @@ impl Chat {
             h.ctx.engine.kill_cli_groups();
         }
     }
-    /// Stops generations started by a revoked grant. The Host currently has no signal
-    /// that distinguishes a revoked grant/consumer from a disconnect, so nothing calls
-    /// this outside tests; it is ready for such a signal.
-    #[allow(dead_code)]
+    /// Installs the check the revoke watchdog runs on every device's running generations
+    /// (audit G1-2): a generation whose grant the gate no longer accepts is stopped.
+    pub(super) fn set_device_gate(&self, gate: DeviceGate) {
+        if let Ok(mut slot) = self.gate.lock() {
+            *slot = Some(gate);
+        }
+    }
+    /// One watchdog pass; the watchdog calls it twice a second.
+    #[cfg(test)]
+    pub(super) fn sweep_devices(&self) {
+        if let Some(h) = self.running() {
+            h.sweep_devices(&self.gate);
+        }
+    }
+    /// Stops generations started by a revoked grant (what the device watchdog does per grant).
+    #[cfg(test)]
     pub(super) fn revoke_origin(&self, consumer: Option<&str>, grant: Option<&str>) {
         if let Some(h) = self.running() {
             let (c, g) = (consumer.map(str::to_owned), grant.map(str::to_owned));
@@ -1871,6 +1891,27 @@ impl Handle {
                 && (level == ChatLevel::Off
                     || permission_level(thread_permission(t.permissions)) > level)
         });
+    }
+    /// Stops the running generations of devices whose grant `gate` no longer accepts. The
+    /// local owner (empty grant id) is never gated.
+    fn sweep_devices(&self, gate: &DeviceGateSlot) {
+        let Some(gate) = gate.lock().ok().and_then(|g| g.clone()) else {
+            return;
+        };
+        let mut grants: Vec<String> = self
+            .ctx
+            .router
+            .lock()
+            .origins
+            .values()
+            .filter(|(_, g)| !g.is_empty())
+            .map(|(_, g)| g.clone())
+            .collect();
+        grants.sort();
+        grants.dedup();
+        for dead in grants.into_iter().filter(|g| !gate(g)) {
+            self.kill(move |_, origin| origin.is_some_and(|(_, g)| g == dead));
+        }
     }
     fn apply(&self, revoked: lomi_host_store::ChatRevocations) {
         if revoked.all {
@@ -2942,6 +2983,7 @@ mod tests {
                 root: Some(dir.join("chat")),
                 keys: None,
                 resolve: Some(resolve),
+                gate: DeviceGateSlot::default(),
                 handle: Mutex::new(None),
             },
             scope: Scope {
@@ -3811,6 +3853,78 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
             workspaces: vec![],
         });
         fx.wait_idle();
+    }
+
+    /// Audit G1-2: a device's generation ends when its grant is revoked or expires.
+    #[test]
+    fn a_revoked_or_expired_device_loses_its_running_generation() {
+        use crate::unix::tunnel_consent::{DeviceConsent, Mode};
+        use lomi_host_store::{DeviceGrant, HostStore, Limits};
+        use std::os::unix::fs::PermissionsExt;
+        let hex_of = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let fx = fx(&BUSY, ChatLevel::Full);
+        let dir = std::env::temp_dir().join(format!("g12-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let store = Arc::new(Mutex::new(
+            HostStore::open(&dir.join("host.sqlite3"), Limits::default()).unwrap(),
+        ));
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(10_000_000_000));
+        let clock = now.clone();
+        let consent = DeviceConsent::with_clock(store.clone(), [1; 16], Mode::Auto, move || {
+            clock.load(std::sync::atomic::Ordering::SeqCst)
+        });
+        let clock = now.clone();
+        fx.chat.set_device_gate(crate::unix::tunnel_service::device_gate(
+            store.clone(),
+            move || clock.load(std::sync::atomic::Ordering::SeqCst),
+        ));
+        let device = |n: u8| DeviceGrant {
+            device_key: [n; 32],
+            account_id: [1; 16],
+            device_id: [n; 16],
+            device_name: "phone".into(),
+            device_kind: "phone".into(),
+            ceiling: lomi_remote_crypto::Permissions::Control,
+            granted_at: 10_000_000_000,
+            authorization_expires_at: 10_000_000_000 + 3_600_000,
+            authorization_epoch: 5,
+            server_confirmed_at: 10_000_000_000,
+            control_confirmed_at: None,
+        };
+        let start_as = |n: u8| {
+            let g = Grant {
+                consumer: hex_of(&[n; 16]),
+                grant_id: hex_of(&[n; 32]),
+                ..fx.grant.clone()
+            };
+            let t = fx.create("read-only").unwrap();
+            fx.run_as(&g, &fx.scope, rpc("chat.send", json!({"operationId":op(),"threadId":String::from(t.thread_id),"expectedRevision":t.revision.0.to_string(),"text":"x","attachments":[]})), &mut None).unwrap();
+        };
+        let streaming = || fx.threads().iter().filter(|t| t.streaming).count();
+        let settle = |want: usize| {
+            let start = Instant::now();
+            while streaming() != want {
+                assert!(start.elapsed() < Duration::from_secs(10), "want {want}");
+                fx.chat.sweep_devices();
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+        for n in [7u8, 8] {
+            store.lock().unwrap().upsert_grant(&device(n)).unwrap();
+        }
+        start_as(7);
+        start_as(8);
+        fx.chat.sweep_devices();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(streaming(), 2, "valid grants keep their generations");
+        // Owner revokes device 7: only its generation stops.
+        assert!(consent.revoke(&[7; 32]));
+        settle(1);
+        // Device 8 expires (authorization deadline passes).
+        now.store(10_000_000_000 + 3_600_001, std::sync::atomic::Ordering::SeqCst);
+        settle(0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4890,6 +5004,7 @@ printf '%s\n' '{"type":"control_response","response":{"subtype":"success","reque
             resolve: Some(Arc::new(move |cli| {
                 matches!(cli, "claude" | "codex").then(|| bin.clone())
             })),
+            gate: DeviceGateSlot::default(),
             handle: Mutex::new(None),
         };
         let thread = fx.create("read-only").unwrap();

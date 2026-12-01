@@ -24,7 +24,7 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 /// Lowercase hex of exactly `N` bytes.
-fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
+pub(super) fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
     if s.len() != 2 * N || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }

@@ -1306,7 +1306,39 @@ fn open_directory(parent: RawHandle, name: &[u8]) -> DResult<(OwnedHandle, Info)
 }
 
 fn is_private_name(name: &[u8]) -> bool {
-    is_private_staging_name(name) || is_git_name(name)
+    is_private_staging_name(name) || is_git_name(name) || is_short_alias_name(name)
+}
+
+/// An NTFS 8.3 alias (`ABCDEF~1.TMP`) can name a private staging file without matching its long
+/// name (audit W2-3): `[^.]{1,6}~<digits>` with an optional extension of at most three characters.
+fn is_short_alias_name(name: &[u8]) -> bool {
+    let (stem, extension) = match name.iter().position(|b| *b == b'.') {
+        Some(dot) => (&name[..dot], Some(&name[dot + 1..])),
+        None => (name, None),
+    };
+    let Some(tilde) = stem.iter().rposition(|b| *b == b'~') else {
+        return false;
+    };
+    let (base, digits) = (&stem[..tilde], &stem[tilde + 1..]);
+    (1..=6).contains(&base.len())
+        && !digits.is_empty()
+        && digits.iter().all(u8::is_ascii_digit)
+        && extension.is_none_or(|e| e.len() <= 3 && !e.contains(&b'.'))
+}
+
+#[cfg(test)]
+mod short_alias_tests {
+    use super::is_short_alias_name;
+
+    #[test]
+    fn matches_8_3_aliases_only() {
+        for alias in ["LOMI-D~1.TMP", "GIT~1", "A~12", "PROGRA~1", "ABCDEF~9.X"] {
+            assert!(is_short_alias_name(alias.as_bytes()), "{alias}");
+        }
+        for plain in ["notes.txt", "a~b", "~1", "TOOLONG~1", "a~1.long", "a~1.b.c", "x~", "a.b~1"] {
+            assert!(!is_short_alias_name(plain.as_bytes()), "{plain}");
+        }
+    }
 }
 
 fn validate_public_root(path: &Path) -> DResult<()> {

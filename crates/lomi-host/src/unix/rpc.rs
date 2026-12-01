@@ -181,6 +181,17 @@ fn local_rights() -> CapabilitySet {
     .try_into()
     .expect("closed local terminal rights")
 }
+/// What `workspace.capabilities` reports: the terminal/files/git rights this connection really
+/// holds (audit A3). The local owner holds all of `local_rights`; a device only its own.
+fn connection_capabilities(rights: &CapabilitySet) -> CapabilitySet {
+    let local = local_rights();
+    Capability::ALL
+        .into_iter()
+        .filter(|c| local.contains(*c) && rights.contains(*c))
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("a subset of the local rights is dependency-closed")
+}
 fn fresh<T: TryFrom<String>>() -> T
 where
     T::Error: std::fmt::Debug,
@@ -714,7 +725,7 @@ fn execute(
             .map_err(owner_fault)?;
             Ok(RpcResult::WorkspaceCapabilities(
                 WorkspaceCapabilitiesResult {
-                    capabilities: local_rights(),
+                    capabilities: connection_capabilities(&connection.rights()),
                     profiles: BoundedList(profiles),
                 },
             ))

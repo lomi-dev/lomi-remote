@@ -47,9 +47,9 @@ fingerprint is element 7 of the prologue.
 
 Pure policy in `crates/lomi-host/src/unix/tunnel_consent.rs`; grants in
 `crates/lomi-host-store/src/device_grants.rs` (at most 16, `MAX_DEVICE_GRANTS`; a grant
-stays valid only while the server confirmed it within 24 h, `SERVER_CONFIRMATION_TTL_MS`).
+stays valid only while the server confirmed it within 1 h, `SERVER_CONFIRMATION_TTL_MS`; a confirmation stamped in the future is invalid).
 A grant has no short term: it lasts until revoked, expired by its authorization deadline,
-or unconfirmed for 24 h.
+or unconfirmed for 1 h.
 
 Admission after message 3, first match wins:
 
@@ -61,9 +61,9 @@ Admission after message 3, first match wins:
 4. Valid grant: welcome. Control only if control was confirmed on the Host and the account
    ceiling allows it.
 5. New device, store full: refuse, owner notice.
-6. New device, mode `auto` (default, `device_mode`): grant stored read-only, welcome at
+6. New device, mode `auto` (opt-in; the default is `confirm`, see `device_mode`): grant stored read-only, welcome at
    read level, owner notice.
-7. New device, mode `confirm`: `ApprovalPending` with the confirmation code and a 120 s
+7. New device, mode `confirm` (default; an owner choice saved earlier wins): `ApprovalPending` with the confirmation code and a 120 s
    deadline; approval stores a grant with control confirmed.
 
 ### D5: read now, control after a typed code

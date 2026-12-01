@@ -33,8 +33,19 @@ stored by the core.
 
 Side channels (frame sizes, timing) are out of scope. In `auto` mode the first binding of a
 device still trusts the account API (a hostile server could register its own device and read);
-`confirm` mode removes that. Read access in `auto` mode is by design (D5). A bug in the shared
+`confirm` mode removes that. Read access in `auto` mode is by design (D5); `confirm` is the default. A bug in the shared
 core affects every client; the answers are core-level tests and fuzzing.
+
+Same-user limits (audit 2026-12, G1-1, X3-4). A terminal the Host starts for a remote device is
+a process of the Host's own user, so it can reach everything that user can: the Host's local IPC
+socket (`host.sock`, authenticated by uid only) and the profile database. Through the socket it
+can approve devices, change the device mode or sharing, and stop the Host; editing
+`device_grants` directly can mark a device as control-confirmed. Terminal control is therefore
+account-level trust in that device, and revoking the device does not undo what it did from its
+shell. Closing this needs a boundary the Host does not have yet: a sandboxed terminal child
+without access to the profile directory, or an operator token for the IPC calls that change
+consent (`devices.approve|deny|revoke|mode.set`, `share`, `workspace add`, `daemon.stop`) that
+only the desktop UI and the CLI TTY can present (`lomi-platform`, `lomi-remote-protocol`).
 
 ## Reviews and tests
 

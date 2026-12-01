@@ -2,7 +2,7 @@
 // portable implementation.
 #![allow(clippy::unnecessary_cast)]
 
-use crate::common::{classify, is_private_staging_name, mint};
+use crate::common::{classify, is_hfs_dotgit, is_private_staging_name, mint};
 use crate::types::*;
 use crate::{
     GitFilePrecondition, GitFinalTarget, GitPublication, GitPublishOutcome, GitPullFile,
@@ -332,7 +332,7 @@ fn kind_of(st: &libc::stat) -> Kind {
 }
 
 fn is_git_name(name: &[u8]) -> bool {
-    name.eq_ignore_ascii_case(b".git")
+    name.eq_ignore_ascii_case(b".git") || is_hfs_dotgit(name)
 }
 
 fn native_source_precondition(
@@ -5572,5 +5572,25 @@ mod native_acl_tests {
         assert_eq!(native_acl(file.as_raw_fd()).unwrap(), None);
         clear_git_new_file_acl(file.as_raw_fd()).unwrap();
         assert_eq!(native_acl(file.as_raw_fd()).unwrap(), None);
+    }
+}
+
+#[cfg(test)]
+mod git_name_tests {
+    use super::*;
+
+    #[test]
+    fn git_names_include_hfs_aliases_and_new_names_are_refused() {
+        for name in [".git", ".GIT", ".g\u{200c}it", "\u{feff}.git"] {
+            assert!(is_git_name(name.as_bytes()), "{name:?}");
+            assert!(
+                matches!(
+                    FileRoot::validate_new_name(name.as_bytes()),
+                    Err(Error::Protected)
+                ),
+                "{name:?}"
+            );
+        }
+        assert!(!is_git_name(b".github"));
     }
 }
