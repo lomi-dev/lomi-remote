@@ -112,7 +112,7 @@ mod tests {
     }
 
     #[test]
-    fn sign_in_on_unconfigured_host_configures_storage_silently_then_starts_login() {
+    fn sign_in_on_unconfigured_host_configures_storage_then_starts_login() {
         let mut backend = FakeBackend::new(LocalAuthPhase::Unconfigured);
         // A boot-mode Host must get the file even where a login Keychain exists.
         let mut session = Session::new(Dashboard {
@@ -137,10 +137,22 @@ mod tests {
             );
             return;
         }
+        if !cfg!(windows) {
+            // A boot-mode Host has no encrypted store: plaintext storage is
+            // never chosen without the person's explicit consent.
+            assert!(
+                !backend
+                    .calls
+                    .iter()
+                    .any(|call| matches!(call, LocalCall::AuthConfigure(_)))
+            );
+            assert!(text.contains("--ack-os-permissions-only"), "{text}");
+            return;
+        }
         assert!(backend.calls.iter().any(|call| matches!(
             call,
             LocalCall::AuthConfigure(request)
-                if request.configuration.provider == LocalAuthProvider::ProtectedFile
+                if request.configuration.provider == LocalAuthProvider::WindowsDpapi
         )));
         backend.calls.clear();
         backend.async_calls.clear();
@@ -179,6 +191,12 @@ mod tests {
             .iter()
             .filter(|call| matches!(call, LocalCall::AuthConfigure(_)))
             .count();
+        if !cfg!(windows) {
+            // Without a login session the only store is plaintext, which
+            // needs explicit consent, so nothing is configured silently.
+            assert_eq!(configures, 0);
+            return;
+        }
         assert_eq!(configures, 1);
         assert!(
             backend

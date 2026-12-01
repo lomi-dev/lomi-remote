@@ -140,14 +140,21 @@ pub fn native_provider() -> NativeProvider {
 /// can use it (the login Keychain on macOS, Secret Service on Linux, only for
 /// a Host that starts inside a login session; DPAPI on Windows), otherwise the
 /// protected file, which is the only storage a boot-mode Host can reach.
+///
+/// The protected file stores plaintext secrets, so it is used only when
+/// `protected_file_acknowledged` records an explicit confirmation of that
+/// ("OS permissions only"); otherwise `ProtectedFileConsentRequired` is
+/// returned and the caller must ask.
 pub fn automatic_auth_configuration(
     login_session: bool,
+    protected_file_acknowledged: bool,
 ) -> Result<LocalAuthConfiguration, BootstrapError> {
     automatic_auth_for(
         native_provider(),
         login_keychain().as_deref(),
         std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some(),
         login_session,
+        protected_file_acknowledged,
     )
 }
 
@@ -156,11 +163,15 @@ fn automatic_auth_for(
     keychain: Option<&Path>,
     session_bus: bool,
     login_session: bool,
+    protected_file_acknowledged: bool,
 ) -> Result<LocalAuthConfiguration, BootstrapError> {
     if provider == NativeProvider::Unsupported {
         return Err(BootstrapError::UnsupportedProvider);
     }
     if !secure_store_usable(provider, keychain, session_bus, login_session) {
+        if !protected_file_acknowledged {
+            return Err(BootstrapError::ProtectedFileConsentRequired);
+        }
         return default_auth_configuration(None, true);
     }
     let keychain = (provider == NativeProvider::MacOsKeychainPathRequired)
@@ -342,35 +353,47 @@ mod quick_auth_tests {
     }
 
     #[test]
-    fn unusable_store_falls_back_to_the_protected_file() {
+    fn unusable_store_needs_explicit_consent_for_the_protected_file() {
         for (provider, keychain, bus, login) in [
             (MacOsKeychainPathRequired, None, false, true),
             (LinuxStorageChoiceRequired, None, false, true),
             (LinuxStorageChoiceRequired, None, true, false),
         ] {
-            match automatic_auth_for(provider, keychain, bus, login) {
+            assert_eq!(
+                automatic_auth_for(provider, keychain, bus, login, false).unwrap_err(),
+                BootstrapError::ProtectedFileConsentRequired
+            );
+            match automatic_auth_for(provider, keychain, bus, login, true) {
                 Ok(configuration) => {
                     assert_eq!(configuration.provider, LocalAuthProvider::ProtectedFile);
                     assert!(configuration.keychain_path.is_none());
                 }
-                // Debug builds without release pins fail closed instead.
-                Err(error) => assert_eq!(error, BootstrapError::ConfigurationRequired),
+                // Debug builds without release pins fail closed instead, and
+                // Windows has no protected-file provider.
+                Err(error) => assert!(matches!(
+                    error,
+                    BootstrapError::ConfigurationRequired
+                        | BootstrapError::UnexpectedProtectedFileAcknowledgement
+                )),
             }
         }
         assert_eq!(
-            automatic_auth_for(Unsupported, None, true, true).unwrap_err(),
+            automatic_auth_for(Unsupported, None, true, true, true).unwrap_err(),
             BootstrapError::UnsupportedProvider
         );
     }
 
     #[test]
     fn usable_store_is_used_instead_of_the_file() {
-        if let Ok(configuration) = automatic_auth_for(LinuxStorageChoiceRequired, None, true, true)
+        if let Ok(configuration) = automatic_auth_for(LinuxStorageChoiceRequired, None, true, true, false)
         {
-            assert_eq!(
-                configuration.provider,
+            // The provider is selected per target OS by default_auth_configuration.
+            let expected = if cfg!(windows) {
+                LocalAuthProvider::WindowsDpapi
+            } else {
                 LocalAuthProvider::LinuxSecretService
-            );
+            };
+            assert_eq!(configuration.provider, expected);
             assert!(configuration.protected_file_acknowledgement.is_none());
         }
     }
