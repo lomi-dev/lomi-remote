@@ -1,5 +1,5 @@
 //! The dashboard is an IPC client. Closing it never stops the host.
-use crate::bootstrap::{self, BootstrapError, NativeProvider};
+use crate::bootstrap::{self, BootstrapError};
 use crate::diagnostics::{DiagnosticReport, DiagnosticReportBuilder, DiagnosticRunMode};
 use crossterm::{
     cursor::Show,
@@ -28,7 +28,6 @@ use ratatui::{
 use std::{
     cell::Cell,
     io,
-    path::Path,
     time::{Duration, Instant},
 };
 
@@ -231,8 +230,7 @@ pub struct SetupDraft {
     pub saved_start_mode: Option<LocalStartMode>,
 }
 
-const AUTH_NOT_CONFIGURED: &str =
-    "Authentication is not configured. Press c here, or run: lomiremote auth configure";
+const AUTH_NOT_CONFIGURED: &str = "Not signed in yet. Press s to sign in.";
 
 #[derive(Default)]
 pub struct Dashboard {
@@ -262,7 +260,6 @@ pub struct Dashboard {
     directory_picker: Option<DirectoryPicker>,
     operations: Operations,
     pub login_open: bool,
-    auth_setup: Option<AuthSetupDraft>,
     login_status: Option<LocalLoginStatus>,
     login_presentation: Option<LocalLoginPresentation>,
     login_message: Option<&'static str>,
@@ -275,20 +272,6 @@ enum DashboardFocus {
     Sidebar,
     Panel,
     Footer,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AuthSetupStep {
-    KeychainPath,
-    LinuxStorageChoice,
-    ProtectedFileConsent,
-    Confirm,
-}
-#[derive(Debug, Clone)]
-struct AuthSetupDraft {
-    step: AuthSetupStep,
-    keychain_path: String,
-    protected_file_acknowledged: bool,
-    error: Option<&'static str>,
 }
 struct SharingConfirmation {
     workspace_id: WorkspaceId,
@@ -513,9 +496,7 @@ impl Dashboard {
             }
             return;
         }
-        let content = if let Some(draft) = &self.auth_setup {
-            self.draw_auth_setup(draft)
-        } else if self.login_open {
+        let content = if self.login_open {
             let status = self.login_status.as_ref().map_or_else(
                 || "Status not loaded. Press [r] to refresh.".to_owned(),
                 |status| {
@@ -579,9 +560,7 @@ impl Dashboard {
             )
         };
         let panel = theme::panel(
-            if self.auth_setup.is_some() {
-                "Configure host authentication"
-            } else if self.login_open {
+            if self.login_open {
                 "Device-code login"
             } else {
                 ""
@@ -638,126 +617,38 @@ impl Dashboard {
                 },
             ));
         }
-        let (primary, trailing): (&[(&str, &str)], &[(&str, &str)]) =
-            if let Some(draft) = &self.auth_setup {
-                match draft.step {
-                    AuthSetupStep::KeychainPath => (&[("enter", "Continue")], &[("esc", "Cancel")]),
-                    AuthSetupStep::LinuxStorageChoice => (
-                        &[("k", "Keyring"), ("p", "Protected file")],
-                        &[("esc", "Cancel")],
-                    ),
-                    AuthSetupStep::ProtectedFileConsent => {
-                        (&[("y", "Acknowledge")], &[("n / esc", "Cancel")])
-                    }
-                    AuthSetupStep::Confirm => (&[("y", "Save")], &[("n / esc", "Cancel")]),
-                }
-            } else if self.setup_draft.is_some() {
-                (
-                    &[
-                        ("m", "Manual"),
-                        ("l", "Login"),
-                        ("b", "Boot"),
-                        ("s", "Save"),
-                    ],
-                    &[("esc", "Back")],
-                )
-            } else if self.login_open {
-                (
-                    &[
-                        ("s", "Start login"),
-                        ("r", "Refresh"),
-                        ("c", "Configure"),
-                        ("v", "Show code"),
-                    ],
-                    &[("esc", "Back")],
-                )
-            } else if self.search_active {
-                (
-                    &[("enter", "Apply filter"), ("backspace", "Edit")],
-                    &[("esc", "Clear")],
-                )
-            } else if !self.search_query.is_empty() {
-                (
-                    &workspace_hints,
-                    &[("esc", "Clear"), ("?", "Shortcuts"), ("q", "Quit")],
-                )
-            } else {
-                (&workspace_hints, &[("?", "Shortcuts"), ("q", "Quit")])
-            };
+        let (primary, trailing): (&[(&str, &str)], &[(&str, &str)]) = if self.setup_draft.is_some()
+        {
+            (
+                &[
+                    ("m", "Manual"),
+                    ("l", "Login"),
+                    ("b", "Boot"),
+                    ("s", "Save"),
+                ],
+                &[("esc", "Back")],
+            )
+        } else if self.login_open {
+            (
+                &[("s", "Start login"), ("r", "Refresh"), ("v", "Show code")],
+                &[("esc", "Back")],
+            )
+        } else if self.search_active {
+            (
+                &[("enter", "Apply filter"), ("backspace", "Edit")],
+                &[("esc", "Clear")],
+            )
+        } else if !self.search_query.is_empty() {
+            (
+                &workspace_hints,
+                &[("esc", "Clear"), ("?", "Shortcuts"), ("q", "Quit")],
+            )
+        } else {
+            (&workspace_hints, &[("?", "Shortcuts"), ("q", "Quit")])
+        };
         let targets = theme::render_footer(frame, footer, primary, trailing);
         if !self.overlay_active() {
             self.controls.extend(targets);
-        }
-    }
-
-    fn draw_auth_setup(&self, draft: &AuthSetupDraft) -> String {
-        let Some(pins) = bootstrap::public_release_pins() else {
-            return "This build has no embedded public host configuration.\n\nConfigure a development endpoint explicitly with the CLI.".to_owned();
-        };
-        let error = draft
-            .error
-            .map(|error| format!("Error: {error}\n\n"))
-            .unwrap_or_default();
-        match draft.step {
-            AuthSetupStep::KeychainPath => format!(
-                "{}Trusted identity origin: {}\nRemote API: {}\nRelay: {}\nPublic client ID: {}\n\nThis release's public endpoint pins will be shown again before saving.\nEnter the path to an existing canonical macOS file Keychain. Lomi will not create, unlock, or change its default.\n\nKeychain path:\n{}▏",
-                error,
-                safe_configuration_value(pins.identity_origin),
-                safe_configuration_value(pins.remote_api_origin),
-                safe_configuration_value(pins.relay_endpoint),
-                safe_configuration_value(pins.client_id),
-                safe_configuration_value(&draft.keychain_path),
-            ),
-            AuthSetupStep::ProtectedFileConsent => format!(
-                "{}Trusted identity origin: {}\nRemote API: {}\nRelay: {}\nPublic client ID: {}\n\nYour sign-in tokens would be stored in a file protected only by operating-system permissions. Administrators and disk backups can read them. Secure OS storage is not available here.\n\nPress y only if you explicitly accept this storage policy, or n to keep sign-in unconfigured. No credentials are created until a separate login action.",
-                error,
-                safe_configuration_value(pins.identity_origin),
-                safe_configuration_value(pins.remote_api_origin),
-                safe_configuration_value(pins.relay_endpoint),
-                safe_configuration_value(pins.client_id),
-            ),
-            AuthSetupStep::LinuxStorageChoice => format!(
-                "{}Trusted identity origin: {}\nRemote API: {}\nRelay: {}\nPublic client ID: {}\n\nChoose Linux credential storage. Secret Service requires this account's OS keyring to already be available and unlocked. Lomi will not unlock it or switch providers automatically. Protected-file storage requires a separate explicit permissions-only acknowledgement.",
-                error,
-                safe_configuration_value(pins.identity_origin),
-                safe_configuration_value(pins.remote_api_origin),
-                safe_configuration_value(pins.relay_endpoint),
-                safe_configuration_value(pins.client_id),
-            ),
-            AuthSetupStep::Confirm => {
-                let provider = match bootstrap::native_provider() {
-                    NativeProvider::MacOsKeychainPathRequired
-                        if draft.protected_file_acknowledged =>
-                    {
-                        "Protected file, acknowledged as permissions-only.".to_owned()
-                    }
-                    NativeProvider::MacOsKeychainPathRequired => format!(
-                        "macOS Keychain at {}. The keychain is not unlocked here.",
-                        safe_configuration_value(&draft.keychain_path)
-                    ),
-                    NativeProvider::WindowsDpapi => {
-                        "Windows DPAPI for the current account.".to_owned()
-                    }
-                    NativeProvider::LinuxStorageChoiceRequired
-                        if draft.protected_file_acknowledged =>
-                    {
-                        "Protected file, acknowledged as permissions-only.".to_owned()
-                    }
-                    NativeProvider::LinuxStorageChoiceRequired => {
-                        "Linux Secret Service for this account's unlocked keyring.".to_owned()
-                    }
-                    NativeProvider::Unsupported => "No native provider is available.".to_owned(),
-                };
-                format!(
-                    "{}Configure host authentication with these public release pins?\n\nIdentity origin: {}\nRemote API origin: {}\nRelay endpoint: {}\nPublic client ID: {}\nCredential storage: {}\n\nThis saves endpoint and provider configuration only. It does not start login, unlock a keychain, or share a workspace.",
-                    error,
-                    safe_configuration_value(pins.identity_origin),
-                    safe_configuration_value(pins.remote_api_origin),
-                    safe_configuration_value(pins.relay_endpoint),
-                    safe_configuration_value(pins.client_id),
-                    provider,
-                )
-            }
         }
     }
 }
@@ -854,11 +745,7 @@ impl Dashboard {
                 KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down
             )
         {
-            let text_entry = self.search_active
-                || self
-                    .auth_setup
-                    .as_ref()
-                    .is_some_and(|draft| draft.step == AuthSetupStep::KeychainPath);
+            let text_entry = self.search_active;
             if text_entry && key.code == KeyCode::Up {
                 self.controls.blur();
                 return true;
@@ -916,9 +803,6 @@ impl Dashboard {
                 _ => {}
             }
         }
-        if self.auth_setup.is_some() {
-            return self.handle_auth_setup_key(key, backend);
-        }
         if self.login_open {
             match key.code {
                 KeyCode::Char('q') => return false,
@@ -926,33 +810,7 @@ impl Dashboard {
                     self.login_open = false;
                     self.login_presentation = None;
                 }
-                KeyCode::Char('s') => {
-                    self.login_presentation = None;
-                    let operation_id = OperationId::from_bytes(*uuid::Uuid::new_v4().as_bytes())
-                        .expect("UUID v4 is a valid operation id");
-                    match backend.request(LocalCall::LoginStart(
-                        lomi_remote_protocol::ipc::LocalLoginStart { operation_id },
-                    )) {
-                        Ok(LocalResult::LoginAccepted(_)) => {
-                            self.login_message = None;
-                            self.refresh_login_status(backend);
-                        }
-                        Err("AUTH_UNCONFIGURED") | Err("AUTH_CONFIGURATION_MISSING") => {
-                            self.login_message = Some(AUTH_NOT_CONFIGURED)
-                        }
-                        Err("AUTH_UNAVAILABLE") | Err("LOGIN_UNAVAILABLE") => {
-                            self.login_message = Some(
-                                "Authentication is unavailable. Check configuration with: lomiremote auth configure",
-                            )
-                        }
-                        _ => {
-                            self.login_message = Some(
-                                "Could not start login. Check configuration: lomiremote auth configure",
-                            )
-                        }
-                    }
-                }
-                KeyCode::Char('c') => self.begin_auth_setup(),
+                KeyCode::Char('s') => self.start_login(backend, true),
                 KeyCode::Char('r') => self.refresh_login_status(backend),
                 KeyCode::Char('v') => match backend.request(LocalCall::LoginPresentation {}) {
                     Ok(LocalResult::LoginPresentation(presentation)) => {
@@ -1250,7 +1108,6 @@ impl Dashboard {
     fn empty_state(&self) -> bool {
         self.workspaces.is_empty()
             && self.message.is_none()
-            && self.auth_setup.is_none()
             && !self.login_open
             && !self.search_active
             && self.setup_draft.is_none()
@@ -1300,7 +1157,6 @@ impl Dashboard {
     fn workspace_view_active(&self) -> bool {
         !self.operations.active()
             && self.workspace_form.is_none()
-            && self.auth_setup.is_none()
             && !self.login_open
             && !self.search_active
             && self.setup_draft.is_none()
@@ -1456,7 +1312,6 @@ impl Dashboard {
     fn can_select_workspace(&self) -> bool {
         self.workspace_form.is_none()
             && self.directory_picker.is_none()
-            && self.auth_setup.is_none()
             && !self.login_open
             && self.setup_draft.is_none()
             && (!self.operations.active() || self.operations.can_switch_workspace())
@@ -1812,22 +1667,6 @@ impl Dashboard {
             }
             return true;
         }
-        if let Some(draft) = self.auth_setup.as_mut() {
-            if draft.step != AuthSetupStep::KeychainPath {
-                return true;
-            }
-            if input_contains_terminal_control(text) {
-                draft.error = Some("Paste one path line without control characters.");
-            } else if draft.keychain_path.len().saturating_add(text.len())
-                > WORKSPACE_PATH_MAX_BYTES
-            {
-                draft.error = Some("Keychain path exceeds 4096 UTF-8 bytes.");
-            } else {
-                draft.keychain_path.push_str(text);
-                draft.error = None;
-            }
-            return true;
-        }
         false
     }
 
@@ -1848,152 +1687,59 @@ impl Dashboard {
         }
     }
 
-    fn begin_auth_setup(&mut self) {
-        if bootstrap::public_release_pins().is_none() {
-            self.login_message = Some(
-                "This build has no embedded public host configuration. Use explicit CLI configuration.",
-            );
-            return;
-        }
-        let step = match bootstrap::native_provider() {
-            NativeProvider::MacOsKeychainPathRequired => AuthSetupStep::KeychainPath,
-            NativeProvider::WindowsDpapi => AuthSetupStep::Confirm,
-            NativeProvider::LinuxStorageChoiceRequired => AuthSetupStep::LinuxStorageChoice,
-            NativeProvider::Unsupported => {
-                self.login_message = Some("No supported native credential provider is available.");
-                return;
+    /// Pick sign-in storage for the Host's start mode and save it, with no
+    /// questions: a boot-mode Host gets the protected file, others the OS store.
+    pub(super) fn configure_auth_automatically(&mut self, backend: &mut impl Backend) -> bool {
+        // An unreadable mode falls back to the protected file, which every mode can use.
+        let login_session = matches!(
+            backend.request(LocalCall::SetupStartModeRead {}),
+            Ok(LocalResult::SetupStartMode(preference))
+                if preference.start_mode != LocalStartMode::Boot
+        );
+        let configuration = match bootstrap::automatic_auth_configuration(login_session) {
+            Ok(configuration) => configuration,
+            Err(error) => {
+                self.login_message = Some(bootstrap_error_message(error));
+                return false;
             }
         };
-        self.login_message = None;
-        self.auth_setup = Some(AuthSetupDraft {
-            step,
-            keychain_path: String::new(),
-            protected_file_acknowledged: false,
-            error: None,
-        });
+        match backend.request(LocalCall::AuthConfigure(LocalAuthConfigure {
+            configuration,
+            operator_intent: Confirmed::Confirmed,
+        })) {
+            Ok(LocalResult::AuthConfigured {}) => true,
+            _ => {
+                self.login_message = Some("Could not prepare sign-in. Try again with s.");
+                false
+            }
+        }
     }
 
-    fn handle_auth_setup_key(&mut self, key: event::KeyEvent, backend: &mut impl Backend) -> bool {
-        let Some(mut draft) = self.auth_setup.take() else {
-            return true;
-        };
-        if key.code == KeyCode::Esc {
-            self.login_message = Some("Authentication configuration was not changed.");
-            return true;
+    fn start_login(&mut self, backend: &mut impl Backend, retry: bool) {
+        self.login_presentation = None;
+        let operation_id = OperationId::from_bytes(*uuid::Uuid::new_v4().as_bytes())
+            .expect("UUID v4 is a valid operation id");
+        match backend.request(LocalCall::LoginStart(
+            lomi_remote_protocol::ipc::LocalLoginStart { operation_id },
+        )) {
+            Ok(LocalResult::LoginAccepted(_)) => {
+                self.login_message = None;
+                self.refresh_login_status(backend);
+            }
+            Err("AUTH_UNCONFIGURED") | Err("AUTH_CONFIGURATION_MISSING") => {
+                if retry && self.configure_auth_automatically(backend) {
+                    self.start_login(backend, false);
+                } else if self.login_message.is_none() {
+                    self.login_message = Some(AUTH_NOT_CONFIGURED);
+                }
+            }
+            Err("AUTH_UNAVAILABLE") | Err("LOGIN_UNAVAILABLE") => {
+                self.login_message = Some(
+                    "Sign-in is unavailable right now. Check your connection and press s again.",
+                )
+            }
+            _ => self.login_message = Some("Could not start sign-in. Press s to try again."),
         }
-        match draft.step {
-            AuthSetupStep::KeychainPath => match key.code {
-                KeyCode::Backspace => {
-                    draft.keychain_path.pop();
-                    draft.error = None;
-                    self.auth_setup = Some(draft);
-                }
-                KeyCode::Char(character)
-                    if !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                {
-                    if input_character_is_unsafe(character) {
-                        draft.error = Some("Control characters are not allowed in the path.");
-                    } else if draft.keychain_path.len() + character.len_utf8()
-                        > WORKSPACE_PATH_MAX_BYTES
-                    {
-                        draft.error = Some("Keychain path exceeds 4096 UTF-8 bytes.");
-                    } else {
-                        draft.keychain_path.push(character);
-                        draft.error = None;
-                    }
-                    self.auth_setup = Some(draft);
-                }
-                KeyCode::Enter => {
-                    let path = Path::new(&draft.keychain_path);
-                    if !path.is_absolute() {
-                        draft.error = Some("Enter an absolute path to an existing Keychain file.");
-                    } else {
-                        match bootstrap::default_auth_configuration(Some(path), false) {
-                            Ok(_) => {
-                                draft.step = AuthSetupStep::Confirm;
-                                draft.error = None;
-                            }
-                            Err(error) => draft.error = Some(bootstrap_error_message(error)),
-                        }
-                    }
-                    self.auth_setup = Some(draft);
-                }
-                _ => self.auth_setup = Some(draft),
-            },
-            AuthSetupStep::ProtectedFileConsent => match key.code {
-                KeyCode::Char('y') => {
-                    draft.protected_file_acknowledged = true;
-                    draft.step = AuthSetupStep::Confirm;
-                    draft.error = None;
-                    self.auth_setup = Some(draft);
-                }
-                KeyCode::Char('n') => {
-                    self.login_message = Some("Protected-file storage was not acknowledged.");
-                }
-                _ => self.auth_setup = Some(draft),
-            },
-            AuthSetupStep::LinuxStorageChoice => match key.code {
-                KeyCode::Char('k') | KeyCode::Char('K') => {
-                    draft.protected_file_acknowledged = false;
-                    draft.step = AuthSetupStep::Confirm;
-                    draft.error = None;
-                    self.auth_setup = Some(draft);
-                }
-                KeyCode::Char('p')
-                | KeyCode::Char('P')
-                | KeyCode::Char('b')
-                | KeyCode::Char('B') => {
-                    draft.protected_file_acknowledged = false;
-                    draft.step = AuthSetupStep::ProtectedFileConsent;
-                    draft.error = None;
-                    self.auth_setup = Some(draft);
-                }
-                _ => self.auth_setup = Some(draft),
-            },
-            AuthSetupStep::Confirm => match key.code {
-                KeyCode::Char('y') => {
-                    let keychain_path =
-                        (!draft.keychain_path.is_empty()).then(|| Path::new(&draft.keychain_path));
-                    match bootstrap::default_auth_configuration(
-                        keychain_path,
-                        draft.protected_file_acknowledged,
-                    ) {
-                        Ok(configuration) => {
-                            let request = LocalCall::AuthConfigure(LocalAuthConfigure {
-                                configuration,
-                                operator_intent: Confirmed::Confirmed,
-                            });
-                            match backend.request(request) {
-                                Ok(LocalResult::AuthConfigured {}) => {
-                                    self.auth_setup = None;
-                                    self.refresh_login_status(backend);
-                                    self.login_message = Some(
-                                        "Configuration saved. Press s when you are ready to start device login.",
-                                    );
-                                }
-                                _ => {
-                                    draft.error = Some(
-                                        "Host rejected the configuration. No login was started.",
-                                    );
-                                    self.auth_setup = Some(draft);
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            draft.error = Some(bootstrap_error_message(error));
-                            self.auth_setup = Some(draft);
-                        }
-                    }
-                }
-                KeyCode::Char('n') => {
-                    self.login_message = Some("Authentication configuration was not changed.");
-                }
-                _ => self.auth_setup = Some(draft),
-            },
-        }
-        true
     }
 }
 
@@ -2078,8 +1824,7 @@ impl<C: Cleanup> Drop for RestoreGuard<C> {
 pub fn run(backend: &mut impl Backend) -> io::Result<()> {
     run_dashboard(backend, Dashboard::default())
 }
-/// Open the dashboard after first-run setup. A fresh Host without a usable
-/// secure store starts on the explicit protected-file consent screen.
+/// Open the dashboard after first-run setup, which configured sign-in storage.
 pub fn run_with_auth(
     backend: &mut impl Backend,
     auth: crate::setup_entry::DefaultAuth,
@@ -2087,14 +1832,6 @@ pub fn run_with_auth(
     use crate::setup_entry::DefaultAuth;
     let mut state = Dashboard::default();
     match auth {
-        DefaultAuth::FileConsentRequired => {
-            state.auth_setup = Some(AuthSetupDraft {
-                step: AuthSetupStep::ProtectedFileConsent,
-                keychain_path: String::new(),
-                protected_file_acknowledged: false,
-                error: None,
-            });
-        }
         DefaultAuth::Failed(_) => {
             state.login_open = true;
             state.login_message = Some(AUTH_NOT_CONFIGURED);

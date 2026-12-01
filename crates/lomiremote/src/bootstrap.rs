@@ -136,20 +136,14 @@ pub fn native_provider() -> NativeProvider {
     }
 }
 
-/// Outcome of the automatic storage choice. The protected file is never
-/// chosen here: it needs an explicit, plain-language confirmation first.
-#[derive(Debug)]
-pub enum QuickAuth {
-    SecureStore(LocalAuthConfiguration),
-    FileConsentRequired,
-}
-
-/// Prefer the OS secure store when it is usable for the Host's context:
-/// the login Keychain on macOS and Secret Service on Linux (session bus
-/// present), only for a Host that starts inside a login session. Otherwise
-/// the caller must ask for the protected-file consent.
-pub fn quick_auth_configuration(login_session: bool) -> Result<QuickAuth, BootstrapError> {
-    quick_auth_for(
+/// Choose sign-in storage without asking: the OS secure store when the Host
+/// can use it (the login Keychain on macOS, Secret Service on Linux, only for
+/// a Host that starts inside a login session; DPAPI on Windows), otherwise the
+/// protected file, which is the only storage a boot-mode Host can reach.
+pub fn automatic_auth_configuration(
+    login_session: bool,
+) -> Result<LocalAuthConfiguration, BootstrapError> {
+    automatic_auth_for(
         native_provider(),
         login_keychain().as_deref(),
         std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some(),
@@ -157,23 +151,22 @@ pub fn quick_auth_configuration(login_session: bool) -> Result<QuickAuth, Bootst
     )
 }
 
-fn quick_auth_for(
+fn automatic_auth_for(
     provider: NativeProvider,
     keychain: Option<&Path>,
     session_bus: bool,
     login_session: bool,
-) -> Result<QuickAuth, BootstrapError> {
+) -> Result<LocalAuthConfiguration, BootstrapError> {
+    if provider == NativeProvider::Unsupported {
+        return Err(BootstrapError::UnsupportedProvider);
+    }
     if !secure_store_usable(provider, keychain, session_bus, login_session) {
-        return if provider == NativeProvider::Unsupported {
-            Err(BootstrapError::UnsupportedProvider)
-        } else {
-            Ok(QuickAuth::FileConsentRequired)
-        };
+        return default_auth_configuration(None, true);
     }
     let keychain = (provider == NativeProvider::MacOsKeychainPathRequired)
         .then_some(keychain)
         .flatten();
-    default_auth_configuration(keychain, false).map(QuickAuth::SecureStore)
+    default_auth_configuration(keychain, false)
 }
 
 fn secure_store_usable(
@@ -349,29 +342,35 @@ mod quick_auth_tests {
     }
 
     #[test]
-    fn unusable_store_requires_consent_and_never_picks_the_file() {
+    fn unusable_store_falls_back_to_the_protected_file() {
         for (provider, keychain, bus, login) in [
             (MacOsKeychainPathRequired, None, false, true),
             (LinuxStorageChoiceRequired, None, false, true),
             (LinuxStorageChoiceRequired, None, true, false),
         ] {
-            assert!(matches!(
-                quick_auth_for(provider, keychain, bus, login),
-                Ok(QuickAuth::FileConsentRequired)
-            ));
+            match automatic_auth_for(provider, keychain, bus, login) {
+                Ok(configuration) => {
+                    assert_eq!(configuration.provider, LocalAuthProvider::ProtectedFile);
+                    assert!(configuration.keychain_path.is_none());
+                }
+                // Debug builds without release pins fail closed instead.
+                Err(error) => assert_eq!(error, BootstrapError::ConfigurationRequired),
+            }
         }
-        assert!(matches!(
-            quick_auth_for(Unsupported, None, true, true),
-            Err(BootstrapError::UnsupportedProvider)
-        ));
+        assert_eq!(
+            automatic_auth_for(Unsupported, None, true, true).unwrap_err(),
+            BootstrapError::UnsupportedProvider
+        );
     }
 
     #[test]
-    fn usable_store_never_asks_for_file_consent() {
-        let result = quick_auth_for(LinuxStorageChoiceRequired, None, true, true);
-        // Debug builds without release pins fail closed instead.
-        assert!(!matches!(result, Ok(QuickAuth::FileConsentRequired)));
-        if let Ok(QuickAuth::SecureStore(configuration)) = result {
+    fn usable_store_is_used_instead_of_the_file() {
+        if let Ok(configuration) = automatic_auth_for(LinuxStorageChoiceRequired, None, true, true)
+        {
+            assert_eq!(
+                configuration.provider,
+                LocalAuthProvider::LinuxSecretService
+            );
             assert!(configuration.protected_file_acknowledgement.is_none());
         }
     }

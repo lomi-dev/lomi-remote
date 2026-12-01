@@ -22,9 +22,8 @@ use crossterm::{
 use lomi_remote_protocol::{
     WorkspaceId,
     ipc::{
-        LocalAuthConfiguration, LocalAuthProvider, LocalHostName, LocalProcessArgument,
-        LocalProjectName, LocalRootPath, LocalShellEnvironment, LocalShellEnvironmentName,
-        LocalStartMode,
+        LocalAuthConfiguration, LocalHostName, LocalProcessArgument, LocalProjectName,
+        LocalRootPath, LocalShellEnvironment, LocalShellEnvironmentName, LocalStartMode,
     },
     rpc::BoundedList,
 };
@@ -240,159 +239,6 @@ impl SetupView {
             false,
         )?
         .unwrap_or(false))
-    }
-
-    fn collect_auth_configuration(
-        &mut self,
-        progress: Option<&setup::SetupProgress>,
-    ) -> Result<Option<LocalAuthConfiguration>, setup::SetupError> {
-        if progress.is_some_and(|progress| progress.auth_generation.is_some()) {
-            return Ok(None);
-        }
-        let Some(pins) = bootstrap::public_release_pins() else {
-            let Some(choice) = choose_index(
-                "Authentication is not configured in this build",
-                "No public release endpoints are embedded. Setup can preserve a local draft, but Remote login and sharing remain unavailable until a trusted configuration is provided.",
-                &["Continue with a local setup draft", "Cancel setup"],
-                1,
-            )?
-            else {
-                return Err(setup::SetupError::InteractionUnavailable);
-            };
-            return if choice == 0 {
-                Ok(None)
-            } else {
-                Err(setup::SetupError::InteractionUnavailable)
-            };
-        };
-
-        let provider = bootstrap::native_provider();
-        if provider == bootstrap::NativeProvider::Unsupported {
-            notice(
-                "No native credential-storage provider is available for this operating system.",
-            )?;
-            return Ok(None);
-        }
-        let mut protected_file_acknowledged = false;
-        let mac_protected_file = if provider == bootstrap::NativeProvider::MacOsKeychainPathRequired
-        {
-            let Some(choice) = choose_index(
-                "Choose macOS authentication storage",
-                "A Host that starts at boot runs without a signed-in user, so no Keychain is unlocked for it. Use the protected file for that mode. A Keychain file must already exist and stay unlocked for the Host; Lomi will not create or unlock it.",
-                &[
-                    "Protected file — store credentials with OS permissions only",
-                    "Existing Keychain file — must stay unlocked for the Host",
-                ],
-                0,
-            )?
-            else {
-                return Err(setup::SetupError::InteractionUnavailable);
-            };
-            choice == 0
-        } else {
-            false
-        };
-        let keychain_path = if provider == bootstrap::NativeProvider::MacOsKeychainPathRequired
-            && !mac_protected_file
-        {
-            loop {
-                let Some(path) = input_line(
-                    "Choose authentication storage",
-                    "Enter an existing canonical macOS file Keychain path. Lomi will not create or unlock it. Public endpoint pins are shown on the next confirmation screen.",
-                    "",
-                    PATH_LIMIT,
-                    false,
-                )?
-                else {
-                    return Err(setup::SetupError::InteractionUnavailable);
-                };
-                let path = PathBuf::from(path.trim());
-                if path.is_absolute()
-                    && path.to_str().is_some()
-                    && path.to_str().is_some_and(|text| text.len() <= PATH_LIMIT)
-                    && !has_terminal_controls(path.to_str().unwrap_or_default())
-                    && path.canonicalize().ok().as_deref() == Some(path.as_path())
-                    && path.is_file()
-                {
-                    break Some(path);
-                }
-                notice("Enter an existing canonical absolute Keychain file path.")?;
-            }
-        } else {
-            None
-        };
-
-        if mac_protected_file || provider == bootstrap::NativeProvider::LinuxStorageChoiceRequired {
-            let choice = if mac_protected_file {
-                1
-            } else {
-                let Some(choice) = choose_index(
-                    "Choose Linux authentication storage",
-                    "Secret Service requires an already available and unlocked OS keyring. Lomi will not unlock it or switch providers automatically.",
-                    &[
-                        "Secret Service — use this account's unlocked OS keyring",
-                        "Protected file — store credentials with OS permissions only",
-                    ],
-                    0,
-                )?
-                else {
-                    return Err(setup::SetupError::InteractionUnavailable);
-                };
-                choice
-            };
-            if choice == 1 {
-                let Some(accepted) = confirm(
-                    "Confirm protected-file authentication storage",
-                    "This provider stores credentials in a file protected by OS permissions only. Administrators and disk backups can read it. Lomi will not fall back to this provider automatically.",
-                    false,
-                )?
-                else {
-                    return Err(setup::SetupError::InteractionUnavailable);
-                };
-                if !accepted {
-                    return Ok(None);
-                }
-                protected_file_acknowledged = true;
-            }
-        }
-
-        let configuration = bootstrap::default_auth_configuration(
-            keychain_path.as_deref(),
-            protected_file_acknowledged,
-        )
-        .map_err(|_| setup::SetupError::InvalidOptions)?;
-        let provider_name = match configuration.provider {
-            LocalAuthProvider::ProtectedFile => "Protected file (OS permissions only)",
-            LocalAuthProvider::MacOsKeychain => "macOS Keychain",
-            LocalAuthProvider::WindowsDpapi => "Windows DPAPI for this account",
-            LocalAuthProvider::LinuxSecretService => {
-                "Linux Secret Service (unlocked keyring for this account)"
-            }
-        };
-        let keychain_display = configuration
-            .keychain_path
-            .as_ref()
-            .map(|path| format!("\nKeychain file: {}", display(path.as_str(), PATH_LIMIT)))
-            .unwrap_or_default();
-        let Some(accepted) = confirm_scrolled(
-            "Confirm public authentication configuration",
-            &format!(
-                "Provider: {provider_name}{keychain_display}\nIdentity origin: {}\nRemote API: {}\nRelay: {}\nPublic client ID: {}\n\nThese are public endpoint pins. Access and refresh credentials are not part of this configuration.",
-                display(pins.identity_origin, 1024),
-                display(pins.remote_api_origin, 1024),
-                display(pins.relay_endpoint, 1024),
-                display(pins.client_id, 1024),
-            ),
-            true,
-        )?
-        else {
-            return Err(setup::SetupError::InteractionUnavailable);
-        };
-        if accepted {
-            Ok(Some(configuration))
-        } else {
-            Ok(None)
-        }
     }
 
     fn collect_workspace(
@@ -895,15 +741,12 @@ impl setup::SetupInteraction for SetupView {
         shells: &[setup::ShellCandidate],
     ) -> Result<setup::SetupChoices, setup::SetupError> {
         self.waiting = None;
-        if self.quick()? {
-            match quick_auth_configuration(binding, progress)? {
-                Some(auth) => return self.collect_quick_choices(preflight, progress, shells, auth),
-                // File storage declined: continue with the full wizard.
-                None => self.quick = Some(false),
-            }
+        let quick = self.quick()?;
+        let auth_configuration = auth_configuration(binding, progress)?;
+        if quick {
+            return self.collect_quick_choices(preflight, progress, shells, auth_configuration);
         }
         let host_name = self.collect_host_name(preflight, progress)?;
-        let auth_configuration = self.collect_auth_configuration(progress)?;
         let (workspace_name, workspace_root, create_missing_workspace) =
             self.collect_workspace(binding, preflight, progress)?;
         let shell = self.collect_shell(&workspace_root, shells)?;
@@ -2068,16 +1911,14 @@ fn is_filesystem_root(path: &Path) -> bool {
         .all(|component| matches!(component, Component::RootDir | Component::Prefix(_)))
 }
 
-/// Quick setup uses the OS secure store when it is usable. Otherwise the
-/// protected file is used only after the user explicitly confirms that it is
-/// protected by OS permissions alone; declining returns `Ok(None)` so the
-/// caller falls back to the full wizard.
-fn quick_auth_configuration(
+/// Setup picks sign-in storage automatically for the Host's start mode, so
+/// neither quick nor custom setup asks about Keychains or files.
+fn auth_configuration(
     binding: &setup::ServiceBinding,
     progress: Option<&setup::SetupProgress>,
-) -> Result<Option<Option<LocalAuthConfiguration>>, setup::SetupError> {
+) -> Result<Option<LocalAuthConfiguration>, setup::SetupError> {
     if progress.is_some_and(|progress| progress.auth_generation.is_some()) {
-        return Ok(Some(None));
+        return Ok(None);
     }
     if bootstrap::public_release_pins().is_none() {
         notice(
@@ -2085,22 +1926,8 @@ fn quick_auth_configuration(
         )?;
         return Err(setup::SetupError::InteractionUnavailable);
     }
-    match bootstrap::quick_auth_configuration(binding.mode != LocalStartMode::Boot) {
-        Ok(bootstrap::QuickAuth::SecureStore(configuration)) => Ok(Some(Some(configuration))),
-        Ok(bootstrap::QuickAuth::FileConsentRequired) => {
-            let accepted = confirm(
-                "Save your sign-in in a file?",
-                "Secure operating-system storage is not available for this Host. Your sign-in tokens would be stored in a file protected only by operating-system permissions. Administrators and disk backups can read it.\n\nChoose No to pick another option in custom setup.",
-                false,
-            )?
-            .ok_or(setup::SetupError::InteractionUnavailable)?;
-            if !accepted {
-                return Ok(None);
-            }
-            bootstrap::default_auth_configuration(None, true)
-                .map(|configuration| Some(Some(configuration)))
-                .map_err(|_| setup::SetupError::InvalidOptions)
-        }
+    match bootstrap::automatic_auth_configuration(binding.mode != LocalStartMode::Boot) {
+        Ok(configuration) => Ok(Some(configuration)),
         Err(bootstrap::BootstrapError::UnsupportedProvider) => {
             notice("Lomi Remote cannot store a sign-in on this operating system.")?;
             Err(setup::SetupError::InteractionUnavailable)

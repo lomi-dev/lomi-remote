@@ -200,10 +200,8 @@ pub fn run(profile: &Path, args: Option<&ArgMatches>) -> Result<EntryOutcome, se
 pub enum DefaultAuth {
     /// An existing installation: nothing was changed.
     NotFresh,
-    /// The OS secure store was configured.
+    /// Sign-in storage was configured.
     Configured,
-    /// No usable secure store: ask for the protected-file consent first.
-    FileConsentRequired,
     /// Configuration failed; the dashboard shows how to retry.
     Failed(&'static str),
 }
@@ -228,14 +226,11 @@ pub fn first_run(binding: &setup::ServiceBinding) -> DefaultAuth {
         return DefaultAuth::NotFresh;
     }
     ensure_autostart(binding);
-    match bootstrap::quick_auth_configuration(binding.mode != LocalStartMode::Boot) {
-        Ok(bootstrap::QuickAuth::SecureStore(configuration)) => {
-            match configure_auth(&mut host, configuration) {
-                Ok(()) => DefaultAuth::Configured,
-                Err(code) => DefaultAuth::Failed(code),
-            }
-        }
-        Ok(bootstrap::QuickAuth::FileConsentRequired) => DefaultAuth::FileConsentRequired,
+    match bootstrap::automatic_auth_configuration(binding.mode != LocalStartMode::Boot) {
+        Ok(configuration) => match configure_auth(&mut host, configuration) {
+            Ok(()) => DefaultAuth::Configured,
+            Err(code) => DefaultAuth::Failed(code),
+        },
         Err(_) => DefaultAuth::Failed("AUTH_CONFIGURATION_UNAVAILABLE"),
     }
 }

@@ -1,35 +1,25 @@
 //! Route all foreground input through the authentication screen until ready.
 
-use super::{
-    AuthSetupStep, Backend, Dashboard, interaction::Action, shortcuts, sign_in::SignIn, theme,
-};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
-use ratatui::{
-    Frame,
-    layout::{Alignment, Rect},
-    style::Style,
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
-};
-use std::cell::Cell;
+use super::{Backend, Dashboard, sign_in::SignIn};
+use crossterm::event::{KeyEvent, MouseEvent};
+use ratatui::Frame;
 
 pub(super) struct Session {
     sign_in: SignIn,
     dashboard: Dashboard,
     authenticated: bool,
-    configuration_scroll: usize,
-    configuration_max_scroll: Cell<usize>,
-    configuration_body: Cell<Rect>,
     pub(super) quit_requested: bool,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::{KeyCode, KeyModifiers};
     use lomi_remote_protocol::{
         DecimalU64, HostId, RuntimeId,
         ipc::{
-            LocalAuthNetwork, LocalAuthPhase, LocalAuthStorage, LocalCall, LocalHostName,
-            LocalLoginStatus, LocalResult, LocalSharing, LocalStatus,
+            LocalAuthNetwork, LocalAuthPhase, LocalAuthProvider, LocalAuthStorage, LocalCall,
+            LocalHostName, LocalLoginStatus, LocalResult, LocalSharing, LocalStatus,
         },
         rpc::BoundedList,
     };
@@ -99,6 +89,10 @@ mod tests {
                     sharing: LocalSharing::Disabled,
                 })),
                 LocalCall::Workspaces {} => Ok(LocalResult::Workspaces(BoundedList(Vec::new()))),
+                LocalCall::AuthConfigure(_) => {
+                    self.phase = Some(LocalAuthPhase::Idle);
+                    Ok(LocalResult::AuthConfigured {})
+                }
                 _ => Err("UNEXPECTED_REQUEST"),
             }
         }
@@ -117,49 +111,43 @@ mod tests {
     }
 
     #[test]
-    fn configuration_consumes_modified_actions_and_requires_visible_content() {
+    fn sign_in_on_unconfigured_host_configures_storage_silently_then_starts_login() {
         let mut backend = FakeBackend::new(LocalAuthPhase::Unconfigured);
         let mut session = Session::new(Dashboard::default());
-        session.dashboard.auth_setup = Some(super::super::AuthSetupDraft {
-            step: AuthSetupStep::ProtectedFileConsent,
-            keychain_path: String::new(),
-            protected_file_acknowledged: false,
-            error: None,
-        });
-        frame(&session);
-        for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+        session.poll(&mut backend);
+        session.dispatch_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut backend,
+        );
+        let text = frame(&session);
+        assert!(!text.contains("Keychain"));
+        assert!(!text.contains("Configure sign in"));
+        if crate::bootstrap::public_release_pins().is_none() {
+            // Debug builds without release pins cannot configure sign-in.
             assert!(
-                session.dispatch_key(KeyEvent::new(KeyCode::Char('y'), modifiers), &mut backend)
+                !backend
+                    .calls
+                    .iter()
+                    .any(|call| matches!(call, LocalCall::AuthConfigure(_)))
             );
-            assert!(
-                !session
-                    .dashboard
-                    .auth_setup
-                    .as_ref()
-                    .unwrap()
-                    .protected_file_acknowledged
-            );
+            return;
         }
-        let mut terminal = Terminal::new(TestBackend::new(12, 3)).unwrap();
-        terminal.draw(|frame| session.draw(frame)).unwrap();
-        session.dispatch_key(
-            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
-            &mut backend,
-        );
+        // The start mode is unknown to this backend, so the boot-safe file is used.
+        assert!(backend.calls.iter().any(|call| matches!(
+            call,
+            LocalCall::AuthConfigure(request)
+                if request.configuration.provider == LocalAuthProvider::ProtectedFile
+        )));
+        backend.calls.clear();
+        backend.async_calls.clear();
+        session.poll(&mut backend);
         assert!(
-            !session
-                .dashboard
-                .auth_setup
-                .as_ref()
-                .unwrap()
-                .protected_file_acknowledged
+            backend
+                .calls
+                .iter()
+                .chain(&backend.async_calls)
+                .any(|call| matches!(call, LocalCall::LoginStart(_)))
         );
-        assert!(backend.calls.is_empty());
-        session.dispatch_key(
-            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-            &mut backend,
-        );
-        assert!(session.dashboard.auth_setup.is_none());
     }
 
     #[test]
@@ -329,9 +317,6 @@ impl Session {
             sign_in: SignIn::default(),
             dashboard,
             authenticated: false,
-            configuration_scroll: 0,
-            configuration_max_scroll: Cell::new(0),
-            configuration_body: Cell::new(Rect::default()),
             quit_requested: false,
         }
     }
@@ -348,7 +333,6 @@ impl Session {
         }
         self.authenticated = ready;
         if ready {
-            self.dashboard.auth_setup = None;
             self.dashboard.refresh(backend);
         } else {
             // Drop panels, transient codes, confirmations and input targets on
@@ -363,20 +347,15 @@ impl Session {
             self.dashboard.draw(frame);
         } else {
             self.sign_in.draw(frame);
-            if self.dashboard.auth_setup.is_some() {
-                self.draw_configuration(frame);
-            }
         }
     }
 
     pub(super) fn dispatch_key(&mut self, key: KeyEvent, backend: &mut impl Backend) -> bool {
         if self.authenticated {
             self.dashboard.dispatch_key(key, backend)
-        } else if self.dashboard.auth_setup.is_some() {
-            self.configuration_key(key, backend)
         } else {
             let keep_running = self.sign_in.handle_key(key, backend);
-            self.maybe_configure();
+            self.maybe_configure(backend);
             keep_running
         }
     }
@@ -386,183 +365,36 @@ impl Session {
             let changed = self.dashboard.handle_mouse(event, backend);
             self.quit_requested = self.dashboard.quit_requested;
             changed
-        } else if self.dashboard.auth_setup.is_some() {
-            match event.kind {
-                MouseEventKind::ScrollUp => {
-                    self.configuration_scroll = self.configuration_scroll.saturating_sub(3)
-                }
-                MouseEventKind::ScrollDown => {
-                    self.configuration_scroll = self
-                        .configuration_scroll
-                        .saturating_add(3)
-                        .min(self.configuration_max_scroll.get())
-                }
-                _ => {
-                    if let Some(Action::Key(key)) = self.dashboard.controls.click(event) {
-                        self.dashboard.controls.blur();
-                        self.configuration_key(key, backend);
-                    }
-                }
-            }
-            true
         } else {
             let changed = self.sign_in.handle_mouse(event, backend);
-            self.maybe_configure();
+            self.maybe_configure(backend);
             changed
         }
     }
 
     pub(super) fn handle_paste(&mut self, text: &str) -> bool {
-        (self.authenticated || self.dashboard.auth_setup.is_some())
-            && self.dashboard.handle_paste(text)
+        self.authenticated && self.dashboard.handle_paste(text)
     }
 
     pub(super) fn hoverable(&self, column: u16, row: u16) -> bool {
         if self.authenticated {
             self.dashboard.hoverable(column, row)
-        } else if self.dashboard.auth_setup.is_some() {
-            self.dashboard.controls.hoverable(column, row)
         } else {
             self.sign_in.hoverable(column, row)
         }
     }
 
-    fn maybe_configure(&mut self) {
-        if self.sign_in.take_configuration_request() {
-            self.dashboard.controls.reset();
-            self.configuration_scroll = 0;
-            self.dashboard.begin_auth_setup();
-            if self.dashboard.auth_setup.is_none() {
-                if let Some(message) = self.dashboard.login_message {
-                    self.sign_in.configuration_error(message);
-                }
-            }
-        }
-    }
-
-    fn configuration_key(&mut self, mut key: KeyEvent, backend: &mut impl Backend) -> bool {
-        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            return false;
-        }
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
-            return true;
-        }
-        let body = self.configuration_body.get();
-        if key.code != KeyCode::Esc && (body.width < 20 || body.height < 2) {
-            return true;
-        }
-        match key.code {
-            KeyCode::Tab | KeyCode::BackTab => {
-                self.dashboard.controls.cycle(key.code == KeyCode::BackTab);
-                return true;
-            }
-            KeyCode::PageUp => {
-                self.configuration_scroll = self.configuration_scroll.saturating_sub(5);
-                return true;
-            }
-            KeyCode::PageDown => {
-                self.configuration_scroll = self
-                    .configuration_scroll
-                    .saturating_add(5)
-                    .min(self.configuration_max_scroll.get());
-                return true;
-            }
-            KeyCode::Enter => {
-                if let Some(Action::Key(action)) = self.dashboard.controls.focused() {
-                    key = action;
-                }
-            }
-            KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => {
-                if key.code == KeyCode::Up
-                    && self
-                        .dashboard
-                        .auth_setup
-                        .as_ref()
-                        .is_some_and(|draft| draft.step == AuthSetupStep::KeychainPath)
-                {
-                    self.dashboard.controls.blur();
-                } else {
-                    self.dashboard.controls.move_focus(key.code);
-                }
-                return true;
-            }
-            _ => {}
-        }
-        self.dashboard.handle_auth_setup_key(key, backend);
-        self.configuration_scroll = 0;
-        self.dashboard.controls.reset();
-        if self.dashboard.auth_setup.is_none() {
-            self.sign_in.poll(backend);
-        }
-        true
-    }
-
-    fn draw_configuration(&self, frame: &mut Frame) {
-        let Some(draft) = &self.dashboard.auth_setup else {
+    /// Sign in on an unconfigured Host sets up credential storage silently,
+    /// then continues straight into the browser sign-in.
+    fn maybe_configure(&mut self, backend: &mut impl Backend) {
+        if !self.sign_in.take_configuration_request() {
             return;
-        };
-        shortcuts::dim_frame(frame);
-        self.dashboard.controls.begin();
-        let area = frame.area();
-        let width = area.width.min(78);
-        let height = area.height.min(26);
-        let popup = Rect::new(
-            area.x + (area.width - width) / 2,
-            area.y + (area.height - height) / 2,
-            width,
-            height,
-        );
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(theme::BORDER))
-            .style(Style::default().fg(theme::TEXT).bg(theme::SURFACE))
-            .title(" Configure sign in ")
-            .title_alignment(Alignment::Center);
-        let inner = block.inner(popup);
-        frame.render_widget(Clear, popup);
-        frame.render_widget(block, popup);
-        let footer_height = inner.height.min(5);
-        let body = Rect::new(
-            inner.x,
-            inner.y,
-            inner.width,
-            inner.height.saturating_sub(footer_height),
-        );
-        let footer = Rect::new(inner.x, body.bottom(), inner.width, footer_height);
-        self.configuration_body.set(body);
-        let paragraph =
-            Paragraph::new(self.dashboard.draw_auth_setup(draft)).wrap(Wrap { trim: false });
-        let max_scroll = paragraph
-            .line_count(body.width)
-            .saturating_sub(usize::from(body.height));
-        self.configuration_max_scroll.set(max_scroll);
-        frame.render_widget(
-            paragraph
-                .style(Style::default().fg(theme::SECONDARY))
-                .scroll((
-                    self.configuration_scroll
-                        .min(max_scroll)
-                        .min(usize::from(u16::MAX)) as u16,
-                    0,
-                )),
-            body,
-        );
-        let actions: &[(&str, &str)] = match draft.step {
-            AuthSetupStep::KeychainPath => &[("enter", "Continue")],
-            AuthSetupStep::LinuxStorageChoice => &[("k", "Keyring"), ("p", "Protected file")],
-            AuthSetupStep::ProtectedFileConsent => &[("y", "Acknowledge")],
-            AuthSetupStep::Confirm => &[("y", "Save")],
-        };
-        self.dashboard.controls.extend(theme::render_footer(
-            frame,
-            footer,
-            actions,
-            &[("esc", "Cancel")],
-        ));
-        self.dashboard.controls.highlight(frame);
+        }
+        if self.dashboard.configure_auth_automatically(backend) {
+            self.sign_in.poll(backend);
+            self.sign_in.activate_sign_in();
+        } else if let Some(message) = self.dashboard.login_message {
+            self.sign_in.configuration_error(message);
+        }
     }
 }

@@ -321,7 +321,7 @@ impl SignIn {
         true
     }
 
-    fn activate_sign_in(&mut self) {
+    pub(super) fn activate_sign_in(&mut self) {
         if self.needs_configuration() {
             self.request_configuration();
             return;
