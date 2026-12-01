@@ -98,9 +98,14 @@ impl<'a> MaintenanceProfileStore<'a> {
         // Neither may survive this explicit logout or be promoted by its ACK.
         let has_login_intent = metadata_value(&tx, "login_generation")?.is_some()
             || metadata_value(&tx, DEFERRED_LOGIN_KEY)?.is_some();
-        if has_login_intent
-            || (!state.pending_cloud_revoke
-                && !(state.locked && read_cloud_history(&tx)? == Some(false)))
+        // A Host that never signed in (generation 0, still locked, no history
+        // record) has nothing to revoke either (audit F-1).
+        let nothing_to_revoke = state.locked
+            && match read_cloud_history(&tx)? {
+                Some(may_exist) => !may_exist,
+                None => state.generation == 0,
+            };
+        if has_login_intent || (!state.pending_cloud_revoke && !nothing_to_revoke)
         {
             state.generation = increment(state.generation)?;
             state.locked = true;
@@ -121,5 +126,34 @@ impl<'a> MaintenanceProfileStore<'a> {
         tx.execute("DELETE FROM metadata WHERE key IN ('login_generation','authorization_verified_generation',?1,?2)", params![AUTHORIZATION_REJECTION_KEY, DEFERRED_LOGIN_KEY])?;
         tx.commit()?;
         self.observation()
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_never_signed_in_host_has_no_revoke_to_wait_for() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("lomi-maint-{}", Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let lock = native::OwnerLock::acquire(&dir).unwrap();
+        let database = lock.prepare_database().unwrap();
+        let identity = HostStore::open(&database, Limits::default())
+            .unwrap()
+            .identity()
+            .clone();
+        let observed = MaintenanceProfileStore::open_existing(&lock, &identity)
+            .unwrap()
+            .ensure_logout_fenced()
+            .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(observed.remote_locked);
+        assert!(!observed.pending_cloud_revoke);
     }
 }
