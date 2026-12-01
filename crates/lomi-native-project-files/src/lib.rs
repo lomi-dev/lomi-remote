@@ -73,8 +73,16 @@ mod tests {
     #[test]
     fn folding_and_extra_names_are_denied() {
         for name in [
-            ".\u{17f}sh", "server.\u{212a}ey", "credential\u{17f}.json", ".SSH", "id_ecdsa",
-            ".git-credentials", ".pgpass", ".docker", ".kube", "Agent-Control-Preferences.json",
+            ".\u{17f}sh",
+            "server.\u{212a}ey",
+            "credential\u{17f}.json",
+            ".SSH",
+            "id_ecdsa",
+            ".git-credentials",
+            ".pgpass",
+            ".docker",
+            ".kube",
+            "Agent-Control-Preferences.json",
         ] {
             assert!(denied(name), "{name}");
         }

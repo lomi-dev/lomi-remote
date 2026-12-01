@@ -205,8 +205,7 @@ fn save_file(
     } else {
         resolve(&request.root, &request.relative)?
     };
-    if is_git_path(Path::new(&relative)) || is_git_path(path.strip_prefix(&root).unwrap_or(&path))
-    {
+    if is_git_path(Path::new(&relative)) || is_git_path(path.strip_prefix(&root).unwrap_or(&path)) {
         return Err(protected_path());
     }
     check(NativeFileCheckPhase::Progress)?;
@@ -656,10 +655,18 @@ mod tests {
         fs::write(dir.join("ok.txt"), "x").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(".git/config", dir.join("link")).unwrap();
-        assert!(save_to(&dir, ".git/config").message.starts_with("PROTECTED_PATH"));
+        assert!(
+            save_to(&dir, ".git/config")
+                .message
+                .starts_with("PROTECTED_PATH")
+        );
         #[cfg(unix)]
         assert!(save_to(&dir, "link").message.starts_with("PROTECTED_PATH"));
-        assert!(!save_to(&dir, "ok.txt").message.starts_with("PROTECTED_PATH"));
+        assert!(
+            !save_to(&dir, "ok.txt")
+                .message
+                .starts_with("PROTECTED_PATH")
+        );
         assert!(is_git_path(Path::new("a/.GIT/config")) && is_git_path(Path::new("GIT~1/config")));
         fs::remove_dir_all(&dir).unwrap();
     }
