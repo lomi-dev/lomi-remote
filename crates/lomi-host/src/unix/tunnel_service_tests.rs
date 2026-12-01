@@ -1119,6 +1119,23 @@ fn unsharing_a_workspace_resets_its_live_terminal_stream() {
     assert_eq!(ctl.reset_code(s), Some(u64::from(RESET_UNSHARED)));
 }
 
+/// Audit A1: a request that fails validation is answered, not left to time out.
+#[test]
+fn rpc_request_failing_validation_gets_invalid_argument() {
+    let mut fx = Fx::new(false);
+    let mut ctl = fx.controller();
+    let context = serde_json::to_value(&fx.a.state.context).unwrap();
+    let reply = ctl.request(
+        0,
+        "bad-shape",
+        None,
+        json!({"method": "files.stat", "params": {
+            "context": context, "entryId": "", "fileRevision": null}}),
+    );
+    assert_eq!(reply["type"], "error", "{reply}");
+    assert_eq!(reply["error"]["code"], "INVALID_ARGUMENT", "{reply}");
+}
+
 /// Audit A3: `workspace.capabilities` reports what the device may do, not the owner's rights.
 #[test]
 fn workspace_capabilities_show_the_devices_own_rights() {

@@ -685,8 +685,14 @@ fn is_mutation(call: &RpcCall) -> bool {
 /// Reads requests, takes a permit and hands each call to its own thread.
 fn rpc_loop(ctx: Arc<Ctx>, jobs: Receiver<Vec<u8>>) {
     while let Ok(bytes) = jobs.recv() {
-        // A request that does not parse has no id to answer; the device times it out.
+        // A request that fails validation still gets an answer when it carries a usable id
+        // (audit A1); without one there is nobody to answer.
         let Ok(envelope) = RpcEnvelope::decode(&bytes) else {
+            if let Some(id) = invalid_request_id(&bytes)
+                && let Some(out) = encode(&response(&id, None, Err(fault(ErrorCode::InvalidArgument))))
+            {
+                ctx.reply(out);
+            }
             continue;
         };
         let (id, operation) = (
@@ -722,6 +728,12 @@ fn rpc_loop(ctx: Arc<Ctx>, jobs: Receiver<Vec<u8>>) {
             busy(&ctx);
         }
     }
+}
+
+/// The `requestId` of a request that did not validate, when it has a well-formed one.
+fn invalid_request_id(bytes: &[u8]) -> Option<RequestId> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    serde_json::from_value(value.get("requestId")?.clone()).ok()
 }
 
 /// Runs one request and puts its answer (and a transfer, if any) on the wire.
