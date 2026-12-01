@@ -66,6 +66,8 @@ jobs:
           - platform: linux-aarch64
             runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
+    # Holds LOMI_LINUX_BOOTSTRAP_KEY: only after environment approval.
+    environment: lomi-release
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -100,6 +102,7 @@ jobs:
     # This runner uses the already provisioned Developer ID and Keychain
     # profile. Public PRs never execute this workflow or use this runner.
     runs-on: [self-hosted, lomi-release, macOS]
+    environment: lomi-release
     env:
       MACOSX_DEPLOYMENT_TARGET: '11.0'
       LOMI_MACOS_SIGNING_IDENTITY: ${{ vars.LOMI_MACOS_SIGNING_IDENTITY }}
@@ -144,6 +147,7 @@ jobs:
         platform: [windows-x86_64, windows-aarch64]
     # Enable only after a native Windows runner has its Authenticode key.
     runs-on: [self-hosted, lomi-release, '${{ matrix.platform }}']
+    environment: lomi-release
     env:
       LOMI_WINDOWS_SIGNER_THUMBPRINT: ${{ vars.LOMI_WINDOWS_SIGNER_THUMBPRINT }}
     steps:
@@ -174,6 +178,7 @@ jobs:
       (needs.macos.result == 'success' || needs.macos.result == 'skipped') &&
       (needs.windows.result == 'success' || needs.windows.result == 'skipped')
     runs-on: ubuntu-24.04
+    environment: lomi-release
     permissions:
       contents: write
     steps:
