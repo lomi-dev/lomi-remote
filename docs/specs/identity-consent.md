@@ -38,6 +38,16 @@ fingerprint is element 7 of the prologue.
   refuses to create a tunnel without a matching pin (`hostNotPinned`, `hostKeyChanged`,
   `pinMismatch`). The handshake itself fails on a different static key
   (`lomi-remote-crypto/src/tunnel.rs`, "Noise static pin mismatch").
+- Pins survive `directory.wipe` (logout, revoke, lock): `directory.wipe` replies with the
+  pins and `directory.new` takes them back (`pins`), so a new session after a logout does not
+  give the server a fresh first contact; a different value stays pending until the owner types
+  the displayed fingerprint. What the core cannot do is store them beyond the platform: the
+  sealed blob and its key are destroyed at logout, so a platform that keeps no store of its own
+  loses the pins when its process ends (desktop keeps them in memory for the process).
+- First contact still trusts the server for the Host key. In `confirm` mode (the default) a
+  server posing as the Host cannot get the real Host to approve a device, but it can talk to a
+  brand-new device as the Host until the owner notices that the Host rejected the code. Compare
+  the fingerprint shown on the Host with the one shown on the device to rule that out.
 - Pins live apart from the Host list, are sealed with the directory (optional `pins` entry)
   and survive a Host leaving a snapshot. The sealed blob is XChaCha20-Poly1305,
   format version 2, magic `LRDR`, plaintext at most 1 MiB (`directory.rs:49-55`); the key
@@ -63,26 +73,30 @@ Admission after message 3, first match wins:
 5. New device, store full: refuse, owner notice.
 6. New device, mode `auto` (opt-in; the default is `confirm`, see `device_mode`): grant stored read-only, welcome at
    read level, owner notice.
-7. New device, mode `confirm` (default; an owner choice saved earlier wins): `ApprovalPending` with the confirmation code and a 120 s
-   deadline; approval stores a grant with control confirmed.
+7. New device, mode `confirm` (default; an owner choice saved earlier wins): `ApprovalPending`
+   with the Host's SAS reveal (the device derives the confirmation code) and a 120 s deadline;
+   approval stores a grant with control confirmed.
 
 ### D5: read now, control after a typed code
 
 In `auto` mode a new device reads at once. The first control action (terminal control or
 manage, file write, Git write or network, `chat.send`, chat permission edits; the eight
 control-only capabilities in `tunnel_authz.rs:47`) makes the Host send a `Control` frame
-(frame type 6, stream 0, `HostGreeting::ControlPending {code, deadlineMs}`). The client
-shows its own copy of the code; the owner types it on the Host (`lomiremote devices
-approve CODE` or the TUI). The Host's code must equal the client's or the tunnel
-closes (`codeMismatch`). On approval the grant records `control_confirmed_at` and the
+(frame type 6, stream 0, `HostGreeting::ControlPending {reveal, deadlineMs}`). The client
+derives the code from the reveal and shows it; the owner types it on the Host (`lomiremote devices
+approve CODE` or the TUI). A reveal that does not match the commitment from handshake
+message 2 closes the tunnel (`codeMismatch`). On approval the grant records `control_confirmed_at` and the
 device's live tunnels become control tunnels.
 
-The code is 6 digits from the handshake hash (`confirmation_code`: SHA-256 over CBOR
-`["lomi-remote/tunnel-confirm", h]`, first 8 bytes mod 10^6), so it binds one tunnel and the
-server cannot forge or move it. Brute-force guards (`tunnel_consent.rs:46-58`): 3 open
-approvals and 10 prompts per hour per account; 5 wrong codes in 10 min lock `approve` for
-60 s and deny what waits; control prompts also wait 120 s. When the budget is used up a
-claim gets `RESOURCE_EXHAUSTED` (retryable).
+The code is 6 digits from a commit-then-reveal SAS ([tunnel.md](tunnel.md), "Confirmation
+code"): it depends on the handshake hash, a device value and a Host secret that the Host reveals
+only after the device's last handshake message, so it binds one tunnel and neither the server
+nor the last writer can choose it. Each handshake gives a fresh code, so guessing is online and
+bounded (`tunnel_consent.rs`): 3 open approvals and 10 prompts per hour per account, at most 3
+prompts an hour per device (a newer prompt of a device replaces its older one, so the owner
+compares against the newest), 5 wrong codes in 10 min lock `approve` for 60 s and deny what
+waits; control prompts also wait 120 s. When the budget is used up a claim gets
+`RESOURCE_EXHAUSTED` (retryable).
 
 CLI: `lomiremote devices list|approve|deny|revoke|mode [auto|confirm]`
 (`crates/lomiremote/src/devices.rs`).

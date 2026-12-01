@@ -95,7 +95,7 @@ fuzz_target!(|data: &[u8]| {
             let mut d = new_device(f);
             let _ = d.write_message(a);
             let _ = d.write_message(b);
-            let _ = d.confirmation_code();
+            let _ = d.sas().map(|s| s.code_from_reveal(&[0; 32]));
             let _ = d.into_transport();
         }
         // Transport: arbitrary ciphertext on either side; failure must poison, not panic.

@@ -301,6 +301,7 @@ pub enum Command {
     /// Tells the device the owner is asked to confirm control (`Control` frame on stream 0).
     ControlPending {
         circuit: CircuitId,
+        /// Not used: the engine reveals the tunnel's own SAS (audit H3-1); the device derives the code.
         code: u32,
     },
     /// Closes every tunnel of the device (the owner revoked it on the Host).
@@ -385,6 +386,8 @@ struct Queue {
 }
 struct Live {
     noise: Noise,
+    /// The Host's SAS secret of this tunnel, sent to the device for `ControlPending`.
+    reveal: [u8; 32],
     table: StreamTable,
     level: Level,
     /// OPEN, CREDIT and RESET: tiny, order-sensitive, always first.
@@ -519,7 +522,7 @@ impl Live {
 enum Phase {
     /// Noise handshake; `0` = waiting for message 1, `1` = for message 3.
     Hs(Box<TunnelHandshake>, u8),
-    Pending(Box<(Noise, Hello)>),
+    Pending(Box<(Noise, Hello, [u8; 32])>),
     Live(Box<Live>),
     /// Transient while a phase is being taken apart.
     Gone,
@@ -904,8 +907,8 @@ impl Engine {
         let Phase::Pending(p) = std::mem::replace(&mut t.phase, Phase::Gone) else {
             return;
         };
-        let (noise, hello) = *p;
-        let r = self.welcome(circuit, &mut t, noise, &hello, level);
+        let (noise, hello, reveal) = *p;
+        let r = self.welcome(circuit, &mut t, noise, &hello, level, reveal);
         self.settle(circuit, t, r);
     }
 
@@ -934,9 +937,9 @@ impl Engine {
             match c {
                 Command::Approve { circuit, level } => self.approve(circuit, level),
                 Command::Deny { circuit } => self.deny(circuit),
-                Command::ControlPending { circuit, code } => {
+                Command::ControlPending { circuit, .. } => {
                     if let Some(l) = self.live(circuit)
-                        && let Ok(f) = TunnelFrame::control_pending(code, APPROVAL_DEADLINE_MS)
+                        && let Ok(f) = TunnelFrame::control_pending(l.reveal, APPROVAL_DEADLINE_MS)
                     {
                         l.urgent.push_back(f);
                         touched.insert(circuit);
@@ -1068,7 +1071,8 @@ impl Engine {
                 if bundle.bundle.subject_id != t.device.device_id {
                     return Err(HS);
                 }
-                let code = hs.confirmation_code().map_err(|_| HS)?;
+                let sas = hs.sas().map_err(|_| HS)?;
+                let (code, reveal) = (sas.code().map_err(|_| HS)?, sas.reveal().map_err(|_| HS)?);
                 let mut noise = hs.into_transport().map_err(|_| HS)?;
                 let verdict = self.policy.admit_circuit(circuit, &t.device, &hello, &code);
                 if hello.auth_epoch != t.device.auth_epoch
@@ -1077,16 +1081,18 @@ impl Engine {
                     return Err("staleEpoch");
                 }
                 match verdict {
-                    Admission::Welcome { level } => self.welcome(circuit, t, noise, &hello, level),
+                    Admission::Welcome { level } => {
+                        self.welcome(circuit, t, noise, &hello, level, reveal)
+                    }
                     Admission::Pending => {
                         let g = HostGreeting::ApprovalPending(ApprovalPending {
-                            code: code.parse().map_err(|_| HS)?,
+                            reveal,
                             deadline_ms: APPROVAL_DEADLINE_MS,
                         });
                         self.greet(circuit, &mut noise, &g)?;
                         t.deadline =
                             Some((now + u64::from(APPROVAL_DEADLINE_MS), "approvalTimeout"));
-                        t.phase = Phase::Pending(Box::new((noise, hello)));
+                        t.phase = Phase::Pending(Box::new((noise, hello, reveal)));
                         Ok(())
                     }
                     Admission::Stale { epochs } => {
@@ -1163,6 +1169,7 @@ impl Engine {
         mut noise: Noise,
         hello: &Hello,
         level: Level,
+        reveal: [u8; 32],
     ) -> Result<(), &'static str> {
         let g = HostGreeting::Welcome(Welcome {
             directory: hello.send_directory,
@@ -1170,6 +1177,7 @@ impl Engine {
         self.greet(circuit, &mut noise, &g)?;
         let mut live = Box::new(Live {
             noise,
+            reveal,
             table: StreamTable::new(Side::Host),
             level,
             urgent: VecDeque::new(),

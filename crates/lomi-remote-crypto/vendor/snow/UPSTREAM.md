@@ -7,3 +7,21 @@ The standalone workspace marker was removed for the enclosing native workspace.
 The package test profile was removed because profiles belong to the native workspace root.
 Rust 1.98 lint compatibility removes the retired match_on_vec_items allow and uses the configured integer suffix style for all-zero DH rejection.
 Integrated Cargo.toml SHA-256: 3d366decd8240eb15435940b08efb8089c75840d24abb85d1c6dd264aa9fc59e
+
+## Changed files (audit 2026-12 H3-6)
+
+Everything not listed here equals `UPSTREAM-SHA256.json`. The full diff against the crates.io
+archive is `../snow-vs-upstream.patch`; the current hashes are in `../snow-local-sha256.json`. Verify with
+`python3 tools/check_snow_vendor.py` (run from the repository root; `--update` after a reviewed change).
+
+Security changes:
+- `src/handshakestate.rs`, `src/symmetricstate.rs`, `src/types.rs`, `src/resolvers/default.rs`: key Drop erasure, scoped DH/HMAC/HKDF/rekey buffers, non-Copy checkpoints, all-zero DH rejection, SHA-2 0.11 zeroize backend.
+- `src/builder.rs`: PSK buffers are `Zeroizing`.
+- `Cargo.toml`: sha2 0.11 pinned, `zeroize` dependency, `sha2/std` and the test profile removed.
+
+Formatting and lint only (rustfmt of the integrated workspace, Rust 1.98 lints; no behaviour change):
+- `benches/benches.rs`, `build.rs`, `tests/general.rs`, `tests/vectors.rs` (import order, wrapping),
+  `src/cipherstate.rs`, `src/transportstate.rs`, `src/utils.rs` (one-line `if`/`else`),
+  `src/params/mod.rs` (retired `match_on_vec_items` allow), `src/resolvers/ring.rs` (import order).
+
+Removed: `Cargo.lock` (the enclosing workspace owns the lockfile).

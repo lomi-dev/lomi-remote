@@ -222,10 +222,10 @@ fn dispatch(h: u32, op: &str, args: &[u8], payload: &[u8]) -> R {
             Ok(to_bytes(&outcome_json(&o)))
         }
         "link.new" => link_new(&a),
-        "directory.new" => insert(Slot::Dir(Box::new(Directory::new(
-            arg_str(&a, "accountId")?,
-            arg_str(&a, "deviceId")?,
-        )))),
+        "directory.new" => insert(Slot::Dir(Box::new(
+            Directory::new(arg_str(&a, "accountId")?, arg_str(&a, "deviceId")?)
+                .with_pins(pins_arg(&a)?),
+        ))),
         "directory.open" => directory_open(&a, payload),
         "device.create" => device_create(&mut a),
         "device.bundle" => device_bundle(&a, payload),
@@ -780,6 +780,25 @@ fn hex_arg<const N: usize>(a: &Object, k: &str) -> R<[u8; N]> {
     tunnel::unhex(arg_str(a, k)?).ok_or_else(|| fail("badArgs"))
 }
 
+/// Optional `pins: [{hostId, fingerprint}]` of `directory.new`.
+fn pins_arg(a: &Object) -> R<Vec<(String, [u8; 32])>> {
+    let Some(list) = a.get("pins") else {
+        return Ok(Vec::new());
+    };
+    list.as_array()
+        .ok_or_else(|| fail("badArgs"))?
+        .iter()
+        .map(|p| {
+            let id = p.get("hostId").and_then(Value::as_str);
+            let fp = p.get("fingerprint").and_then(Value::as_str);
+            match (id, fp.and_then(tunnel::unhex::<32>)) {
+                (Some(id), Some(fp)) => Ok((id.to_owned(), fp)),
+                _ => Err(fail("badArgs")),
+            }
+        })
+        .collect()
+}
+
 fn bundle_arg(a: &Object, k: &str) -> R<SignedBundle> {
     serde_json::from_value(Value::Object(arg_obj(a, k)?)).map_err(|_| fail("badArgs"))
 }
@@ -818,6 +837,10 @@ fn device_create(a: &mut Object) -> R {
     }
     let seeds =
         Zeroizing::new(tunnel::unhex::<96>(&hex_seeds[..192]).ok_or_else(|| fail("badArgs"))?);
+    // A platform RNG that returned zeros must not become a device identity (audit H3-7b).
+    if seeds.chunks(32).any(|s| s.iter().all(|b| *b == 0)) {
+        return Err(fail("badArgs"));
+    }
     let mut blob = Zeroizing::new(vec![1u8]);
     blob.extend_from_slice(&*seeds);
     let id = device_identity(a, &blob)?;
@@ -1261,9 +1284,12 @@ fn directory_op(h: u32, op: &str, a: &Object, payload: &[u8]) -> R {
                 to_bytes(&json!({ "changed": changed }))
             }
             "directory.snapshot" => to_bytes(&snapshot(d)),
+            // Replies with the Host pins that survive the wipe (`directory.new` `pins` takes them).
             "directory.wipe" => {
                 d.wipe();
-                Vec::new()
+                to_bytes(&json!({ "pins": d.retained_pins().iter()
+                    .map(|(id, f)| json!({ "hostId": id, "fingerprint": tunnel::hex(f) }))
+                    .collect::<Vec<_>>() }))
             }
             // Payload: `key_id u32 BE | key[32] | nonce[24]`.
             "directory.seal" => {

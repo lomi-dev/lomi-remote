@@ -1,6 +1,6 @@
 use super::{testing::*, *};
 use lomi_remote_core::tunnel::{hex, open_params};
-use lomi_remote_crypto::Role;
+use lomi_remote_crypto::{Role, Sas};
 use serde_json::json;
 
 const HASH: [u8; 32] = [7; 32];
@@ -93,7 +93,7 @@ struct Dev {
     circuit: CircuitId,
     noise: Noise,
     table: StreamTable,
-    code: String,
+    sas: Sas,
 }
 impl Dev {
     fn send(&mut self, w: &mut World, frames: &[TunnelFrame], now: u64) {
@@ -179,14 +179,14 @@ fn handshake_as(
     }))
     .unwrap();
     let m3 = hs.write_message(&hello.encode().unwrap()).unwrap();
-    let code = hs.confirmation_code().unwrap();
+    let sas = hs.sas().unwrap();
     let noise = hs.into_transport().unwrap();
     w.e.on_data(&[&circuit[..], &m3].concat(), now);
     let dev = Dev {
         circuit,
         noise,
         table: StreamTable::new(Side::Device),
-        code,
+        sas,
     };
     (dev, w.e.take_out())
 }
@@ -203,14 +203,13 @@ fn log(w: &World) -> Vec<String> {
 }
 
 #[test]
-fn control_pending_frame_carries_the_tunnel_code_to_the_device() {
+fn control_pending_frame_carries_the_tunnel_reveal_to_the_device() {
     let mut w = world();
     let mut dev = open_dev(&mut w, 1);
-    let code: u32 = dev.code.parse().unwrap();
     w.handle
         .push(Command::ControlPending {
             circuit: dev.circuit,
-            code,
+            code: 0,
         })
         .unwrap();
     w.e.drain_commands();
@@ -219,7 +218,8 @@ fn control_pending_frame_carries_the_tunnel_code_to_the_device() {
         panic!("{frames:?}")
     };
     assert_eq!((f.stream_id, f.kind), (0, FrameType::Control));
-    assert_eq!(f.as_control_pending().map(|p| p.code), Some(code));
+    let p = f.as_control_pending().unwrap();
+    assert_eq!(dev.sas.code_from_reveal(&p.reveal).unwrap().len(), 6);
     // the Host does not accept the frame from a device
     let mut table = StreamTable::new(Side::Host);
     assert!(table.on_frame(f).is_err());
@@ -277,10 +277,8 @@ fn approval_pending_then_approve_deny_and_deadline() {
     let HostGreeting::ApprovalPending(p) = greeting(&mut a, &outs) else {
         panic!()
     };
-    assert_eq!(
-        (p.code.to_string().len() <= 6, format!("{:06}", p.code)),
-        (true, a.code.clone())
-    );
+    assert_eq!(a.sas.code_from_reveal(&p.reveal).unwrap().len(), 6);
+    assert!(a.sas.code_from_reveal(&[0; 32]).is_err());
     assert_eq!(p.deadline_ms, 120_000);
     assert_eq!(w.e.next_deadline(), Some(121_000));
     // anything from the device before Welcome is a violation

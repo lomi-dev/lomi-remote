@@ -52,8 +52,10 @@ Where the code at `792a84d` (and, for the relay, `auth-app` `13ff7d3`) differs f
 12. **`Control` frame (type 6) and the D5 prompt** are not in plan 03. Added: `ControlPending`
     on stream 0, local approval budget (3 open, 10 per hour, 5 wrong codes then 60 s lockout),
     `RESOURCE_EXHAUSTED` when exhausted.
-13. **Confirmation code.** Plan: 6 digits from the handshake hash. Code: SHA-256 over CBOR
-    `["lomi-remote/tunnel-confirm", h]`, first 8 bytes mod 10^6.
+13. **Confirmation code.** Plan: 6 digits from the handshake hash. Code: commit-then-reveal
+    SAS (audit H3-1): SHA-256 over CBOR `["lomi-remote/tunnel-confirm-v2", h, device_sas,
+    host_sas]`, first 8 bytes mod 10^6; the Host commits in message 2 and reveals after message
+    3 (`tunnel.md`). A transcript-hash-only code could be ground by the last writer.
 14. **`Hello`** also carries `deviceBundle` (at most 4096 B), verified by the Host before
     transport. `hello` payload cap is 4096 B in crypto, 8 KiB in the protocol crate.
 15. **Reassembly cap.** `MAX_REASSEMBLY` 4 MiB per tunnel is not in the plan limits table.
@@ -103,3 +105,21 @@ Where the code at `792a84d` (and, for the relay, `auth-app` `13ff7d3`) differs f
 28. `docs/implementation/host-uplink.md` described channel and pairing wake hints and the debug
     switch as shipped design; trimmed to what the code does. Crate READMEs listed in
     [README.md](README.md) are stale.
+
+## Known limits (audit 2026-12)
+
+- **UPDATE_REQUIRED on the tunnel path (H3-4).** Plan 03 section 1 wants `UPDATE_REQUIRED`
+  before data. The contract hash is part of the Noise prologue, so a device and a Host with
+  different contracts cannot even read message 2: the device sees `handshake`. The relay
+  checks the hash in AUTH/session (a readable refusal there); the direct path has no such
+  check. `HostGreeting::UpdateRequired` is decoded by clients but never sent by the Host.
+- **Flow control (H3-5).** Plan 03 section 8 makes `CREDIT` the renderer's acknowledgement.
+  Both sides re-grant credit as soon as data is received and hand it to the service, so
+  overload shows up as `RESET` (busy) or a closed tunnel, not backpressure. Memory stays
+  bounded (1 MiB per stream, 4 MiB reassembly, 64 streams).
+- **Direct listener budget (H3-3).** Whoever knows a device fingerprint (it is not secret)
+  can build a valid first-frame selector and hold that device's 2 pre-handshake slots for the
+  10 s handshake deadline (4 unauthenticated and 20 attempts a minute per peer address). The
+  relay path has its own budgets and is not affected. Accepted for the first release; the
+  listener is limited to private and Tailscale addresses. A fix needs a secret shared at
+  pairing to MAC the first frame.

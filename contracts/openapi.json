@@ -5455,41 +5455,53 @@
       "HostGreeting": {
         "$defs": {
           "ApprovalPending": {
-            "description": "`code` is the 6-digit confirmation code as a number (0..=999999, display zero-padded).",
+            "description": "`reveal` is the Host's secret SAS value (audit H3-1): the device checks it against the\ncommitment from handshake message 2 and derives the 6-digit confirmation code itself. The\nHost never sends a code number.",
             "properties": {
-              "code": {
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
               "deadlineMs": {
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "reveal": {
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 32,
+                "minItems": 32,
+                "type": "array"
               }
             },
             "required": [
-              "code",
+              "reveal",
               "deadlineMs"
             ],
             "type": "object"
           },
           "ControlPending": {
-            "description": "The owner is asked on the Host to confirm control for this tunnel. `code` is the tunnel's\nconfirmation code; the device compares it with its own and shows its own copy.",
+            "description": "The owner is asked on the Host to confirm control for this tunnel. `reveal` is the same\nvalue as in `ApprovalPending`; the device derives and shows its own copy of the code.",
             "properties": {
-              "code": {
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
               "deadlineMs": {
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "reveal": {
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 32,
+                "minItems": 32,
+                "type": "array"
               }
             },
             "required": [
-              "code",
+              "reveal",
               "deadlineMs"
             ],
             "type": "object"

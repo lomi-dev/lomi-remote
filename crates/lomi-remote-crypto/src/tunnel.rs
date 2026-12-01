@@ -1,5 +1,11 @@
-//! Device-to-Host tunnel: Noise XX bound to a canonical prologue, a confirmation code, and a
-//! rekeying transport whose wire frame is the bare Noise ciphertext (plan-1.0/03-protokol.md §4).
+//! Device-to-Host tunnel: Noise XX bound to a canonical prologue, a commit-then-reveal confirmation
+//! code, and a rekeying transport whose wire frame is the bare Noise ciphertext
+//! (plan-1.0/03-protokol.md §4).
+//!
+//! Confirmation code (audit H3-1): the Host commits to a random `host_sas` in message 2 (the crypto
+//! layer writes the commitment itself), the device adds a random `device_sas` in front of its
+//! `hello` in message 3, and the Host reveals `host_sas` only after message 3 (inside the tunnel).
+//! The code hashes the handshake hash, both values; a last writer cannot grind it.
 use crate::{
     wire::{self, Id},
     Identity, Result, Role, SignedBundle,
@@ -9,11 +15,14 @@ use zeroize::Zeroizing;
 
 const NOISE: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
 const PROLOGUE_DOMAIN: &str = "lomi-remote/tunnel";
-const CONFIRM_DOMAIN: &str = "lomi-remote/tunnel-confirm";
+const SAS_COMMIT_DOMAIN: &str = "lomi-remote/tunnel-sas-commit";
+const CONFIRM_DOMAIN: &str = "lomi-remote/tunnel-confirm-v2";
+/// Length of `host_sas`, `device_sas` and the commitment.
+pub const SAS_LEN: usize = 32;
 /// Largest payload accepted or produced in a handshake message (the encrypted `hello`).
 pub const MAX_HELLO_PAYLOAD: usize = 4096;
-/// Payload plus the largest Noise overhead (ephemeral + static + tags, < 128 bytes).
-const MAX_HANDSHAKE_MESSAGE: usize = MAX_HELLO_PAYLOAD + 128;
+/// Payload (`device_sas` + `hello`) plus the largest Noise overhead (ephemeral + static + tags, < 128 bytes).
+const MAX_HANDSHAKE_MESSAGE: usize = MAX_HELLO_PAYLOAD + SAS_LEN + 128;
 const _: () = assert!(REKEY_INTERVAL == 1 << 20);
 /// A relay DATA frame is type byte + 16-byte circuitId + bytes and must fit in 65535.
 pub const MAX_TUNNEL_CIPHERTEXT: usize = 65535 - 17;
@@ -73,6 +82,61 @@ pub struct TunnelHandshake {
     device_verified: bool,
     /// Handshake messages written or read so far.
     messages: u8,
+    /// Host: drawn at construction, committed in message 2, revealed after message 3.
+    host_sas: Option<Zeroizing<[u8; SAS_LEN]>>,
+    /// Device: drawn when message 3 is written. Host: read from message 3.
+    device_sas: Option<Zeroizing<[u8; SAS_LEN]>>,
+    /// Device: the commitment read from message 2.
+    peer_commit: Option<[u8; SAS_LEN]>,
+}
+
+fn digest(parts: &[&[u8]], domain: &str) -> [u8; 32] {
+    let mut e = wire::encoder();
+    e.array(1 + parts.len() as u64).unwrap();
+    e.str(domain).unwrap();
+    for p in parts {
+        wire::bytes(&mut e, p);
+    }
+    Sha256::digest(e.into_writer()).into()
+}
+fn commitment(host_sas: &[u8; SAS_LEN]) -> [u8; 32] {
+    digest(&[host_sas], SAS_COMMIT_DOMAIN)
+}
+fn confirm_code(h: &[u8; 32], device_sas: &[u8; SAS_LEN], host_sas: &[u8; SAS_LEN]) -> String {
+    let d = digest(&[h, device_sas, host_sas], CONFIRM_DOMAIN);
+    format!(
+        "{:06}",
+        u64::from_be_bytes(d[..8].try_into().unwrap()) % 1_000_000
+    )
+}
+
+/// The material of the confirmation code, taken before `into_transport`. The device cannot
+/// compute the code until the Host reveals `host_sas`; the Host can at once.
+pub struct Sas {
+    hash: [u8; 32],
+    device_sas: Zeroizing<[u8; SAS_LEN]>,
+    host_sas: Option<Zeroizing<[u8; SAS_LEN]>>,
+    peer_commit: Option<[u8; SAS_LEN]>,
+}
+impl Sas {
+    /// Host side: the code the owner must type.
+    pub fn code(&self) -> Result<String> {
+        let host_sas = self.host_sas.as_ref().ok_or("not a Host handshake")?;
+        Ok(confirm_code(&self.hash, &self.device_sas, host_sas))
+    }
+    /// Host side: sent to the device inside the tunnel, once message 3 has been read.
+    pub fn reveal(&self) -> Result<[u8; SAS_LEN]> {
+        Ok(**self.host_sas.as_ref().ok_or("not a Host handshake")?)
+    }
+    /// Device side: checks the Host's reveal against its message 2 commitment, then derives the
+    /// code to display. The device never trusts a code number sent by the Host.
+    pub fn code_from_reveal(&self, reveal: &[u8; SAS_LEN]) -> Result<String> {
+        let commit = self.peer_commit.ok_or("not a device handshake")?;
+        if commitment(reveal) != commit {
+            return Err("confirmation reveal mismatch".into());
+        }
+        Ok(confirm_code(&self.hash, &self.device_sas, reveal))
+    }
 }
 
 fn build(
@@ -111,6 +175,13 @@ fn build(
         attested: (!initiator).then_some((prologue.device_fingerprint, prologue.account_id)),
         device_verified: false,
         messages: 0,
+        host_sas: if initiator {
+            None
+        } else {
+            Some(Zeroizing::new(crate::random()?))
+        },
+        device_sas: None,
+        peer_commit: None,
     })
 }
 
@@ -186,16 +257,31 @@ impl TunnelHandshake {
         self.state = Some(state);
     }
 
-    /// Any failure closes the handshake. Only message 3 may carry a payload: message 1 is
-    /// cleartext and message 2 goes to a not yet authenticated device.
+    /// Any failure closes the handshake. Only message 3 may carry a caller payload (the `hello`):
+    /// message 1 is cleartext and message 2 goes to a not yet authenticated device. The crypto
+    /// layer adds the SAS parts itself: the commitment in message 2, `device_sas` in message 3.
     pub fn write_message(&mut self, payload: &[u8]) -> Result<Vec<u8>> {
         let mut state = self.state.take().ok_or("handshake closed")?;
         if payload.len() > MAX_HELLO_PAYLOAD || (self.messages < 2 && !payload.is_empty()) {
             return Err("handshake payload limit".into());
         }
+        let wire_payload = Zeroizing::new(match (self.attested.is_some(), self.messages) {
+            (true, 1) => commitment(self.host_sas.as_ref().ok_or("handshake closed")?).to_vec(),
+            (false, 2) => {
+                let sas = match self.device_sas.take() {
+                    Some(s) => s, // fixed by a test
+                    None => Zeroizing::new(crate::random()?),
+                };
+                let mut v = sas.to_vec();
+                v.extend_from_slice(payload);
+                self.device_sas = Some(sas);
+                v
+            }
+            _ => payload.to_vec(),
+        });
         let mut out = vec![0u8; MAX_HANDSHAKE_MESSAGE];
         let n = state
-            .write_message(payload, &mut out)
+            .write_message(&wire_payload, &mut out)
             .map_err(|_| "handshake write rejected")?;
         out.truncate(n);
         self.settle(state);
@@ -212,8 +298,20 @@ impl TunnelHandshake {
             .read_message(message, &mut out)
             .map_err(|_| "handshake authentication failed")?;
         out.truncate(n);
-        if (self.messages < 2 && n != 0) || n > MAX_HELLO_PAYLOAD {
-            return Err("unexpected handshake payload".into());
+        match (self.attested.is_some(), self.messages) {
+            // Host reads message 1: nothing.
+            (true, 0) if n == 0 => {}
+            // Device reads message 2: exactly the 32-byte commitment, kept here.
+            (false, 1) if n == SAS_LEN => {
+                self.peer_commit = out[..].try_into().ok();
+                out.clear();
+            }
+            // Host reads message 3: `device_sas` then the hello.
+            (true, 2) if (SAS_LEN..=SAS_LEN + MAX_HELLO_PAYLOAD).contains(&n) => {
+                self.device_sas = Some(Zeroizing::new(out[..SAS_LEN].try_into().unwrap()));
+                out.drain(..SAS_LEN);
+            }
+            _ => return Err("unexpected handshake payload".into()),
         }
         if let (Some(expected), Some(remote)) = (self.expected_remote, state.get_remote_static()) {
             if remote != expected {
@@ -233,15 +331,14 @@ impl TunnelHandshake {
         self.state.as_ref()?.get_remote_static()?.try_into().ok()
     }
 
-    pub fn confirmation_code(&self) -> Result<String> {
-        let h = self.hash.ok_or("handshake not finished")?;
-        let mut e = wire::encoder();
-        e.array(2).unwrap();
-        e.str(CONFIRM_DOMAIN).unwrap();
-        wire::bytes(&mut e, &h);
-        let d = Sha256::digest(e.into_writer());
-        let n = u64::from_be_bytes(d[..8].try_into().unwrap());
-        Ok(format!("{:06}", n % 1_000_000))
+    /// The confirmation material once the handshake is finished (before `into_transport`).
+    pub fn sas(&self) -> Result<Sas> {
+        Ok(Sas {
+            hash: self.hash.ok_or("handshake not finished")?,
+            device_sas: self.device_sas.clone().ok_or("handshake not finished")?,
+            host_sas: self.host_sas.clone(),
+            peer_commit: self.peer_commit,
+        })
     }
 
     /// Host side, after message 3: checks the device bundle from `hello` against the

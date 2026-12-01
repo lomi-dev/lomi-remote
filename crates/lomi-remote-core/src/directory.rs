@@ -19,7 +19,11 @@
 //! it is kept as the pending value, the Host shows `pinMismatch` and the merge reports `Changed`,
 //! until [`Directory::accept_host_key`] (explicit user decision) adopts it. The server reporting
 //! the pinned value again clears the mismatch. Pins live apart from the Host list, so a Host that
-//! drops out of a snapshot and comes back keeps its pin; only `wipe` forgets them.
+//! drops out of a snapshot and comes back keeps its pin. `wipe` keeps the pins too (audit H3-2): the
+//! platform takes them with [`Directory::retained_pins`] and hands them to the next directory
+//! ([`Directory::with_pins`]), so a logout does not give the server a new first contact. Only the
+//! sealed blob and its key are destroyed; where the platform has no store that outlives the wipe,
+//! the pins last as long as that platform keeps them in memory.
 //!
 //! Blob format v2 (the optional `pins` plaintext key was added without a version bump: older
 //! blobs open with no pins and pin on the next session; v1 had decimal workspace epochs; a v1
@@ -239,14 +243,37 @@ impl Directory {
         self.wiped
     }
 
-    /// Logout / revoke / lock: drops everything and refuses further sealing. The
-    /// platform must also destroy the key and the stored blob.
+    /// Logout / revoke / lock: drops everything but the pinned Host keys and refuses further
+    /// sealing. A pending server value is dropped (never trusted). The platform must also
+    /// destroy the key and the stored blob.
     pub fn wipe(&mut self) {
         self.hosts.clear();
         self.revoked.clear();
-        self.pins.clear();
+        self.pins.values_mut().for_each(|p| p.pending = None);
         self.paths.clear();
         self.wiped = true;
+    }
+
+    /// The pinned `(host id, fingerprint)` pairs, to carry across a wipe.
+    pub fn retained_pins(&self) -> Vec<(String, [u8; 32])> {
+        self.pins
+            .iter()
+            .map(|(id, p)| (id.clone(), p.fingerprint))
+            .collect()
+    }
+
+    /// Starts from pins kept across a wipe; a different value from the server stays pending.
+    pub fn with_pins(mut self, pins: impl IntoIterator<Item = (String, [u8; 32])>) -> Self {
+        for (id, fingerprint) in pins {
+            self.pins.insert(
+                id,
+                Pin {
+                    fingerprint,
+                    pending: None,
+                },
+            );
+        }
+        self
     }
 
     /// Trust on first use for one server report; returns whether the stored state changed.

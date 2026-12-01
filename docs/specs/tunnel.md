@@ -28,16 +28,17 @@ transport without it.
 | Step | From | Content |
 | --- | --- | --- |
 | 1 | device | relay: `CALL circuit.open` and `DATA` with message 1 in one write; direct: first frame ([direct-path.md](direct-path.md)) |
-| 2 | Host | message 2 (no payload) |
-| 3 | device | message 3 with payload `Hello`; the device may send frames at once |
+| 2 | Host | message 2; payload = the 32-byte SAS commitment (written by the crypto layer, callers pass none) |
+| 3 | device | message 3 with payload `device_sas` (32 random bytes, added by the crypto layer) followed by `Hello`; the device may send frames at once |
 | 4 | Host | first transport message: a postcard `HostGreeting` |
 
 `Hello` (postcard, at most 4096 B in the handshake): `deviceName`, `deviceKind`
 (`web|mobile|desktop`), `authEpoch`, `hostAccessEpoch`, `runtimeGeneration`, `resume`
 (at most 64 `{kind, cursor}`), `sendDirectory`, `deviceBundle` (at most 4096 B).
 
-`HostGreeting`: `Welcome {directory}`; `ApprovalPending {code, deadlineMs}` (6-digit
-confirmation code, see [identity-consent.md](identity-consent.md)); `StaleEpoch` with the
+`HostGreeting`: `Welcome {directory}`; `ApprovalPending {reveal, deadlineMs}` (`reveal` = the
+Host's 32-byte SAS secret; the device derives the 6-digit confirmation code from it, see
+"Confirmation code" below and [identity-consent.md](identity-consent.md)); `StaleEpoch` with the
 Host's current epochs (the client retries once on a new circuit); `UpdateRequired
 {olderSide}`. Later, inside a live tunnel, a `Control` frame (type 6, stream 0) carries
 `ControlPending`.
@@ -56,7 +57,34 @@ counter is the order, the `circuitId` of the relay `DATA` frame is the routing).
 most 65 518 B so that `0x10 | circuitId | ciphertext` fits a 65 535 B relay frame
 (`MAX_TUNNEL_CIPHERTEXT`). Each side calls `rekey` after every 2^20 messages in its
 direction (`REKEY_INTERVAL`). Any decrypt or encrypt failure poisons the tunnel; the caller
-closes the circuit. The handshake hash `h` is exposed for the confirmation code.
+closes the circuit.
+
+## Confirmation code (commit-then-reveal SAS, audit H3-1)
+
+The code the owner types on the Host must not be grindable by whoever writes the last
+handshake message. `lomi-remote-crypto/src/tunnel.rs`:
+
+1. The Host draws `host_sas` (32 random bytes) when it builds the handshake and puts
+   `commit = SHA-256(CBOR ["lomi-remote/tunnel-sas-commit", host_sas])` into message 2.
+   The device refuses a message 2 whose payload is not exactly 32 bytes.
+2. The device draws `device_sas` and sends it in front of its `Hello` in message 3 (the
+   Host strips it; `Hello` keeps its 4096 B maximum).
+3. `code = SHA-256(CBOR ["lomi-remote/tunnel-confirm-v2", h, device_sas, host_sas])`, first 8
+   bytes as u64 mod 10^6, `{:06}`; `h` is the final handshake hash.
+4. Only after message 3 the Host reveals `host_sas` inside the encrypted
+   `HostGreeting::ApprovalPending.reveal` and the live `ControlPending.reveal`. The device
+   checks `SHA-256(... host_sas) == commit` (else it closes with `codeMismatch`) and derives
+   the code itself. A code number is never sent; the initiator has no API that yields the
+   code before the reveal.
+
+A MITM server that plays "device" towards the Host must fix message 3 before it learns
+`host_sas`; one that plays "Host" towards the device must fix `host_sas` before it sees
+`device_sas`. Each handshake therefore yields one fresh random code, and guessing is
+online: the Host allows a device 3 new approval prompts an hour (and 5 wrong codes in 10
+minutes lock `approve`). Limit that stays: a server can still impersonate the Host towards a
+brand-new device that has no pin yet (first contact trusts the server for the Host key, see
+[identity-consent.md](identity-consent.md)); in `confirm` mode the real Host then never
+approves that device, and the owner sees the rejected code.
 
 ## Frames and stream table
 

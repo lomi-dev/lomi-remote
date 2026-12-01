@@ -696,3 +696,42 @@ fn host_chat_sessions_are_cached_sealed_and_follow_the_workspace_epoch() {
     assert!(d.hosts().next().unwrap().workspaces[0].terminals.is_empty());
     assert_eq!(d.apply_host_directory("h1", &[0xff]), Err(Error::Malformed));
 }
+
+// Regression for audit H3-2 (inverts poc/H3-2): a wipe keeps the Host pins, so the next session
+// cannot pin whatever the server reports; a different value stays pending.
+#[test]
+fn pins_survive_a_wipe_and_a_new_server_key_stays_pending() {
+    const FP1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const FP2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+    let with_fp = |fp: &str| {
+        let body = format!(
+            r#"{{"account":{{"id":"{ACC}"}},"sessionExpiresAt":1795000000000,"relay":{{"token":"t","expiresAt":1795000000000}},"hosts":[{{"hostFingerprint":"{fp}","hostId":"h1","online":true,"accessEpoch":"1","runtimeGeneration":"1","workspaces":[]}}],"device":{{"state":"registered","deviceId":"{DEV}"}}}}"#
+        );
+        match parse_session_response(200, body.as_bytes()).unwrap() {
+            SessionOutcome::Full(r) => *r,
+            SessionOutcome::Degraded { .. } => panic!("degraded"),
+        }
+    };
+    let pin = |d: &Directory| {
+        let (fp, mismatch) = d.host_pin("h1");
+        (fp.map(|f| lomi_remote_core::tunnel::hex(&f)), mismatch)
+    };
+    let mut d = Directory::new(ACC, DEV);
+    d.apply_session(&with_fp(FP1)).unwrap();
+    d.apply_session(&with_fp(FP2)).unwrap(); // pending in the old directory, dropped by the wipe
+    d.wipe();
+    assert!(d.hosts().next().is_none());
+    // the next login: a new directory that takes the retained pins
+    let mut next = Directory::new(ACC, DEV).with_pins(d.retained_pins());
+    next.apply_session(&with_fp(FP2)).unwrap();
+    assert_eq!(
+        pin(&next),
+        (Some(FP1.into()), true),
+        "not silently re-pinned"
+    );
+    assert_eq!(next.pending_fingerprint("h1"), unhex(FP2));
+    // without the retained pins the server would pick the key (the old behaviour)
+    let mut fresh = Directory::new(ACC, DEV);
+    fresh.apply_session(&with_fp(FP2)).unwrap();
+    assert_eq!(pin(&fresh), (Some(FP2.into()), false));
+}

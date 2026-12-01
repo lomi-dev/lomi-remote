@@ -38,6 +38,9 @@ WebView or browser; those adapters are not in this repository and are not covere
   per peer address (IPv6 per /64), 20 attempts per peer per minute, at most 1024 peers tracked
   (when full, unknown peers are refused), first frame 5 s, handshake 10 s, approval 120 s. A
   live connection is watched by TCP keepalive (10 s plus 5 s probes), not an idle timer.
+  Known limit (audit H3-3): a LAN peer that knows a device fingerprint can hold that device's
+  2 pre-handshake slots for 10 s repeatedly; the relay path is unaffected
+  ([differences-from-plan-1.0.md](differences-from-plan-1.0.md)).
   Consent, approval codes, stale epochs and streams are the relay path's, unchanged.
 
 ## Race and path memory (core)

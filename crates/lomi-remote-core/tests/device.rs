@@ -89,7 +89,14 @@ fn different_random_gives_a_different_identity() {
 #[test]
 fn bad_input_is_rejected() {
     let args = |random: &str| json!({"accountId": ACC, "deviceId": DEV, "random": random});
-    for bad in ["".to_owned(), "00".repeat(95), "zz".repeat(96)] {
+    let one_zero_seed = "00".repeat(32) + &"01".repeat(64);
+    for bad in [
+        "".to_owned(),
+        "00".repeat(95),
+        "zz".repeat(96),
+        "00".repeat(96),
+        one_zero_seed,
+    ] {
         assert_eq!(
             call("device.create", args(&bad), &[]).unwrap_err()["code"],
             "badArgs"
