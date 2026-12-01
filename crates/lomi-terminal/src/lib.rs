@@ -6,7 +6,7 @@ use lomi_remote_protocol::{
     streams::WorkingDirectory,
 };
 use lomi_terminal_state::TerminalState;
-pub use lomi_terminal_state::Update;
+pub use lomi_terminal_state::{AgentSignals, Update};
 #[cfg(any(unix, windows))]
 use std::thread;
 use std::{
@@ -14,7 +14,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -286,6 +286,22 @@ pub struct SessionStats {
     /// Unix milliseconds of the last output or accepted input, rounded down to 1 s.
     pub last_activity_ms: u64,
 }
+/// Bumped whenever any session's agent signals or busy title change, so an observer can
+/// look again right away instead of at its next timer.
+static AGENT_REVISION: AtomicU64 = AtomicU64::new(0);
+pub fn agent_revision() -> u64 {
+    AGENT_REVISION.load(Ordering::Acquire)
+}
+/// What a CLI in the session reports about itself (see [`TerminalService::agent`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentContext {
+    /// Reports from the process group now in the foreground; a group that left the
+    /// foreground takes its status and activity report with it (counters stay).
+    pub signals: AgentSignals,
+    /// The title starts with a spinner frame.
+    pub busy: bool,
+    pub foreground_group: Option<u32>,
+}
 impl SessionStats {
     fn touch(&mut self) {
         self.last_activity_ms = std::time::SystemTime::now()
@@ -311,6 +327,9 @@ struct Core {
     retired: bool,
     retirement: Option<Uuid>,
     stats: SessionStats,
+    /// The foreground process group when the agent signals last changed.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    agent_group: Option<u32>,
     #[cfg(any(unix, windows))]
     pty: backend::Pty,
 }
@@ -492,10 +511,18 @@ impl Batch {
         if self.bytes.is_empty() {
             return Ok(());
         }
+        let before = (core.model.agent_signals().clone(), core.model.agent_busy());
         let fed = core.model.feed(&self.bytes);
         self.bytes.clear();
         self.flushed = Some(now);
         fed.map_err(|_| Error::StateFailed)?;
+        if before.0 != *core.model.agent_signals() || before.1 != core.model.agent_busy() {
+            #[cfg(unix)]
+            {
+                core.agent_group = core.pty.foreground_group();
+            }
+            AGENT_REVISION.fetch_add(1, Ordering::AcqRel);
+        }
         core.state_changed()
     }
     /// How long the pump may sleep: a waiting batch is looked at again soon.
@@ -954,6 +981,7 @@ impl TerminalService {
                     stats.touch();
                     stats
                 },
+                agent_group: None,
                 pty,
             }));
             let stopping = Arc::new(AtomicBool::new(false));
@@ -1547,6 +1575,23 @@ impl TerminalService {
         let session = self.session(id)?;
         let core = session.core.lock().map_err(|_| Error::StateFailed)?;
         Ok(core.pty.foreground_group())
+    }
+    /// The session's agent signals, read with its foreground group in one lock.
+    #[cfg(unix)]
+    pub fn agent(&self, id: TerminalSessionId) -> Result<AgentContext> {
+        let session = self.session(id)?;
+        let core = session.core.lock().map_err(|_| Error::StateFailed)?;
+        let foreground_group = core.pty.foreground_group();
+        let mut signals = core.model.agent_signals().clone();
+        if core.agent_group != foreground_group {
+            signals.status = None;
+            signals.signal = None;
+        }
+        Ok(AgentContext {
+            signals,
+            busy: core.model.agent_busy(),
+            foreground_group,
+        })
     }
     pub fn stats(&self, id: TerminalSessionId) -> Result<SessionStats> {
         Ok(self

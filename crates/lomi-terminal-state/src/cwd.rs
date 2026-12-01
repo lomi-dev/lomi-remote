@@ -9,6 +9,8 @@ const MAX_OSC_BYTES: usize = 48 * 1024;
 pub(crate) const MAX_WORKING_DIRECTORY_UTF16: usize = 4096;
 
 pub(crate) struct Osc7Parser {
+    /// OSC 9, 777 and 7501 bodies the last `advance` saw, for [`crate::AgentSignals`].
+    pub(crate) signals: Vec<String>,
     state: State,
     utf8_remaining: u8,
     local_hostnames: Vec<String>,
@@ -47,6 +49,7 @@ impl Default for Osc7Parser {
             .map(|name| name.trim_end_matches('.').to_ascii_lowercase())
             .collect();
         Self {
+            signals: Vec::new(),
             state: State::Ground,
             utf8_remaining: 0,
             local_hostnames,
@@ -172,6 +175,7 @@ impl Osc7Parser {
                     return if discard {
                         None
                     } else {
+                        self.keep_signal(&bytes);
                         self.parse_report(&bytes)
                     };
                 }
@@ -186,6 +190,7 @@ impl Osc7Parser {
                         return if discard {
                             None
                         } else {
+                            self.keep_signal(&bytes);
                             self.parse_report(&bytes)
                         };
                     }
@@ -217,6 +222,19 @@ impl Osc7Parser {
                 };
                 None
             }
+        }
+    }
+
+    /// The body of a complete OSC 9, 777 or 7501 (C0/C1-free here), bounded.
+    fn keep_signal(&mut self, bytes: &[u8]) {
+        let Ok(report) = std::str::from_utf8(bytes) else {
+            return;
+        };
+        if self.signals.len() < 32
+            && report.len() <= 1024
+            && matches!(report.split_once(';'), Some(("9" | "777" | "7501", _)))
+        {
+            self.signals.push(report.to_owned());
         }
     }
 

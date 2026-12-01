@@ -48,6 +48,26 @@ export type DirectoryLayout =
 export type PaneId = string;
 export type SplitAxis = "horizontal" | "vertical";
 export type TabId = string;
+/**
+ * A CLI agent the Host can recognize in a terminal or run for a chat.
+ */
+export type CliId =
+  | "codex"
+  | "agy"
+  | "cursor"
+  | "claude"
+  | "gemini"
+  | "copilot"
+  | "opencode"
+  | "openclaw"
+  | "hermes"
+  | "pi"
+  | "kilo"
+  | "qwen"
+  | "kiro"
+  | "vibe"
+  | "kimi"
+  | "grok";
 export type SessionEpoch = string;
 export type PaneState = "starting" | "publishing" | "running" | "exited" | "stopped" | "lost";
 
@@ -134,6 +154,11 @@ export interface DirectoryTab {
 }
 export interface DirectoryTerminal {
   /**
+   * The CLI running in the terminal and what it reports through OSC, for devices with
+   * `terminal.observe`; `None` without either. Absent in older cached directories.
+   */
+  agent?: DirectoryAgent | null;
+  /**
    * Unix milliseconds of the last output or input, rounded to 1 s; 0 while there is no live
    * session.
    */
@@ -146,4 +171,35 @@ export interface DirectoryTerminal {
   state: PaneState;
   tabId: TabId;
   title: DisplayText;
+}
+/**
+ * A CLI agent in a Host terminal: its identity (foreground process) and its raw activity
+ * reports, which clients parse as they parse the same sequences in a local terminal. No
+ * notification text: only counters.
+ */
+export interface DirectoryAgent {
+  /**
+   * The title starts with a spinner frame.
+   */
+  busy: boolean;
+  /**
+   * The recognized CLI in the foreground.
+   */
+  cli?: CliId | null;
+  /**
+   * Counts freeform OSC 9 notifications (wrapping).
+   */
+  notices: number;
+  /**
+   * The last OSC 9;4 or Lomi OSC 777 body from the foreground CLI, OSC number first.
+   */
+  signal?: DisplayText | null;
+  /**
+   * Counts `signal` reports (wrapping).
+   */
+  signalSeq: number;
+  /**
+   * The last OSC 7501 body (`state=...`) from the foreground CLI.
+   */
+  status?: DisplayText | null;
 }

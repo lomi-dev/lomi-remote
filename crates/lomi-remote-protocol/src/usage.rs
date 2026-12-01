@@ -61,7 +61,9 @@ dto!(CliUsageReport {
     windows: BoundedList<CliUsageWindow, 32>,
     updated_ms: Option<DecimalU64>,
     retry_at_ms: Option<DecimalU64>,
-    message: Option<DisplayText>
+    message: Option<DisplayText>,
+    // The Host terminal the CLI runs in; `None` for a chat CLI.
+    pane_id: Option<crate::PaneId>
 });
 // `clis`: CLIs of chat panes the device shows for this workspace; the Host adds the CLIs
 // running in the workspace's terminals and its running chat turns.

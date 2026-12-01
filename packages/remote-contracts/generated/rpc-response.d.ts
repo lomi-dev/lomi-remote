@@ -1021,6 +1021,7 @@ export interface CliUsageReport {
   accountKey?: UsageAccountKey | null;
   cli: CliId;
   message?: DisplayText | null;
+  paneId?: PaneId | null;
   retryAtMs?: DecimalU64 | null;
   status: CliUsageStatus;
   updatedMs?: DecimalU64 | null;

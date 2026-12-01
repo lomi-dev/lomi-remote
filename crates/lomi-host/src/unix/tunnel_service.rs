@@ -1106,6 +1106,8 @@ struct Dir {
     hint: Option<u64>,
     /// `Chat::revision` read before the last build.
     chat_rev: u64,
+    /// `lomi_terminal::agent_revision` read before the last build.
+    agent_rev: u64,
     built: Instant,
 }
 struct Hub {
@@ -1854,6 +1856,7 @@ impl Hub {
     /// thread (the view read can block).
     fn snapshot(&mut self, stream: u32) {
         let chat_rev = self.chat_revision();
+        let agent_rev = lomi_terminal::agent_revision();
         let (host, workspaces) = match self.ctx.view(true) {
             Ok(view) => (view.host_name.clone(), build_directory(&self.ctx, &view)),
             Err(_) => (None, Vec::new()),
@@ -1863,6 +1866,7 @@ impl Hub {
             seq: 0,
             hint: None,
             chat_rev,
+            agent_rev,
             built: Instant::now(),
         });
         self.push(stream, snapshot_bytes(host, workspaces, 0));
@@ -1891,11 +1895,13 @@ impl Hub {
             .and_then(|c| c.owner.projection_hint());
         // Read before the build, so a change that lands during it is seen on the next pass.
         let chat_rev = self.chat_revision();
-        // Chat threads change without the Host's revision moving: a chat event rebuilds at the
-        // next tick (coalesced), and the timer is the fallback.
+        let agent_rev = lomi_terminal::agent_revision();
+        // Chat threads and terminal agent signals change without the Host's revision moving:
+        // they rebuild at the next tick (coalesced), and the timer is the fallback.
         if dir.built.elapsed() < DIRECTORY_EVERY
             && (hint.is_none() || hint == dir.hint)
             && chat_rev == dir.chat_rev
+            && agent_rev == dir.agent_rev
         {
             return;
         }
@@ -1908,6 +1914,7 @@ impl Hub {
         dir.built = Instant::now();
         dir.hint = hint;
         dir.chat_rev = chat_rev;
+        dir.agent_rev = agent_rev;
         for ws in &now {
             if dir.last.iter().all(|old| old != ws) {
                 dir.seq += 1;
@@ -2293,6 +2300,15 @@ fn build_directory(ctx: &Ctx, view: &View) -> Vec<DirectoryWorkspace> {
                         .zip(coordinator.as_ref())
                         .and_then(|(s, c)| c.terminals.stats(s.session_id).ok())
                         .map_or(0, |st| st.last_activity_ms),
+                    // Same right as reading the terminal's grid.
+                    agent: pane
+                        .session
+                        .as_ref()
+                        .zip(coordinator.as_ref())
+                        .filter(|_| capabilities.contains(Capability::TerminalObserve))
+                        .and_then(|(s, c)| {
+                            remote_usage::terminal_agent(&c.terminals, s.session_id)
+                        }),
                 });
             }
         }

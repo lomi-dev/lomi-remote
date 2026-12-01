@@ -1,6 +1,8 @@
 //! Experimental authoritative terminal state. Snapshots never replay bytes or reset the parser.
 mod cwd;
+mod signals;
 mod wire;
+pub use signals::AgentSignals;
 pub use wire::Update;
 
 use alacritty_terminal::{
@@ -123,6 +125,7 @@ pub struct TerminalState {
     parser: Processor,
     cwd_parser: cwd::Osc7Parser,
     working_directory: Option<String>,
+    agent: AgentSignals,
     listener: HostEventListener,
     sequence: u64,
     offset: u64,
@@ -173,6 +176,7 @@ impl TerminalState {
             parser: Processor::new(),
             cwd_parser: cwd::Osc7Parser::default(),
             working_directory: None,
+            agent: AgentSignals::default(),
             listener,
             sequence: 0,
             offset: 0,
@@ -226,6 +230,9 @@ impl TerminalState {
         if let Some(path) = self.cwd_parser.advance(bytes) {
             self.working_directory = Some(path);
         }
+        for report in self.cwd_parser.signals.drain(..) {
+            self.agent.observe(&report);
+        }
         self.parser.advance(&mut self.term, bytes);
         self.sequence = sequence;
         self.offset = offset;
@@ -239,6 +246,16 @@ impl TerminalState {
     /// one. This advisory metadata never changes the terminal grid or authority.
     pub fn working_directory(&self) -> Option<&str> {
         self.working_directory.as_deref()
+    }
+    /// The CLI activity reports seen in the output (OSC 7501, 9 and 777).
+    pub fn agent_signals(&self) -> &AgentSignals {
+        &self.agent
+    }
+    /// The title starts with a spinner frame: the CLI says it is working.
+    pub fn agent_busy(&self) -> bool {
+        self.term
+            .checkpoint_title()
+            .is_some_and(signals::title_busy)
     }
     /// The owner must schedule this monotonic deadline even when the PTY is
     /// idle. Taking an observer snapshot must never flush the parser itself.

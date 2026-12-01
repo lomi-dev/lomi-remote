@@ -930,6 +930,29 @@ pub struct DirectoryTerminal {
     /// Unix milliseconds of the last output or input, rounded to 1 s; 0 while there is no live
     /// session.
     pub last_activity_at: u64,
+    /// The CLI running in the terminal and what it reports through OSC, for devices with
+    /// `terminal.observe`; `None` without either. Absent in older cached directories.
+    #[serde(default)]
+    pub agent: Option<DirectoryAgent>,
+}
+/// A CLI agent in a Host terminal: its identity (foreground process) and its raw activity
+/// reports, which clients parse as they parse the same sequences in a local terminal. No
+/// notification text: only counters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryAgent {
+    /// The recognized CLI in the foreground.
+    pub cli: Option<crate::CliId>,
+    /// The title starts with a spinner frame.
+    pub busy: bool,
+    /// The last OSC 7501 body (`state=...`) from the foreground CLI.
+    pub status: Option<DisplayText>,
+    /// The last OSC 9;4 or Lomi OSC 777 body from the foreground CLI, OSC number first.
+    pub signal: Option<DisplayText>,
+    /// Counts `signal` reports (wrapping).
+    pub signal_seq: u32,
+    /// Counts freeform OSC 9 notifications (wrapping).
+    pub notices: u32,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum DirectoryChatState {
@@ -1704,9 +1727,29 @@ mod tests {
                 state: PaneState::Running,
                 session_epoch: Some(SessionEpoch::try_from(id(U)).unwrap()),
                 last_activity_at: 1_700_000_000_000,
+                agent: Some(DirectoryAgent {
+                    cli: Some(crate::CliId::Codex),
+                    busy: true,
+                    status: Some(text("state=working:app=codex")),
+                    signal: Some(text("9;4;1;50")),
+                    signal_seq: 3,
+                    notices: u32::MAX,
+                }),
             }],
             chats: Vec::new(),
         };
+        let json = serde_json::to_value(&ws.terminals[0]).unwrap();
+        assert_eq!(json["agent"]["cli"], "codex");
+        assert_eq!(json["agent"]["signalSeq"], 3);
+        // A cached directory written before agents existed still reads.
+        let mut old = json.clone();
+        old.as_object_mut().unwrap().remove("agent");
+        assert_eq!(
+            serde_json::from_value::<DirectoryTerminal>(old)
+                .unwrap()
+                .agent,
+            None
+        );
         for m in [
             DirectoryMessage::Snapshot(DirectorySnapshot {
                 seq: 0,

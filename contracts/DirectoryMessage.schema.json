@@ -76,6 +76,28 @@
       },
       "type": "string"
     },
+    "CliId": {
+      "description": "A CLI agent the Host can recognize in a terminal or run for a chat.",
+      "enum": [
+        "codex",
+        "agy",
+        "cursor",
+        "claude",
+        "gemini",
+        "copilot",
+        "opencode",
+        "openclaw",
+        "hermes",
+        "pi",
+        "kilo",
+        "qwen",
+        "kiro",
+        "vibe",
+        "kimi",
+        "grok"
+      ],
+      "type": "string"
+    },
     "DecimalU64": {
       "maxLength": 20,
       "not": {
@@ -112,6 +134,66 @@
         "listener",
         "port",
         "addresses"
+      ],
+      "type": "object"
+    },
+    "DirectoryAgent": {
+      "description": "A CLI agent in a Host terminal: its identity (foreground process) and its raw activity\nreports, which clients parse as they parse the same sequences in a local terminal. No\nnotification text: only counters.",
+      "properties": {
+        "busy": {
+          "description": "The title starts with a spinner frame.",
+          "type": "boolean"
+        },
+        "cli": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CliId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The recognized CLI in the foreground."
+        },
+        "notices": {
+          "description": "Counts freeform OSC 9 notifications (wrapping).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "signal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DisplayText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last OSC 9;4 or Lomi OSC 777 body from the foreground CLI, OSC number first."
+        },
+        "signalSeq": {
+          "description": "Counts `signal` reports (wrapping).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DisplayText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last OSC 7501 body (`state=...`) from the foreground CLI."
+        }
+      },
+      "required": [
+        "busy",
+        "signalSeq",
+        "notices"
       ],
       "type": "object"
     },
@@ -342,6 +424,18 @@
     },
     "DirectoryTerminal": {
       "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectoryAgent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The CLI running in the terminal and what it reports through OSC, for devices with\n`terminal.observe`; `None` without either. Absent in older cached directories."
+        },
         "lastActivityAt": {
           "description": "Unix milliseconds of the last output or input, rounded to 1 s; 0 while there is no live\nsession.",
           "format": "uint64",

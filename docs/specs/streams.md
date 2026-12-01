@@ -35,16 +35,26 @@ removing a whole workspace entry, so the device needs no diff logic. A `Snapshot
   depth at most 16), `terminals`, `chats`.
 - `terminals[]`: `paneId`, `tabId`, `title`, `state`, `sessionEpoch` (none without a live
   session), `lastActivityAt` (Unix ms of last input or output, rounded to 1 s, 0 without a
-  live session).
+  live session), `agent` (only with `terminal.observe`; none for a plain shell): `cli` (the
+  recognized foreground CLI, as `cli.usage` finds it), `busy` (the title starts with a braille
+  spinner frame), `status` (last OSC 7501 body), `signal` (last OSC 9;4 or
+  `777;notify;Lomi;claude;*` body, OSC number first), `signalSeq` and `notices` (wrapping
+  counters of `signal` reports and of freeform OSC 9 notifications, whose text is never
+  kept). The Host scans the PTY output for them (`lomi-terminal-state` `AgentSignals`);
+  `status` and `signal` are dropped once the process group that wrote them leaves the
+  foreground. Clients parse them as they parse the same sequences in a local terminal and
+  turn counter changes (never the first values seen) into notifications.
 - `chats[]`: `threadId`, `title`, `provider`, `model`, `mode`, `state` (`Idle|Generating|Error`;
   `Error` = last reply failed), `lastActivityAt`. Most recently active first, at most 50 per
   workspace (`DIRECTORY_CHATS`). So the session list renders without opening a stream.
-- Rebuilt at the 250 ms housekeeping tick when the Host projection revision or the chat
-  revision moved, otherwise every 2 s (`DIRECTORY_EVERY`). A device that does not read it
+- Rebuilt at the 250 ms housekeeping tick when the Host projection revision, the chat
+  revision or the terminal agent revision (`lomi_terminal::agent_revision`) moved, otherwise
+  every 2 s (`DIRECTORY_EVERY`). A device that does not read it
   (8 queued messages) later receives the whole difference.
 
 **Core cache.** `directory.applyHostDirectory` stores the chats and terminals of each cached
-workspace (skipped if the workspace epoch differs); `directory.snapshot` returns them as
+workspace (skipped if the workspace epoch differs; terminal `agent` is not kept);
+`directory.snapshot` returns them as
 `workspaces[].chats` and `.terminals`; the sealed blob keeps them (optional keys, no version
 bump). Metadata only, never content. Cached directories are shown before any tunnel exists.
 

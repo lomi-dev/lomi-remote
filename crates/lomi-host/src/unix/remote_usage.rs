@@ -9,8 +9,9 @@ use lomi_cli_usage::{
 };
 use lomi_remote_protocol::{
     CliId, CliUsageReport, CliUsageResult, CliUsageStatus, CliUsageWindow, DecimalU64, ErrorCode,
-    RemoteError, TerminalSessionId, UsageAccountKey, UsagePermille,
+    PaneId, RemoteError, TerminalSessionId, UsageAccountKey, UsagePermille,
     rpc::{BoundedList, DisplayText, TerminalLayout, WorkspaceState},
+    tunnel::DirectoryAgent,
 };
 use lomi_terminal::TerminalService;
 use std::{
@@ -24,7 +25,7 @@ const MAX_REPORTS: usize = 64;
 /// Terminal targets are `terminal:<index into sessions>`; chat targets `chat:<cli>`, pid 0.
 struct HostTargets {
     terminals: Arc<TerminalService>,
-    sessions: Vec<TerminalSessionId>,
+    sessions: Vec<(PaneId, TerminalSessionId)>,
 }
 
 impl HostTargets {
@@ -38,7 +39,7 @@ impl UsageTargets for HostTargets {
         id.strip_prefix("terminal:")
             .and_then(|index| index.parse::<usize>().ok())
             .and_then(|index| self.sessions.get(index))
-            .is_some_and(|session| self.cli_in(*session) == Some(process))
+            .is_some_and(|(_, session)| self.cli_in(*session) == Some(process))
     }
     fn chat_executable(&self, cli: TitleCli) -> Option<PathBuf> {
         lomi_chat::cli_bin::resolve(wire(&cli)?.as_str())
@@ -56,13 +57,13 @@ fn convert<T: serde::Serialize, U: serde::de::DeserializeOwned>(value: &T) -> Op
     serde_json::from_value(serde_json::to_value(value).ok()?).ok()
 }
 
-fn sessions(state: &WorkspaceState) -> Vec<TerminalSessionId> {
+fn sessions(state: &WorkspaceState) -> Vec<(PaneId, TerminalSessionId)> {
     let mut found = Vec::new();
     let mut pending: Vec<&TerminalLayout> = state.tabs.0.iter().map(|tab| &tab.layout).collect();
     while let Some(node) = pending.pop() {
         match node {
             TerminalLayout::Pane { pane } => {
-                found.extend(pane.session.as_ref().map(|s| s.session_id))
+                found.extend(pane.session.as_ref().map(|s| (pane.pane_id, s.session_id)))
             }
             TerminalLayout::Split { first, second, .. } => pending.extend([&**first, &**second]),
         }
@@ -82,7 +83,7 @@ fn targets(
         sessions: sessions(state),
     };
     let mut list = Vec::new();
-    for (index, session) in host.sessions.iter().enumerate() {
+    for (index, (_, session)) in host.sessions.iter().enumerate() {
         if let Some(process) = host.cli_in(*session) {
             list.push(UsageTarget {
                 id: format!("terminal:{index}"),
@@ -107,6 +108,39 @@ fn targets(
     (Arc::new(host), list)
 }
 
+/// The directory's view of a terminal's CLI: the recognized foreground CLI (as `cli.usage`
+/// finds it) and the OSC reports the session kept. `None` when there is neither.
+pub(super) fn terminal_agent(
+    terminals: &TerminalService,
+    session: TerminalSessionId,
+) -> Option<DirectoryAgent> {
+    let context = terminals.agent(session).ok()?;
+    let cli = context
+        .foreground_group
+        .and_then(process_in_group)
+        .and_then(|process| convert(&process.cli));
+    agent_entry(cli, context)
+}
+
+fn agent_entry(cli: Option<CliId>, context: lomi_terminal::AgentContext) -> Option<DirectoryAgent> {
+    let signals = context.signals;
+    let text = |value: Option<String>| value.and_then(|v| DisplayText::try_from(v).ok());
+    let agent = DirectoryAgent {
+        cli,
+        busy: context.busy,
+        status: text(signals.status),
+        signal: text(signals.signal),
+        signal_seq: signals.signal_seq,
+        notices: signals.notices,
+    };
+    let idle = agent.cli.is_none()
+        && agent.status.is_none()
+        && agent.signal.is_none()
+        && agent.signal_seq == 0
+        && agent.notices == 0;
+    (!idle).then_some(agent)
+}
+
 fn decimal(value: Option<i64>) -> Option<DecimalU64> {
     u64::try_from(value?).ok().map(DecimalU64)
 }
@@ -114,7 +148,7 @@ fn text(value: Option<String>) -> Option<DisplayText> {
     DisplayText::try_from(value?).ok()
 }
 
-fn report(entry: UsageEntry) -> Option<CliUsageReport> {
+fn report(entry: UsageEntry, pane_id: Option<PaneId>) -> Option<CliUsageReport> {
     let windows = entry
         .windows
         .into_iter()
@@ -148,6 +182,7 @@ fn report(entry: UsageEntry) -> Option<CliUsageReport> {
         updated_ms: decimal(entry.updated_at),
         retry_at_ms: decimal(entry.retry_at),
         message: text(entry.message),
+        pane_id,
     })
 }
 
@@ -177,6 +212,7 @@ pub(super) fn execute(
     deadline: Instant,
 ) -> Result<CliUsageResult, RemoteError> {
     let (handle, usage) = runtime().ok_or_else(|| fault(ErrorCode::ServiceUnavailable))?;
+    let panes: Vec<PaneId> = sessions(state).into_iter().map(|(pane, _)| pane).collect();
     let (owner, list) = targets(terminals, state, chats);
     let (reply, answer) = std::sync::mpsc::sync_channel(1);
     handle.spawn(async move {
@@ -189,7 +225,18 @@ pub(super) fn execute(
         .map_err(|_| fault(ErrorCode::InvalidArgument))?
         .entries;
     Ok(CliUsageResult {
-        reports: BoundedList(entries.into_iter().filter_map(report).collect()),
+        reports: BoundedList(
+            entries
+                .into_iter()
+                .filter_map(|entry| {
+                    let pane = entry
+                        .id
+                        .strip_prefix("terminal:")
+                        .and_then(|index| panes.get(index.parse::<usize>().ok()?).copied());
+                    report(entry, pane)
+                })
+                .collect(),
+        ),
     })
 }
 
@@ -222,7 +269,7 @@ mod tests {
 
     #[test]
     fn reports_carry_remaining_permille_and_nothing_private() {
-        let report = report(entry(TitleCli::Claude, Some(42.36))).unwrap();
+        let report = report(entry(TitleCli::Claude, Some(42.36)), None).unwrap();
         assert_eq!(report.cli, CliId::Claude);
         assert_eq!(
             report.windows.0[0].remaining_permille,
@@ -236,13 +283,48 @@ mod tests {
         assert!(report.retry_at_ms.is_none() && report.message.is_none());
         let wire = serde_json::to_value(&report).unwrap();
         assert!(wire.get("source").is_none() && wire.get("process").is_none());
-        let clamped = super::report(entry(TitleCli::Codex, Some(130.0))).unwrap();
+        let clamped = super::report(entry(TitleCli::Codex, Some(130.0)), None).unwrap();
         assert_eq!(
             clamped.windows.0[0].remaining_permille,
             Some(UsagePermille(1000))
         );
-        let unknown = super::report(entry(TitleCli::Codex, Some(f64::NAN))).unwrap();
+        let unknown = super::report(entry(TitleCli::Codex, Some(f64::NAN)), None).unwrap();
         assert_eq!(unknown.windows.0[0].remaining_permille, None);
+    }
+
+    #[test]
+    fn terminal_agents_carry_cli_and_reports_and_drop_idle_shells() {
+        assert_eq!(
+            agent_entry(None, lomi_terminal::AgentContext::default()),
+            None
+        );
+        let context = lomi_terminal::AgentContext {
+            busy: true,
+            signals: lomi_terminal::AgentSignals {
+                status: Some("state=blocked:app=codex:kind=question".into()),
+                notices: 2,
+                ..Default::default()
+            },
+            foreground_group: None,
+        };
+        let agent = agent_entry(Some(CliId::Codex), context).unwrap();
+        let wire = serde_json::to_value(&agent).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"cli": "codex", "busy": true,
+                "status": "state=blocked:app=codex:kind=question", "signal": null,
+                "signalSeq": 0, "notices": 2})
+        );
+        // Counters alone keep the entry: a notification after the CLI left still counts.
+        let signals = lomi_terminal::AgentSignals {
+            notices: 1,
+            ..Default::default()
+        };
+        let context = lomi_terminal::AgentContext {
+            signals,
+            ..Default::default()
+        };
+        assert!(agent_entry(None, context).is_some());
     }
 
     #[test]

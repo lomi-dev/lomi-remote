@@ -436,6 +436,11 @@ impl Directory {
         }
         let mut set =
             |w: &mut Workspace, chats: Vec<DirectoryChat>, terminals: Vec<DirectoryTerminal>| {
+                // Live agent state stays in the tunnel view; the stored list keeps metadata.
+                let terminals: Vec<_> = terminals
+                    .into_iter()
+                    .map(|t| DirectoryTerminal { agent: None, ..t })
+                    .collect();
                 changed |= w.chats != chats || w.terminals != terminals;
                 w.chats = chats;
                 w.terminals = terminals;
