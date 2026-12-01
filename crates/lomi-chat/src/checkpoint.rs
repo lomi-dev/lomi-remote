@@ -87,6 +87,20 @@ fn shadow_limit() -> usize {
 struct Repo {
     top: PathBuf,
     git_dir: Option<PathBuf>,
+    /// The thread folder below `top` as a "/"-terminated path; checkpoints, diffs and
+    /// undo never leave it. `None` when the folder is the work tree itself.
+    prefix: Option<String>,
+}
+
+impl Repo {
+    /// Pathspec arguments limiting a command to the thread folder.
+    fn scope(&self) -> Vec<String> {
+        self.prefix.iter().cloned().collect()
+    }
+
+    fn contains(&self, path: &str) -> bool {
+        self.prefix.as_ref().is_none_or(|p| path.starts_with(p.as_str()))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +137,11 @@ pub struct UndoReport {
     pub skipped: Vec<String>,
 }
 
+#[cfg(not(windows))]
+const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+#[cfg(windows)]
+const NO_HOOKS: &str = "core.hooksPath=NUL";
+
 fn command(dir: &Path) -> Command {
     command_with(dir, true)
 }
@@ -134,10 +153,15 @@ fn command_with(dir: &Path, literal: bool) -> Command {
         c.arg("--literal-pathspecs");
     }
     c.args([
+        "--no-replace-objects",
         "--no-pager",
         "--no-optional-locks",
         "-c",
         "core.fsmonitor=false",
+        "-c",
+        // Repository hooks (reference-transaction, core.hooksPath) would run as the user
+        // outside the agent's sandbox.
+        NO_HOOKS,
         "-c",
         "gc.auto=0",
         "-c",
@@ -244,21 +268,33 @@ fn git_text(repo: &Repo, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
-/// `None` when `cwd` is not inside a git work tree.
-fn toplevel(cwd: &Path) -> Result<Option<PathBuf>, String> {
-    let out = exec(command(cwd).args(["rev-parse", "--show-toplevel"]))?;
+/// The work tree containing `cwd` and `cwd` below it (`None` at the top); `None`
+/// when `cwd` is not inside a git work tree.
+fn toplevel(cwd: &Path) -> Result<Option<(PathBuf, Option<String>)>, String> {
+    let out = exec(command(cwd).args(["rev-parse", "--show-toplevel", "--show-prefix"]))?;
     if !out.status.success() {
         return Ok(None);
     }
     let s = String::from_utf8_lossy(&out.stdout);
-    Ok(Some(PathBuf::from(s.trim_end_matches(['\n', '\r']))))
+    let mut lines = s.split('\n');
+    let top = PathBuf::from(lines.next().unwrap_or_default().trim_end_matches('\r'));
+    let prefix = lines
+        .next()
+        .map(|p| p.trim_end_matches('\r'))
+        .filter(|p| !p.is_empty())
+        .map(String::from);
+    Ok(Some((top, prefix)))
 }
 
 /// The git work tree containing `cwd`, else the shadow repo of `cwd` (created
 /// only when `create`). `None` when neither applies.
 fn resolve(cwd: &Path, create: bool) -> Result<Option<Repo>, String> {
-    if let Some(top) = toplevel(cwd)? {
-        return Ok(Some(Repo { top, git_dir: None }));
+    if let Some((top, prefix)) = toplevel(cwd)? {
+        return Ok(Some(Repo {
+            top,
+            git_dir: None,
+            prefix,
+        }));
     }
     let Some(root) = shadow_root() else {
         return Ok(None);
@@ -277,6 +313,13 @@ fn resolve(cwd: &Path, create: bool) -> Result<Option<Repo>, String> {
         }
         std::fs::create_dir_all(&git_dir)
             .map_err(|e| format!("failed to create the checkpoint store: {e}"))?;
+        // Snapshots hold copies of the user's files: keep them private whatever the umask.
+        #[cfg(unix)]
+        for d in [git_dir.parent().unwrap_or(&root), &git_dir] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("failed to protect the checkpoint store: {e}"))?;
+        }
         ok(command(&git_dir).args(["init", "-q", "--bare"]))?;
         ok(command(&git_dir).args(["config", "core.bare", "false"]))?;
         std::fs::create_dir_all(git_dir.join("info"))
@@ -292,6 +335,7 @@ fn resolve(cwd: &Path, create: bool) -> Result<Option<Repo>, String> {
     Ok(Some(Repo {
         top,
         git_dir: Some(git_dir),
+        prefix: None,
     }))
 }
 
@@ -340,15 +384,19 @@ fn validate_rel(path: &str) -> Result<(), String> {
 /// planted it in `.git/config`, so Lomi then takes no checkpoints. Global and
 /// system filters (e.g. Git LFS) belong to the user and stay allowed.
 fn has_filters(top: &Repo) -> Result<bool, String> {
+    // Not `--local`: that misses `config.worktree`. The scope column tells the user's
+    // global and system filters apart from the repository's own.
     let out = exec(cmd(top).args([
         "config",
-        "--local",
+        "--show-scope",
         "--includes",
         "--get-regexp",
         r"^filter\.",
     ]))?;
     match out.status.code() {
-        Some(0) => Ok(!out.stdout.is_empty()),
+        Some(0) => Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .any(|l| l.starts_with("local") || l.starts_with("worktree") || l.starts_with("command"))),
         Some(1) => Ok(false), // no match
         _ => Err("failed to read the git config".to_string()),
     }
@@ -402,8 +450,13 @@ fn write_tree(top: &Repo, skip: &[String]) -> Result<(String, Option<String>), S
             return Err("This folder is too large to snapshot for undo (over 200 MB).".to_string());
         }
     }
+    // Only the thread folder is added: the rest of the tree stays as HEAD has it.
+    let scope = top.scope();
     if skip.is_empty() {
-        with_index(&["add", "-A"])?;
+        ok(cmd(top)
+            .args(["add", "-A", "--"])
+            .args(&scope)
+            .env("GIT_INDEX_FILE", &index))?;
     } else {
         // `git add` aborts on an embedded repository without commits, so exclude them.
         let specs: Vec<String> = skip
@@ -411,7 +464,8 @@ fn write_tree(top: &Repo, skip: &[String]) -> Result<(String, Option<String>), S
             .map(|k| format!(":(exclude,literal){k}"))
             .collect();
         ok(cmd_with(top, false)
-            .args(["add", "-A", "--", "."])
+            .args(["add", "-A", "--"])
+            .arg(top.prefix.as_ref().map_or(".".into(), |p| format!(":(literal){p}")))
             .args(&specs)
             .env("GIT_INDEX_FILE", &index))?;
     }
@@ -541,6 +595,7 @@ fn sub_repo(top: &Repo, key: &str) -> Result<Repo, String> {
     Ok(Repo {
         top: dir,
         git_dir: None,
+        prefix: None,
     })
 }
 
@@ -610,9 +665,8 @@ pub fn snapshot_tree(cwd: &Path) -> Result<Option<String>, String> {
 fn name_status(top: &Repo, from: &str, to: &str) -> Result<Vec<(String, ChangeStatus)>, String> {
     validate_ish(from)?;
     validate_ish(to)?;
-    let out = git(
-        top,
-        &[
+    let out = ok(cmd(top)
+        .args([
             "diff",
             "--no-ext-diff",
             "--no-textconv",
@@ -622,8 +676,8 @@ fn name_status(top: &Repo, from: &str, to: &str) -> Result<Vec<(String, ChangeSt
             from,
             to,
             "--",
-        ],
-    )?;
+        ])
+        .args(top.scope()))?;
     let text = String::from_utf8_lossy(&out);
     let mut tokens = text.split('\0').filter(|t| !t.is_empty());
     let mut result = Vec::new();
@@ -664,9 +718,8 @@ pub fn changes(cwd: &Path, from: &str, to: &str) -> Result<Vec<FileChange>, Stri
 
 fn changes_in(top: &Repo, from: &str, to: &str) -> Result<Vec<FileChange>, String> {
     let statuses = name_status(top, from, to)?;
-    let out = git(
-        top,
-        &[
+    let out = ok(cmd(top)
+        .args([
             "diff",
             "--no-ext-diff",
             "--no-textconv",
@@ -676,8 +729,8 @@ fn changes_in(top: &Repo, from: &str, to: &str) -> Result<Vec<FileChange>, Strin
             from,
             to,
             "--",
-        ],
-    )?;
+        ])
+        .args(top.scope()))?;
     let mut stats: HashMap<String, (u32, u32, bool)> = HashMap::new();
     for rec in String::from_utf8_lossy(&out).split('\0') {
         let mut p = rec.splitn(3, '\t');
@@ -717,6 +770,9 @@ pub fn file_diff(cwd: &Path, from: &str, to: &str, path: &str) -> Result<String,
     };
     validate_rel(&path)?;
     let top = sub_repo(&top, key)?;
+    if !top.contains(&path) {
+        return Err(format!("path is outside the folder: {path:?}"));
+    }
     let path = path.as_str();
     let mut child = cmd(&top)
         .args([
@@ -788,19 +844,35 @@ enum Current {
     Unsafe,
 }
 
-fn current_state(top: &Repo, path: &str) -> Result<Current, String> {
+#[cfg(unix)]
+fn linked(m: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    m.nlink() > 1
+}
+
+#[cfg(not(unix))]
+fn linked(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// Whether a parent directory of `path` below `top` is a symlink.
+fn parent_is_link(top: &Path, path: &str) -> bool {
     let mut dir = PathBuf::new();
     let parts: Vec<_> = Path::new(path).components().collect();
-    for part in &parts[..parts.len() - 1] {
+    parts[..parts.len().saturating_sub(1)].iter().any(|part| {
         dir.push(part);
-        if let Ok(m) = std::fs::symlink_metadata(top.top.join(&dir))
-            && m.file_type().is_symlink()
-        {
-            return Ok(Current::Unsafe);
-        }
+        std::fs::symlink_metadata(top.join(&dir)).is_ok_and(|m| m.file_type().is_symlink())
+    })
+}
+
+fn current_state(top: &Repo, path: &str) -> Result<Current, String> {
+    if parent_is_link(&top.top, path) {
+        return Ok(Current::Unsafe);
     }
     match std::fs::symlink_metadata(top.top.join(path)) {
         Err(_) => Ok(Current::Absent),
+        // A second name would make the restore write through to a file outside the work tree.
+        Ok(m) if m.is_file() && linked(&m) => Ok(Current::Unsafe),
         Ok(m) if m.is_file() => Ok(Current::Blob(git_text(top, &["hash-object", "--", path])?)),
         Ok(_) => Ok(Current::Unsafe),
     }
@@ -909,7 +981,7 @@ fn undo_in(
         return Err("the repository defines content filters; undo is unavailable".into());
     }
     let mut paths = name_status(&top, before, after)?;
-    paths.retain(|(p, _)| !gitlinks.contains(p));
+    paths.retain(|(p, _)| !gitlinks.contains(p) && top.contains(p));
     if let Some(only) = only {
         paths.retain(|(p, _)| only.contains(p));
     }
@@ -1004,20 +1076,27 @@ fn restore_path(top: &Repo, path: &str, mode: &str, sha: &str) -> Result<(), Str
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent).map_err(fail)?;
     }
-    std::fs::write(&full, blob).map_err(fail)?;
+    // Checked again right before the write: the plan may be stale. Writing a new file and
+    // renaming it over the path never follows a link at the path or shares an inode.
+    if parent_is_link(&top.top, path) {
+        return Err(format!("failed to restore {path}: a parent is a link"));
+    }
+    let dir = full.parent().unwrap_or(&top.top);
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(fail)?;
+    std::io::Write::write_all(&mut tmp, &blob).map_err(fail)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let perms = std::fs::metadata(&full).map_err(fail)?.permissions();
-        let bits = if mode == "100755" {
-            perms.mode() | 0o111
-        } else {
-            perms.mode() & !0o111
+        let old = std::fs::metadata(&full).ok().map(|m| m.permissions().mode());
+        let bits = match (mode, old) {
+            ("100755", old) => old.unwrap_or(0o644) | 0o111,
+            (_, old) => old.unwrap_or(0o644) & !0o111,
         };
-        std::fs::set_permissions(&full, std::fs::Permissions::from_mode(bits)).map_err(fail)?;
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(bits)).map_err(fail)?;
     }
     #[cfg(not(unix))]
     let _ = mode;
+    tmp.persist(&full).map_err(|e| fail(e.error))?;
     Ok(())
 }
 
@@ -1368,11 +1447,15 @@ mod tests {
         }
         let dir = repo(true);
         let p = dir.path();
+        fs::create_dir(p.join("sub")).unwrap();
+        fs::write(p.join("sub/s.txt"), "s\n").unwrap();
         let before = capture(p, R1).unwrap().unwrap();
         fs::write(p.join("new.txt"), "n\n").unwrap();
         fs::write(p.join("a.txt"), "agent\n").unwrap();
+        fs::write(p.join("sub/s.txt"), "agent\n").unwrap();
         let after = capture(p, R2).unwrap().unwrap();
-        // A read-only root makes the delete of new.txt fail; a.txt must still be restored.
+        // A read-only root makes the delete of new.txt and the restore of a.txt (written
+        // through a temporary file next to it) fail; sub/s.txt must still be restored.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1380,8 +1463,10 @@ mod tests {
             let report = undo(p, &before, &after, None);
             fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
             let report = report.unwrap();
-            assert_eq!(report.skipped, vec!["new.txt"]);
-            assert_eq!(report.restored, vec!["a.txt"]);
+            let mut skipped = report.skipped.clone();
+            skipped.sort();
+            assert_eq!(skipped, vec!["a.txt", "new.txt"]);
+            assert_eq!(report.restored, vec!["sub/s.txt"]);
         }
     }
 
@@ -1664,3 +1749,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod audit_regressions;
