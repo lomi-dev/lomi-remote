@@ -174,6 +174,25 @@ pub fn save_with_phase(
     }
 }
 
+/// `.git` (or its Windows 8.3 alias) is never writable from the editor: its
+/// config can name programs that Git runs on the next command.
+fn is_git_path(path: &Path) -> bool {
+    path.components().any(|part| {
+        let part: String = part
+            .as_os_str()
+            .to_string_lossy()
+            .chars()
+            .flat_map(char::to_uppercase)
+            .flat_map(char::to_lowercase)
+            .collect();
+        part == ".git" || part.starts_with("git~")
+    })
+}
+
+fn protected_path() -> NativeFileError {
+    NativeFileError::unsupported("PROTECTED_PATH: Git metadata cannot be saved from the editor.")
+}
+
 fn save_file(
     request: NativeSaveFile,
     content: &str,
@@ -186,6 +205,9 @@ fn save_file(
     } else {
         resolve(&request.root, &request.relative)?
     };
+    if is_git_path(Path::new(&relative)) || is_git_path(path.strip_prefix(&root).unwrap_or(&path)) {
+        return Err(protected_path());
+    }
     check(NativeFileCheckPhase::Progress)?;
     let target = if no_follow {
         LocalNativeFile::open_no_follow(&path)
@@ -198,6 +220,9 @@ fn save_file(
         return Err(NativeFileError::unsupported(
             "This symbolic link points outside the project.",
         ));
+    }
+    if is_git_path(target.path().strip_prefix(&root).unwrap_or(target.path())) {
+        return Err(protected_path());
     }
     if target.path() != path {
         return Err(NativeFileError::conflict(
@@ -249,6 +274,9 @@ fn save_new_inner(
 ) -> Result<NativeSaveResult, NativeFileError> {
     check(NativeFileCheckPhase::Progress)?;
     let path = resolve_new_path(&request.absolute_path)?;
+    if is_git_path(&path) {
+        return Err(protected_path());
+    }
     check(NativeFileCheckPhase::Progress)?;
     let target = LocalNativeFile::open(&path).map_err(read_error)?;
     for file in &request.open_files {
@@ -598,5 +626,48 @@ fn publish_failure(error: LocalNativeFilePublishError<NativeFileError>) -> Nativ
             NativeFileErrorKind::Uncertain,
             "The file was replaced, but durable completion could not be confirmed. Check the disk version before saving again.",
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn save_to(root: &Path, relative: &str) -> NativeFileError {
+        save(
+            NativeSaveRequest::File(NativeSaveFile {
+                root: root.to_str().unwrap().into(),
+                relative: relative.into(),
+                expected_revision: "x".into(),
+            }),
+            "[core]\n fsmonitor = x\n",
+            || Ok(()),
+        )
+        .unwrap_err()
+    }
+
+    #[test]
+    fn git_metadata_is_not_writable() {
+        let dir = std::env::temp_dir().join(format!("lomi-git-guard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::write(dir.join(".git/config"), "[core]\n").unwrap();
+        fs::write(dir.join("ok.txt"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(".git/config", dir.join("link")).unwrap();
+        assert!(
+            save_to(&dir, ".git/config")
+                .message
+                .starts_with("PROTECTED_PATH")
+        );
+        #[cfg(unix)]
+        assert!(save_to(&dir, "link").message.starts_with("PROTECTED_PATH"));
+        assert!(
+            !save_to(&dir, "ok.txt")
+                .message
+                .starts_with("PROTECTED_PATH")
+        );
+        assert!(is_git_path(Path::new("a/.GIT/config")) && is_git_path(Path::new("GIT~1/config")));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
