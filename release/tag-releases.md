@@ -206,6 +206,13 @@ The detached
 `.sig` is optional audit evidence. Old cached indexes keep referring to their
 existing metadata.
 
+The Linux bootstrap Ed25519 signature adds no trust independent of the first
+stage: the preflight embeds the expected key digest and manifest text, so
+whoever can change the first stage can change the pin as well. The real anchor
+is the integrity of the stage-1 `install.sh` (TLS, the gateway and the index
+key). Treat the bootstrap key as custody cost, not as a second factor (audit
+2026-12, H2-9).
+
 ## Stable download gateway
 
 `release/gateway/worker.mjs` is deployed as `lomi-remote-release-gateway` on
