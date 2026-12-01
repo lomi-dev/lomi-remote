@@ -61,9 +61,9 @@ Admission after message 3, first match wins:
 4. Valid grant: welcome. Control only if control was confirmed on the Host and the account
    ceiling allows it.
 5. New device, store full: refuse, owner notice.
-6. New device, mode `auto` (default, `device_mode`): grant stored read-only, welcome at
+6. New device, mode `auto` (opt-in; the default is `confirm`, see `device_mode`): grant stored read-only, welcome at
    read level, owner notice.
-7. New device, mode `confirm`: `ApprovalPending` with the confirmation code and a 120 s
+7. New device, mode `confirm` (default; an owner choice saved earlier wins): `ApprovalPending` with the confirmation code and a 120 s
    deadline; approval stores a grant with control confirmed.
 
 ### D5: read now, control after a typed code

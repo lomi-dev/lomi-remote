@@ -243,7 +243,8 @@ impl HostStore {
         Ok(())
     }
 
-    /// The owner's choice for new devices; `Auto` until one is saved.
+    /// The owner's choice for new devices; `Confirm` until one is saved. Only an explicit
+    /// owner choice is stored, so a Host that never chose gets the safe default (audit H4-1).
     pub fn device_mode(&self) -> Result<lomi_remote_protocol::ipc::LocalDeviceMode> {
         let value: Option<String> = self
             .db
@@ -253,7 +254,7 @@ impl HostStore {
                 |row| row.get(0),
             )
             .optional()?;
-        value.map_or(Ok(lomi_remote_protocol::ipc::LocalDeviceMode::Auto), |v| {
+        value.map_or(Ok(lomi_remote_protocol::ipc::LocalDeviceMode::Confirm), |v| {
             serde_json::from_str(&v).map_err(|_| StoreError::Storage)
         })
     }
@@ -382,11 +383,15 @@ mod tests {
     }
 
     #[test]
-    fn device_mode_defaults_to_auto_and_persists() {
+    fn device_mode_defaults_to_confirm_and_keeps_an_explicit_choice() {
         use lomi_remote_protocol::ipc::LocalDeviceMode as M;
         let dir = Dir::new();
         let mut store = open(&dir);
-        assert_eq!(store.device_mode().unwrap(), M::Auto);
+        assert_eq!(store.device_mode().unwrap(), M::Confirm);
+        store.save_device_mode(M::Auto).unwrap();
+        drop(store);
+        let mut store = open(&dir);
+        assert_eq!(store.device_mode().unwrap(), M::Auto, "explicit Auto stays");
         store.save_device_mode(M::Confirm).unwrap();
         drop(store);
         assert_eq!(open(&dir).device_mode().unwrap(), M::Confirm);

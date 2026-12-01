@@ -2523,13 +2523,13 @@ pub(super) fn install(
     let Some(owner) = coordinator.upgrade() else {
         return false;
     };
-    // Default D5 variant 2 (`Auto`); the owner's saved choice wins.
+    // Default `Confirm` (audit H4-1); the owner's saved choice wins.
     let store = owner.owner.store_handle();
     let mode = store
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .device_mode()
-        .map_or(Mode::Auto, Mode::from);
+        .map_or(Mode::Confirm, Mode::from);
     let consent = DeviceConsent::new(store, account, mode);
     if let Ok(fp) = identity.public_bundle().bundle.fingerprint() {
         consent.set_host_fingerprint(fp);

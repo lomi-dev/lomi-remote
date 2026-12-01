@@ -1669,7 +1669,7 @@ fn devices_mode_is_applied_and_persisted() {
         Ok(LocalResult::DeviceMode(m)) => m.mode,
         other => panic!("{other:?}"),
     };
-    assert_eq!(get(&fx), LocalDeviceMode::Auto);
+    assert_eq!(get(&fx), LocalDeviceMode::Auto, "the rig was built with Auto");
     let set = LocalDeviceModeState {
         mode: LocalDeviceMode::Confirm,
     };

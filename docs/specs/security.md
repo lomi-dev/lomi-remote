@@ -33,7 +33,7 @@ stored by the core.
 
 Side channels (frame sizes, timing) are out of scope. In `auto` mode the first binding of a
 device still trusts the account API (a hostile server could register its own device and read);
-`confirm` mode removes that. Read access in `auto` mode is by design (D5). A bug in the shared
+`confirm` mode removes that. Read access in `auto` mode is by design (D5); `confirm` is the default. A bug in the shared
 core affects every client; the answers are core-level tests and fuzzing.
 
 ## Reviews and tests
