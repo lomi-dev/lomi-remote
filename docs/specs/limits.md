@@ -58,7 +58,7 @@ A limit not found in code is not listed.
 | Devices / tunnels per device | 8 / 8 | `lomi-host-http/src/uplink/tunnels.rs:34-35` |
 | Tunnels not yet live / per device | 16 / 4 | `lomi-host-http/src/uplink/tunnels.rs:37,39` |
 | Stored device grants | 16 | `lomi-host-store/src/device_grants.rs:22` |
-| Server confirmation of a grant | 24 h | `lomi-host-store/src/device_grants.rs:24` |
+| Server confirmation of a grant | 1 h | `lomi-host-store/src/device_grants.rs:24` |
 | Open approvals / prompts per hour (per account) | 3 / 10 | `lomi-host/src/unix/tunnel_consent.rs:45-47` |
 | Wrong codes before lockout / window / lockout | 5 / 10 min / 60 s | `lomi-host/src/unix/tunnel_consent.rs:52-54` |
 | Control approval wait | 120 s | `lomi-host/src/unix/tunnel_consent.rs:56` |

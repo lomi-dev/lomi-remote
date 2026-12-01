@@ -47,9 +47,9 @@ fingerprint is element 7 of the prologue.
 
 Pure policy in `crates/lomi-host/src/unix/tunnel_consent.rs`; grants in
 `crates/lomi-host-store/src/device_grants.rs` (at most 16, `MAX_DEVICE_GRANTS`; a grant
-stays valid only while the server confirmed it within 24 h, `SERVER_CONFIRMATION_TTL_MS`).
+stays valid only while the server confirmed it within 1 h, `SERVER_CONFIRMATION_TTL_MS`; a confirmation stamped in the future is invalid).
 A grant has no short term: it lasts until revoked, expired by its authorization deadline,
-or unconfirmed for 24 h.
+or unconfirmed for 1 h.
 
 Admission after message 3, first match wins:
 

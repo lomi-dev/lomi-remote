@@ -20,8 +20,14 @@ control_confirmed_at INTEGER) WITHOUT ROWID;";
 const COLUMNS: &str = "device_key,account_id,device_id,device_name,device_kind,ceiling,granted_at,authorization_expires_at,authorization_epoch,server_confirmed_at,control_confirmed_at";
 
 pub const MAX_DEVICE_GRANTS: usize = 16;
-/// A grant the server has not confirmed for longer than this is invalid.
-pub const SERVER_CONFIRMATION_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+/// A grant the server has not confirmed for longer than this is invalid. The Host re-confirms
+/// listed grants about once a minute while the relay is reachable, so this only bounds how long a
+/// device revoked on the account stays admitted (Direct) while the Host cannot reach the server
+/// (audit X3-3: was 24 h).
+pub const SERVER_CONFIRMATION_TTL_MS: u64 = 60 * 60 * 1000;
+/// A confirmation stamped later than this ahead of the Host clock is a clock jump, not a
+/// confirmation (audit G1-6).
+const CONFIRMATION_FUTURE_SKEW_MS: u64 = 5 * 60 * 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceGrant {
@@ -43,15 +49,18 @@ pub struct DeviceGrant {
 }
 
 impl DeviceGrant {
-    /// Valid while the server confirmed it at most 24 h ago and the device
-    /// authorization deadline (exclusive) is still ahead.
+    /// Valid while the server confirmed it at most [`SERVER_CONFIRMATION_TTL_MS`] ago (not in the
+    /// future beyond a small skew) and the device authorization deadline (exclusive) is ahead.
     pub fn is_valid(&self, now: u64) -> bool {
-        now.saturating_sub(self.server_confirmed_at) <= SERVER_CONFIRMATION_TTL_MS
+        self.server_confirmed_at <= now.saturating_add(CONFIRMATION_FUTURE_SKEW_MS)
+            && now.saturating_sub(self.server_confirmed_at) <= SERVER_CONFIRMATION_TTL_MS
             && now < self.authorization_expires_at
     }
 }
 
-const MAX_TOMBSTONES: i64 = 64;
+/// Only the owner's revokes add tombstones, so this is generous: a mark that is evicted lets the
+/// revoked device come back at read level without a code (audit X3-10: was 64, grants cap at 16).
+const MAX_TOMBSTONES: i64 = 1024;
 fn tombstone_key(device_key: &[u8; 32]) -> String {
     use std::fmt::Write;
     device_key
@@ -431,11 +440,18 @@ mod tests {
         assert!(store.is_tombstoned(&[1; 32]).unwrap(), "survives a restart");
         store.clear_tombstone(&[1; 32]).unwrap();
         assert!(!store.is_tombstoned(&[1; 32]).unwrap());
-        for i in 0..70u8 {
-            store.tombstone_device(&[i; 32], 10 + u64::from(i)).unwrap();
+        let key = |i: u32| {
+            let mut k = [0u8; 32];
+            k[..4].copy_from_slice(&i.to_be_bytes());
+            k
+        };
+        for i in 0..(MAX_TOMBSTONES as u32 + 5) {
+            store.tombstone_device(&key(i), 10 + u64::from(i)).unwrap();
         }
-        assert!(!store.is_tombstoned(&[0; 32]).unwrap(), "oldest dropped");
-        assert!(store.is_tombstoned(&[69; 32]).unwrap());
+        assert!(!store.is_tombstoned(&key(0)).unwrap(), "oldest dropped");
+        assert!(store.is_tombstoned(&key(MAX_TOMBSTONES as u32 + 4)).unwrap());
+        // 64 more revokes than the old limit keep the first device marked (audit X3-10).
+        assert!(store.is_tombstoned(&key(100)).unwrap());
     }
 
     #[test]
@@ -570,6 +586,24 @@ mod tests {
         assert!(g.is_valid(4_999));
         assert!(!g.is_valid(5_000));
         assert!(!g.is_valid(5_001));
+    }
+
+    #[test]
+    fn a_confirmation_from_the_future_is_not_valid() {
+        let mut g = grant(1);
+        g.authorization_expires_at = u64::MAX;
+        let now = 1_000 * DAY;
+        g.server_confirmed_at = now + 36_500 * DAY;
+        assert!(!g.is_valid(now), "audit G1-6");
+        assert!(!g.is_valid(now + 3_650 * DAY));
+        g.server_confirmed_at = now + 10 * 60 * 1000;
+        assert!(!g.is_valid(now));
+        g.server_confirmed_at = now + 60 * 1000;
+        assert!(g.is_valid(now), "small skew tolerated");
+        g.server_confirmed_at = now - DAY;
+        assert!(g.is_valid(now));
+        assert!(!g.is_valid(now + 1 + 1));
+        assert_eq!(SERVER_CONFIRMATION_TTL_MS, 3_600_000, "audit X3-3");
     }
 
     #[test]
