@@ -406,8 +406,10 @@ fn run_helper_with_timeout<T: for<'de> Deserialize<'de> + Serialize>(
         return Err(Error::NotReady);
     }
     let value: T = serde_json::from_slice(body).map_err(|_| Error::NotReady)?;
-    let canonical_value = serde_json::to_value(&value).map_err(|_| Error::NotReady)?;
-    let mut canonical = serde_json::to_vec(&canonical_value).map_err(|_| Error::NotReady)?;
+    // Serialize the typed struct directly: its field order matches the broker's
+    // output in every binary, while a `Value` map sorts keys in binaries built
+    // without serde_json's preserve_order (lomi-update-trust).
+    let mut canonical = serde_json::to_vec(&value).map_err(|_| Error::NotReady)?;
     canonical.push(b'\n');
     if canonical != output {
         return Err(Error::NotReady);
@@ -622,6 +624,18 @@ fn parse_job_observation(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn admin_responses_reencode_in_broker_field_order() {
+        // The broker writes these keys in this insertion order; the check must
+        // reproduce it byte for byte even where serde_json sorts map keys.
+        let status = br#"{"version":1,"state":"ready","registrationKey":"k","requestId":"r","runtimeId":"t"}"#;
+        let value: AdminStatusResponse = serde_json::from_slice(status).unwrap();
+        assert_eq!(serde_json::to_vec(&value).unwrap(), status);
+        let drain = br#"{"version":1,"state":"drained","registrationKey":"k","requestId":"r","runtimeId":"t","drainedGenerationCount":2,"drainedSetSha256":"h"}"#;
+        let value: AdminDrainResponse = serde_json::from_slice(drain).unwrap();
+        assert_eq!(serde_json::to_vec(&value).unwrap(), drain);
+    }
 
     const TARGET: &str = "system/dev.lomi.custodian.test";
     const PLIST: &str = "/Library/LaunchDaemons/dev.lomi.custodian.test.plist";
