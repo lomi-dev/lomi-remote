@@ -4273,7 +4273,11 @@ read -r never
         repo
     }
 
-    const EDITING_CLI: &str = r#"echo two > a.txt
+    /// Reads the init and user lines first: lines the CLI prints before the turn is sent are
+    /// stale by design (`drain_with`), so answering early would race with the engine.
+    const EDITING_CLI: &str = r#"read -r init
+read -r first
+echo two > a.txt
 printf '%s\n' '{"type":"result","result":"done"}'"#;
 
     async fn final_message(rx: &mut UnboundedReceiver<ThreadStreamEvent>) -> ThreadMessage {
@@ -4407,7 +4411,7 @@ printf '%s\n' '{"type":"result","result":"done"}'"#;
         );
         let (_, mut rx) = send(&engine, &thread).await;
         let message = final_message(&mut rx).await;
-        assert_eq!(message.state, MessageState::Completed);
+        assert_eq!(message.state, MessageState::Completed, "{message:?}");
         assert!(message.changes.is_none());
     }
 
