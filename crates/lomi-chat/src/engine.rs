@@ -3205,7 +3205,15 @@ mod tests {
         cwd: &Path,
     ) -> (Engine, ThreadSummary) {
         let bin = dir.join(cli_id);
-        std::fs::write(&bin, format!("#!/bin/sh\n{body}")).unwrap();
+        // Lines a persistent Claude prints before its turn is sent are stale by design
+        // (`drain_with`): a stub that answers early races with the engine under load. Scripts
+        // that read stdin themselves are left alone.
+        let wait = if cli_id == "claude" && !body.contains("read ") {
+            "read -r init\nread -r first\n"
+        } else {
+            ""
+        };
+        std::fs::write(&bin, format!("#!/bin/sh\n{wait}{body}")).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let hooks = Hooks {
             api_key: Box::new(|_| Ok(None)),
@@ -4273,11 +4281,7 @@ read -r never
         repo
     }
 
-    /// Reads the init and user lines first: lines the CLI prints before the turn is sent are
-    /// stale by design (`drain_with`), so answering early would race with the engine.
-    const EDITING_CLI: &str = r#"read -r init
-read -r first
-echo two > a.txt
+    const EDITING_CLI: &str = r#"echo two > a.txt
 printf '%s\n' '{"type":"result","result":"done"}'"#;
 
     async fn final_message(rx: &mut UnboundedReceiver<ThreadStreamEvent>) -> ThreadMessage {
