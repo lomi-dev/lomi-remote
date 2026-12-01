@@ -7,6 +7,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=LOMI_RELEASE_NATIVE_SIGNER");
     println!("cargo:rerun-if-env-changed=LOMI_LOCAL_TEST_CA_FILE");
     println!("cargo:rerun-if-env-changed=LOMI_LOCAL_TEST_CA_SHA256");
+    println!("cargo:rerun-if-env-changed=LOMI_MIN_RELEASE_VERSION");
     if env::var_os("CARGO_FEATURE_RELEASE_ROOT").is_none() {
         return;
     }
