@@ -28,11 +28,50 @@ export interface Welcome {
   directory: boolean;
 }
 /**
- * `code` is the 6-digit confirmation code as a number (0..=999999, display zero-padded).
+ * `reveal` is the Host's secret SAS value (audit H3-1): the device checks it against the
+ * commitment from handshake message 2 and derives the 6-digit confirmation code itself. The
+ * Host never sends a code number.
  */
 export interface ApprovalPending {
-  code: number;
   deadlineMs: number;
+  /**
+   * @minItems 32
+   * @maxItems 32
+   */
+  reveal: [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number
+  ];
 }
 export interface StaleEpoch {
   authEpoch: number;
@@ -43,10 +82,47 @@ export interface UpdateRequired {
   olderSide: OlderSide;
 }
 /**
- * The owner is asked on the Host to confirm control for this tunnel. `code` is the tunnel's
- * confirmation code; the device compares it with its own and shows its own copy.
+ * The owner is asked on the Host to confirm control for this tunnel. `reveal` is the same
+ * value as in `ApprovalPending`; the device derives and shows its own copy of the code.
  */
 export interface ControlPending {
-  code: number;
   deadlineMs: number;
+  /**
+   * @minItems 32
+   * @maxItems 32
+   */
+  reveal: [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number
+  ];
 }
