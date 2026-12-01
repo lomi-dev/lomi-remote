@@ -3,9 +3,11 @@
 //! credential reads, bounded provider requests and a short scoped cache. Only normalized,
 //! remaining-quota reports leave the Host; credentials and paths never do.
 use super::remote_terminal::fault;
+#[cfg(unix)]
+use lomi_cli_usage::process::process_in_group;
 use lomi_cli_usage::{
     CliUsage, UsageEntry, UsageStatus, UsageTarget, UsageTargets,
-    process::{TitleCli, TitleProcess, process_in_group},
+    process::{TitleCli, TitleProcess},
 };
 use lomi_remote_protocol::{
     CliId, CliUsageReport, CliUsageResult, CliUsageStatus, CliUsageWindow, DecimalU64, ErrorCode,
@@ -29,8 +31,14 @@ struct HostTargets {
 }
 
 impl HostTargets {
+    #[cfg(unix)]
     fn cli_in(&self, session: TerminalSessionId) -> Option<TitleProcess> {
         process_in_group(self.terminals.foreground_process_group(session).ok()??)
+    }
+    // Windows terminals expose no foreground process group to identify the CLI.
+    #[cfg(not(unix))]
+    fn cli_in(&self, _session: TerminalSessionId) -> Option<TitleProcess> {
+        None
     }
 }
 
@@ -110,6 +118,15 @@ fn targets(
 
 /// The directory's view of a terminal's CLI: the recognized foreground CLI (as `cli.usage`
 /// finds it) and the OSC reports the session kept. `None` when there is neither.
+#[cfg(not(unix))]
+pub(super) fn terminal_agent(
+    _terminals: &TerminalService,
+    _session: TerminalSessionId,
+) -> Option<DirectoryAgent> {
+    None
+}
+
+#[cfg(unix)]
 pub(super) fn terminal_agent(
     terminals: &TerminalService,
     session: TerminalSessionId,
@@ -122,6 +139,7 @@ pub(super) fn terminal_agent(
     agent_entry(cli, context)
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn agent_entry(cli: Option<CliId>, context: lomi_terminal::AgentContext) -> Option<DirectoryAgent> {
     let signals = context.signals;
     let text = |value: Option<String>| value.and_then(|v| DisplayText::try_from(v).ok());
