@@ -299,10 +299,9 @@ pub enum Command {
         circuit: CircuitId,
     },
     /// Tells the device the owner is asked to confirm control (`Control` frame on stream 0).
+    /// The engine reveals the tunnel's own SAS (audit H3-1); the device derives the code.
     ControlPending {
         circuit: CircuitId,
-        /// Not used: the engine reveals the tunnel's own SAS (audit H3-1); the device derives the code.
-        code: u32,
     },
     /// Closes every tunnel of the device (the owner revoked it on the Host).
     CloseDevice {
@@ -937,7 +936,7 @@ impl Engine {
             match c {
                 Command::Approve { circuit, level } => self.approve(circuit, level),
                 Command::Deny { circuit } => self.deny(circuit),
-                Command::ControlPending { circuit, .. } => {
+                Command::ControlPending { circuit } => {
                     if let Some(l) = self.live(circuit)
                         && let Ok(f) = TunnelFrame::control_pending(l.reveal, APPROVAL_DEADLINE_MS)
                     {

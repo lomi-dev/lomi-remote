@@ -202,7 +202,7 @@ impl Devices {
         let muted =
             |text: String| Line::styled(format!(" {text}"), Style::default().fg(theme::MUTED));
         let mut lines = vec![muted(format!(
-            "Mode: {}  (m switches auto/confirm)",
+            "Mode: {}  (m switches confirm/auto; confirm is the default)",
             self.mode.map_or("unknown", mode_name)
         ))];
         if let Some(message) = self.message {

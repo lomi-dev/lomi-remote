@@ -106,7 +106,7 @@ pub fn command() -> Command {
             .subcommand(Command::new("revoke").about("Remove a device's grant and close its tunnels")
                 .arg(Arg::new("fingerprint").required(true).value_name("FINGERPRINT").help("At least 4 leading characters of the fingerprint from `devices list`"))
                 .arg(confirm_flag()).arg(json_flag()))
-            .subcommand(Command::new("mode").about("Show or set how new devices are admitted: auto (read at once, control after a code) or confirm (every new device waits)")
+            .subcommand(Command::new("mode").about("Show or set how new devices are admitted: confirm (default: every new device waits for approval) or auto (read at once, control after a code)")
                 .arg(Arg::new("mode").value_parser(["auto", "confirm"]))
                 .arg(json_flag())))
         .subcommand(Command::new("direct").about("Direct connections from devices on your private network or Tailscale, next to the relay")
