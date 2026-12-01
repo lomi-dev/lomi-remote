@@ -1093,6 +1093,22 @@ mod launchctl_observation_tests {
     const PLIST_PATH: &str = "/Library/LaunchDaemons/dev.lomi.remote.test.plist";
     const TARGET: &str = "system/dev.lomi.remote.test";
 
+    #[test]
+    fn install_records_sort_keys_like_lomi_update_trust() {
+        // Run with `-p lomi-remote-core` too to exercise serde_json's preserve_order.
+        let bytes = sorted_json(serde_json::json!({
+            "format": 2,
+            "accountUid": 501,
+            "hostMode": "boot",
+            "profilePath": "/p",
+        }))
+        .unwrap();
+        assert_eq!(
+            bytes,
+            br#"{"accountUid":501,"format":2,"hostMode":"boot","profilePath":"/p"}"#
+        );
+    }
+
     fn registration() -> Registration {
         Registration {
             version: 1,
@@ -2402,6 +2418,19 @@ impl BootMaintenanceGuard {
     }
 }
 
+/// Install-directory records are shared with the standalone lomi-update-trust
+/// binary, whose serde_json sorts keys. lomiremote links lomi-remote-core, which
+/// unifies serde_json's preserve_order, so encode these flat records sorted.
+fn sorted_json(value: serde_json::Value) -> serde_json::Result<Vec<u8>> {
+    match value {
+        serde_json::Value::Object(map) => serde_json::to_vec(
+            &map.into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>(),
+        ),
+        other => serde_json::to_vec(&other),
+    }
+}
+
 fn admin_host_identity_binding_bytes(
     account: &Account,
     profile: &Path,
@@ -2410,7 +2439,7 @@ fn admin_host_identity_binding_bytes(
     profile_id: lomi_remote_protocol::ipc::IpcProfileId,
 ) -> Result<Vec<u8>> {
     let profile = profile.to_str().ok_or(Error::Invalid)?;
-    Ok(serde_json::to_vec(&serde_json::json!({
+    Ok(sorted_json(serde_json::json!({
         "version": 1,
         "accountUid": account.uid,
         "account": account.name,
@@ -2685,7 +2714,7 @@ fn validate_admin_owner_binding(
         .read(ADMIN_OWNER_BINDING, 0, 0o600)?
         .ok_or(Error::Conflict)?;
     let profile = profile_path.to_str().ok_or(Error::Conflict)?;
-    let expected = serde_json::to_vec(&serde_json::json!({
+    let expected = sorted_json(serde_json::json!({
         "format": 2,
         "accountUid": account.uid,
         "hostMode": mode.as_str(),
@@ -2696,7 +2725,7 @@ fn validate_admin_owner_binding(
         return Ok(());
     }
     if mode == super::AdminHostMode::Boot {
-        let legacy = serde_json::to_vec(&serde_json::json!({
+        let legacy = sorted_json(serde_json::json!({
             "format": 1,
             "accountUid": account.uid,
             "profilePath": profile,

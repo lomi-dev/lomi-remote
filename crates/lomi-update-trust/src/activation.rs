@@ -141,12 +141,12 @@ pub(crate) fn bind_admin_host_identity(
     let profile = canonical_profile
         .to_str()
         .ok_or_else(|| invalid("selected profile path is not UTF-8"))?;
-    let legacy_boot = serde_json::to_vec(&serde_json::json!({
+    let legacy_boot = sorted_json(serde_json::json!({
         "format": 1,
         "accountUid": account_uid,
         "profilePath": profile,
     }))?;
-    let expected = serde_json::to_vec(&serde_json::json!({
+    let expected = sorted_json(serde_json::json!({
         "format": 2,
         "accountUid": account_uid,
         "hostMode": host_mode,
@@ -248,7 +248,7 @@ fn admin_owner_binding_bytes(account_uid: u32, profile: &Path, mode: &str) -> Re
     {
         return Err(invalid("invalid admin profile initialization binding"));
     }
-    Ok(serde_json::to_vec(&serde_json::json!({
+    Ok(sorted_json(serde_json::json!({
         "format": 2,
         "accountUid": account_uid,
         "hostMode": mode,
@@ -412,7 +412,7 @@ fn read_admin_profile_init_locked(
 }
 
 fn write_admin_profile_init_locked(root: &Path, receipt: &AdminProfileInitReceipt) -> Result<()> {
-    let bytes = serde_json::to_vec(&receipt_json(receipt))?;
+    let bytes = sorted_json(receipt_json(receipt))?;
     if bytes.is_empty() || bytes.len() > MAX_ADMIN_PROFILE_INIT_BYTES {
         return Err(invalid("admin profile initialization receipt is oversized"));
     }
@@ -453,6 +453,19 @@ fn write_admin_profile_init_locked(root: &Path, receipt: &AdminProfileInitReceip
         }
     }
     result
+}
+
+/// These install-directory records are read by both this binary and lomiremote,
+/// which links this crate with serde_json's preserve_order unified in; encode
+/// the flat records with sorted keys so both binaries agree on the bytes.
+fn sorted_json(value: serde_json::Value) -> serde_json::Result<Vec<u8>> {
+    match value {
+        serde_json::Value::Object(map) => serde_json::to_vec(
+            &map.into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>(),
+        ),
+        other => serde_json::to_vec(&other),
+    }
 }
 
 fn receipt_json(receipt: &AdminProfileInitReceipt) -> serde_json::Value {
