@@ -157,7 +157,10 @@ pub fn argv(i: &Invocation) -> (Vec<String>, Option<String>) {
                 Permissions::ReadOnly => {
                     // Plan mode keeps Claude from changing the project; the deny rule wins over any allow rule in the user's settings.
                     add(&["--permission-mode", "plan"]);
-                    add(&["--disallowedTools", "Bash,Edit,MultiEdit,Write,NotebookEdit"]);
+                    add(&[
+                        "--disallowedTools",
+                        "Bash,Edit,MultiEdit,Write,NotebookEdit",
+                    ]);
                     if i.restricted {
                         add(&["--restricted", "--strict-mcp-config"]);
                     } else {
@@ -1759,7 +1762,10 @@ not json"#,
         let has = |a: &[String], items: &[&str]| a.windows(items.len()).any(|w| w == strs(items));
         let desktop = |cli, session| argv(&inv(cli, session, "")).0;
         let a = desktop("claude", None);
-        assert!(has(&a, &["--strict-mcp-config", "--setting-sources", "user"]));
+        assert!(has(
+            &a,
+            &["--strict-mcp-config", "--setting-sources", "user"]
+        ));
         assert!(a.iter().any(|v| v.contains("MultiEdit")));
         for session in [None, Some("t1")] {
             assert!(has(&desktop("codex", session), &["-c", "mcp_servers={}"]));
@@ -1771,7 +1777,11 @@ not json"#,
         // Writable threads keep the user's MCP servers.
         assert_eq!(codex_server_argv(Permissions::Edit), strs(&["app-server"]));
         for p in [Permissions::Edit, Permissions::Full] {
-            let a = argv(&Invocation { permissions: p, ..inv("codex", None, "") }).0;
+            let a = argv(&Invocation {
+                permissions: p,
+                ..inv("codex", None, "")
+            })
+            .0;
             assert!(!a.iter().any(|v| v.contains("mcp_servers")));
         }
     }
@@ -1975,7 +1985,13 @@ not json"#,
         let a = with("claude", None, ReadOnly, None);
         assert!(
             has(&a, &["--permission-mode", "plan"])
-                && has(&a, &["--disallowedTools", "Bash,Edit,MultiEdit,Write,NotebookEdit"])
+                && has(
+                    &a,
+                    &[
+                        "--disallowedTools",
+                        "Bash,Edit,MultiEdit,Write,NotebookEdit"
+                    ]
+                )
         );
         // codex, fresh and resume
         let a = with("codex", None, Edit, Some("max"));

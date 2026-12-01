@@ -99,7 +99,9 @@ impl Repo {
     }
 
     fn contains(&self, path: &str) -> bool {
-        self.prefix.as_ref().is_none_or(|p| path.starts_with(p.as_str()))
+        self.prefix
+            .as_ref()
+            .is_none_or(|p| path.starts_with(p.as_str()))
     }
 }
 
@@ -394,9 +396,9 @@ fn has_filters(top: &Repo) -> Result<bool, String> {
         r"^filter\.",
     ]))?;
     match out.status.code() {
-        Some(0) => Ok(String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .any(|l| l.starts_with("local") || l.starts_with("worktree") || l.starts_with("command"))),
+        Some(0) => Ok(String::from_utf8_lossy(&out.stdout).lines().any(|l| {
+            l.starts_with("local") || l.starts_with("worktree") || l.starts_with("command")
+        })),
         Some(1) => Ok(false), // no match
         _ => Err("failed to read the git config".to_string()),
     }
@@ -465,7 +467,11 @@ fn write_tree(top: &Repo, skip: &[String]) -> Result<(String, Option<String>), S
             .collect();
         ok(cmd_with(top, false)
             .args(["add", "-A", "--"])
-            .arg(top.prefix.as_ref().map_or(".".into(), |p| format!(":(literal){p}")))
+            .arg(
+                top.prefix
+                    .as_ref()
+                    .map_or(".".into(), |p| format!(":(literal){p}")),
+            )
             .args(&specs)
             .env("GIT_INDEX_FILE", &index))?;
     }
@@ -1087,12 +1093,15 @@ fn restore_path(top: &Repo, path: &str, mode: &str, sha: &str) -> Result<(), Str
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let old = std::fs::metadata(&full).ok().map(|m| m.permissions().mode());
+        let old = std::fs::metadata(&full)
+            .ok()
+            .map(|m| m.permissions().mode());
         let bits = match (mode, old) {
             ("100755", old) => old.unwrap_or(0o644) | 0o111,
             (_, old) => old.unwrap_or(0o644) & !0o111,
         };
-        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(bits)).map_err(fail)?;
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(bits))
+            .map_err(fail)?;
     }
     #[cfg(not(unix))]
     let _ = mode;

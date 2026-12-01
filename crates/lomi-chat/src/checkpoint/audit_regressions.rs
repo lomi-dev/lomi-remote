@@ -57,7 +57,11 @@ fn g1_3_subfolder_thread_sees_and_undoes_only_its_folder() {
     for (b, a) in [(&before, &after), (&wide_before, &wide_after)] {
         assert_eq!(paths(&changes(&app, b, a).unwrap()), ["app/in.txt"]);
         assert!(file_diff(&app, b, a, "other/secret.txt").is_err());
-        assert!(file_diff(&app, b, a, "app/in.txt").unwrap().contains("+in changed"));
+        assert!(
+            file_diff(&app, b, a, "app/in.txt")
+                .unwrap()
+                .contains("+in changed")
+        );
     }
     // A repo-root view still lists everything: the scope is the thread folder, not the repo.
     assert!(paths(&changes(top, &wide_before, &wide_after).unwrap()).contains(&"other/secret.txt"));
@@ -99,7 +103,15 @@ fn g1_4_repository_hooks_never_run() {
     let hook2 = hooks.path().join("reference-transaction");
     fs::write(&hook2, hook_script(&marker)).unwrap();
     make_exec(&hook2);
-    g(p, &["config", "--local", "core.hooksPath", hooks.path().to_str().unwrap()]);
+    g(
+        p,
+        &[
+            "config",
+            "--local",
+            "core.hooksPath",
+            hooks.path().to_str().unwrap(),
+        ],
+    );
     capture(p, R1).unwrap().unwrap();
     remove_refs(p, "refs/lomi/chat/t1").unwrap();
     assert!(!marker.exists(), "a repository hook ran");
@@ -132,7 +144,11 @@ fn g1_5_restore_replaces_the_inode_instead_of_writing_through() {
     fs::write(&ext, "external\n").unwrap();
     fs::remove_file(top.join("app/in.txt")).unwrap();
     std::os::unix::fs::symlink(&ext, top.join("app/in.txt")).unwrap();
-    let repo = Repo { top: top.to_path_buf(), git_dir: None, prefix: None };
+    let repo = Repo {
+        top: top.to_path_buf(),
+        git_dir: None,
+        prefix: None,
+    };
     restore_path(&repo, "app/in.txt", "100644", sha.trim()).unwrap();
     assert_eq!(fs::read_to_string(&ext).unwrap(), "external\n");
     assert_eq!(fs::read_to_string(top.join("app/in.txt")).unwrap(), "in\n");
@@ -148,6 +164,11 @@ fn g1_9_shadow_store_is_private() {
     let store = root.path().join("checkpoints");
     let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&store), 0o700);
-    let shadow = fs::read_dir(&store).unwrap().next().unwrap().unwrap().path();
+    let shadow = fs::read_dir(&store)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
     assert_eq!(mode(&shadow), 0o700);
 }
