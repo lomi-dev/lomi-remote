@@ -110,6 +110,22 @@ pub fn private_staging_path_patterns() -> Vec<String> {
         .collect()
 }
 
+/// Returns whether `name` is `.git` once the code points HFS+ ignores are dropped, compared ASCII
+/// case-insensitively (a port of Git's `is_hfs_dotgit`; `.g\u{200c}it` opens `.git` on HFS+).
+/// Bytes that are not UTF-8 never match.
+pub fn is_hfs_dotgit(name: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(name) else {
+        return false;
+    };
+    let ignorable = |c: char| {
+        matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
+    };
+    text.chars()
+        .filter(|c| !ignorable(*c))
+        .map(|c| c.to_ascii_lowercase())
+        .eq(".git".chars())
+}
+
 fn strip_ascii_case_insensitive_prefix<'a>(value: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
     let (candidate, rest) = value.split_at_checked(prefix.len())?;
     candidate.eq_ignore_ascii_case(prefix).then_some(rest)
@@ -151,4 +167,22 @@ fn is_uuid(value: &[u8]) -> bool {
             8 | 13 | 18 | 23 => *byte == b'-',
             _ => byte.is_ascii_hexdigit(),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hfs_dotgit_ignores_the_code_points_hfs_plus_drops() {
+        assert!(is_hfs_dotgit(b".git"));
+        assert!(is_hfs_dotgit(b".GiT"));
+        assert!(is_hfs_dotgit(".g\u{200c}it".as_bytes()));
+        assert!(is_hfs_dotgit("\u{feff}.git\u{202e}".as_bytes()));
+        assert!(is_hfs_dotgit(".G\u{206a}IT".as_bytes()));
+        assert!(!is_hfs_dotgit(b".gitx"));
+        assert!(!is_hfs_dotgit(b"git"));
+        assert!(!is_hfs_dotgit(b".gi\xffit"));
+        assert!(!is_hfs_dotgit(".g\u{e9}it".as_bytes()));
+    }
 }
