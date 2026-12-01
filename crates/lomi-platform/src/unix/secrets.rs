@@ -128,6 +128,9 @@ impl<'a> ProtectedFile<'a> {
             kind,
         };
         this.check()?;
+        // The exclusive lock proves no writer is mid-publish: leftovers of a
+        // killed writer still hold an old plaintext bundle (audit X3-6).
+        sweep_temporaries(profile);
         // Validate an existing bundle before declaring this provider available.
         if kind == GuardKind::Plaintext {
             drop(this.load()?);
@@ -247,6 +250,37 @@ impl<'a> ProtectedFile<'a> {
             .directory
             .sync_all()
             .map_err(|_| Error::CommitUncertain)
+    }
+}
+/// Remove `.host-secrets-<uuid>.tmp` files this account left behind. Only
+/// regular files owned by the current user are unlinked; errors are ignored.
+fn sweep_temporaries(profile: &PrivateProfile) {
+    let Ok(entries) = std::fs::read_dir(&profile.path) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(text) = name.to_str() else { continue };
+        if !(text.starts_with(".host-secrets-") && text.ends_with(".tmp")) {
+            continue;
+        }
+        let Ok(c_name) = std::ffi::CString::new(text) else {
+            continue;
+        };
+        let mut metadata: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe {
+            libc::fstatat(
+                profile.directory.as_raw_fd(),
+                c_name.as_ptr(),
+                &mut metadata,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } == 0
+            && metadata.st_mode & libc::S_IFMT == libc::S_IFREG
+            && metadata.st_uid == unsafe { libc::geteuid() }
+        {
+            unsafe { libc::unlinkat(profile.directory.as_raw_fd(), c_name.as_ptr(), 0) };
+        }
     }
 }
 fn absent(profile: &PrivateProfile, name: &CStr) -> Result<(), Error> {
@@ -377,5 +411,32 @@ impl Drop for Temporary<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::*;
+    use crate::secrets::ProtectedFileAcknowledgement;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn opening_the_store_removes_leftover_temporary_bundles() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().canonicalize().unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let leftover = path.join(".host-secrets-00000000-0000-4000-8000-000000000000.tmp");
+        std::fs::write(&leftover, b"LMSECRET old plaintext").unwrap();
+        std::fs::set_permissions(&leftover, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let unrelated = path.join("keep.tmp");
+        std::fs::write(&unrelated, b"x").unwrap();
+        let profile = PrivateProfile::open(&path, false).unwrap();
+        let _store = ProtectedFile::open(
+            &profile,
+            Selection::ProtectedFile(ProtectedFileAcknowledgement::OsPermissionsOnly),
+        )
+        .unwrap();
+        assert!(!leftover.exists());
+        assert!(unrelated.exists());
     }
 }
