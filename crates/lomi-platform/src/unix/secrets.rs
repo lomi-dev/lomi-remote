@@ -226,6 +226,8 @@ impl<'a> ProtectedFile<'a> {
         before_publish()?;
         self.check()?;
         drop(self.existing()?);
+        // Keep the old inode open so its contents can be wiped after the swap.
+        let previous = open_at_io(self.profile, BUNDLE, libc::O_RDWR).ok();
         validate(&temp.file)?;
         let current = open_at(self.profile, &name, libc::O_RDONLY)?;
         validate(&current)?;
@@ -246,6 +248,16 @@ impl<'a> ProtectedFile<'a> {
             return Err(Error::Io);
         }
         temp.published = true;
+        // Best effort: the replaced file is already unlinked, so an old refresh
+        // token must not stay readable in its freed blocks (audit X3-6).
+        if let Some(mut old) = previous {
+            if let Ok(length) = old.metadata().map(|m| m.len()) {
+                use std::io::{Seek, SeekFrom};
+                let _ = old.seek(SeekFrom::Start(0));
+                let _ = old.write_all(&vec![0; length as usize]);
+                let _ = old.sync_all();
+            }
+        }
         self.profile
             .directory
             .sync_all()
@@ -438,5 +450,30 @@ mod sweep_tests {
         .unwrap();
         assert!(!leftover.exists());
         assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn replacing_the_bundle_wipes_the_old_file() {
+        use std::io::Read;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().canonicalize().unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let profile = PrivateProfile::open(&path, false).unwrap();
+        let mut store = ProtectedFile::open(
+            &profile,
+            Selection::ProtectedFile(ProtectedFileAcknowledgement::OsPermissionsOnly),
+        )
+        .unwrap();
+        store
+            .replace(&SecretBundle::new(b"old-refresh-token".to_vec()).unwrap())
+            .unwrap();
+        let mut old = std::fs::File::open(path.join("host-secrets.bundle")).unwrap();
+        store
+            .replace(&SecretBundle::new(b"new-refresh-token".to_vec()).unwrap())
+            .unwrap();
+        let mut left = Vec::new();
+        old.read_to_end(&mut left).unwrap();
+        assert!(left.iter().all(|byte| *byte == 0), "old inode kept data");
+        assert_eq!(store.load().unwrap().unwrap().expose(), b"new-refresh-token");
     }
 }

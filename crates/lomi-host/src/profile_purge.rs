@@ -247,7 +247,7 @@ fn reset_host_auth(
     let trusted = auth_config(identity, configuration)?;
     let mut auth =
         HostAuth::open(provider.as_mut(), trusted, now).map_err(|_| ProfilePurgeError::Busy)?;
-    match auth.status() {
+    let reset = match auth.status() {
         AuthStatus::Empty | AuthStatus::PendingInit => Ok(()),
         AuthStatus::AwaitingApproval | AuthStatus::Approved => auth
             .cancel_pending_login(now)
@@ -260,7 +260,11 @@ fn reset_host_auth(
         | AuthStatus::Ready
         | AuthStatus::Rotating
         | AuthStatus::Sealed => Err(ProfilePurgeError::Busy),
-    }
+    };
+    drop(auth);
+    reset?;
+    // Also remove the Host seed and login bundle itself (audit X3-2).
+    provider.clear().map_err(|_| ProfilePurgeError::Busy)
 }
 
 fn completed_host_auth_is_reset(

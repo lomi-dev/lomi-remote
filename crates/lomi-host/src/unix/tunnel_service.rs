@@ -473,13 +473,10 @@ impl Ctx {
                 && let Some(consent) = &self.consent
             {
                 match consent.request_control(self.circuit) {
-                    Ok(code) => {
-                        if let Ok(code) = code.parse() {
-                            let _ = self.handle.push(Command::ControlPending {
-                                circuit: self.circuit,
-                                code,
-                            });
-                        }
+                    Ok(_) => {
+                        let _ = self.handle.push(Command::ControlPending {
+                            circuit: self.circuit,
+                        });
                     }
                     Err(ControlError::Limited) => r = Err(Denied::ControlLimited),
                     Err(_) => {}

@@ -5,7 +5,6 @@ use super::*;
 /// transaction that clears the other mutable Host rows, so a purged Host
 /// keeps no device list, no `control_confirmed_at`, and no rows that count
 /// against `MAX_DEVICE_GRANTS` for a later account.
-#[allow(dead_code)] // called from clear_profile_purge_mutable_store by its owner
 pub(crate) fn clear_device_state(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     tx.execute("DELETE FROM device_grants", [])?;
     tx.execute("DELETE FROM metadata WHERE key GLOB 'device_tombstone:*'", [])?;

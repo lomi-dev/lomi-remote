@@ -700,6 +700,7 @@ impl HostStore {
                OR key GLOB 'host_channel_admission:*'",
             [],
         )?;
+        super::profile_purge_devices::clear_device_state(&tx)?;
         tx.execute(
             "UPDATE profile_purge SET phase='storeCleared',uncertain=0 WHERE id=1 AND phase='gitCredentialsCleared'",
             [],
@@ -813,5 +814,55 @@ impl ProfilePurgeStore {
 
     pub fn complete(&mut self, authority: &ProfilePurgeAuthority) -> Result<ProfilePurgeRecord> {
         self.store.complete_profile_purge(authority)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clearing_the_store_removes_device_grants_and_tombstones() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("lomi-purge-{}", Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut store = HostStore::open(&dir.join("host.sqlite3"), Limits::default()).unwrap();
+        store
+            .upsert_grant(&crate::device_grants::DeviceGrant {
+                device_key: [1; 32],
+                account_id: [1; 16],
+                device_id: [1; 16],
+                device_name: "phone".into(),
+                device_kind: "phone".into(),
+                ceiling: lomi_remote_crypto::Permissions::Observe,
+                granted_at: 1,
+                authorization_expires_at: 2,
+                authorization_epoch: 1,
+                server_confirmed_at: 1,
+                control_confirmed_at: None,
+            })
+            .unwrap();
+        store.tombstone_device(&[2; 32], 1).unwrap();
+        let tx = store.db.transaction().unwrap();
+        save_cloud_history(&tx, false).unwrap();
+        tx.commit().unwrap();
+        let operation = OperationId::from_bytes([9; 16]).unwrap();
+        let authority = store.begin_profile_purge(operation, (1, 1)).unwrap().authority.unwrap();
+        for (from, to) in [
+            (ProfilePurgePhase::Started, ProfilePurgePhase::HostAuthReset),
+            (ProfilePurgePhase::HostAuthReset, ProfilePurgePhase::GitCredentialsCleared),
+        ] {
+            store.advance_profile_purge(&authority, from, to).unwrap();
+        }
+        store.clear_profile_purge_mutable_store(&authority).unwrap();
+        let grants = store.list_grants().unwrap().len();
+        let tombstoned = store.is_tombstoned(&[2; 32]).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(grants, 0);
+        assert!(!tombstoned);
     }
 }

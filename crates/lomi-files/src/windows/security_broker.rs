@@ -30,7 +30,7 @@ use windows_sys::Wdk::Storage::FileSystem::{
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Foundation::{
     CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_IO_PENDING, ERROR_MORE_DATA,
-    ERROR_NOT_ALL_ASSIGNED, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, SetLastError, WAIT_FAILED,
+    ERROR_PIPE_CONNECTED, GetLastError, HANDLE, WAIT_FAILED,
     WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
@@ -39,28 +39,28 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertStringSidToSidW, GetSecurityInfo, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AdjustTokenPrivileges,
-    DACL_SECURITY_INFORMATION, DuplicateTokenEx, GetAce, GetAclInformation, GetLengthSid,
+    ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION,
+    DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, GetLengthSid,
     GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation,
-    InitializeSecurityDescriptor, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
+    InitializeSecurityDescriptor,
     OWNER_SECURITY_INFORMATION, PROTECTED_SACL_SECURITY_INFORMATION, SACL_SECURITY_INFORMATION,
-    SE_CREATE_SYMBOLIC_LINK_NAME, SE_DACL_PROTECTED, SE_PRIVILEGE_ENABLED, SECURITY_ATTRIBUTES,
+    SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
     SECURITY_DESCRIPTOR, SecurityImpersonation, SetSecurityDescriptorControl,
-    SetSecurityDescriptorDacl, SetSecurityDescriptorOwner, TOKEN_ADJUST_PRIVILEGES,
-    TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
-    TokenImpersonation, TokenImpersonationLevel, TokenUser, UNPROTECTED_SACL_SECURITY_INFORMATION,
+    SetSecurityDescriptorDacl, SetSecurityDescriptorOwner,
+    TOKEN_IMPERSONATE, TOKEN_QUERY, TOKEN_USER,
+    TokenImpersonationLevel, TokenUser, UNPROTECTED_SACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_OVERLAPPED,
-    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_FIRST_PIPE_INSTANCE,
+    FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, GetFileType,
     PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
 };
 use windows_sys::Win32::System::IO::{
     CancelIoEx, DeviceIoControl, GetOverlappedResult, IO_STATUS_BLOCK, OVERLAPPED,
 };
-use windows_sys::Win32::System::Ioctl::{FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT};
+use windows_sys::Win32::System::Ioctl::{FSCTL_GET_REPARSE_POINT};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
     GetNamedPipeServerProcessId, ImpersonateNamedPipeClient, PIPE_READMODE_MESSAGE,
@@ -924,9 +924,22 @@ pub fn run_security_broker(owner_sid: &str, stopping: &AtomicBool) -> SecurityBr
         return Err(SecurityBrokerError::Unsupported);
     }
     let pipe_name = pipe_name(&owner.canonical);
+    let mut failures = 0u32;
 
     while !stopping.load(Ordering::Acquire) {
-        let pipe = create_server_pipe(&pipe_name, &owner)?;
+        // Another account may squat the name between instances (audit W1-1):
+        // retry with a growing pause instead of stopping the service.
+        let pipe = match create_server_pipe(&pipe_name, &owner) {
+            Ok(pipe) => {
+                failures = 0;
+                pipe
+            }
+            Err(_) => {
+                failures = failures.saturating_add(1);
+                std::thread::sleep(pipe_retry_delay(failures));
+                continue;
+            }
+        };
         match wait_for_client(pipe.as_raw_handle(), stopping) {
             Ok(false) => break,
             Ok(true) => {}
@@ -1098,6 +1111,15 @@ fn pipe_security_descriptor(owner: &CanonicalSid) -> SecurityBrokerResult<LocalD
     Ok(LocalDescriptor(descriptor))
 }
 
+// FIRST_PIPE_INSTANCE: creation fails if another account already owns the name.
+const SERVER_PIPE_OPEN_MODE: u32 =
+    PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE;
+
+/// 50 ms doubling up to 400 ms, so a stop request is noticed quickly.
+fn pipe_retry_delay(failures: u32) -> std::time::Duration {
+    std::time::Duration::from_millis(50u64 << failures.saturating_sub(1).min(3))
+}
+
 fn create_server_pipe(name: &[u16], owner: &CanonicalSid) -> SecurityBrokerResult<OwnedHandle> {
     let descriptor = pipe_security_descriptor(owner)?;
     let attributes = SECURITY_ATTRIBUTES {
@@ -1108,7 +1130,7 @@ fn create_server_pipe(name: &[u16], owner: &CanonicalSid) -> SecurityBrokerResul
     let raw = unsafe {
         CreateNamedPipeW(
             name.as_ptr(),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            SERVER_PIPE_OPEN_MODE,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1,
             MAX_MESSAGE as u32,
@@ -1892,39 +1914,8 @@ impl ServerSession {
                     self.create_symlink_temp(pipe, parent, name, request[11 + name_len] != 0)
                 }
             }
-            OP_SET_SYMLINK_TEMP if request.len() >= 23 => {
-                let id: [u8; 16] = request[2..18]
-                    .try_into()
-                    .map_err(|_| SecurityBrokerError::Invalid)?;
-                let relative = request[18];
-                let substitute_len = u16::from_le_bytes(
-                    request[19..21]
-                        .try_into()
-                        .map_err(|_| SecurityBrokerError::Invalid)?,
-                ) as usize;
-                let print_len = u16::from_le_bytes(
-                    request[21..23]
-                        .try_into()
-                        .map_err(|_| SecurityBrokerError::Invalid)?,
-                ) as usize;
-                let payload_len = substitute_len
-                    .checked_add(print_len)
-                    .and_then(|length| length.checked_mul(size_of::<u16>()))
-                    .ok_or(SecurityBrokerError::Limit)?;
-                if relative > 1 || request.len() != 23 + payload_len {
-                    Err(SecurityBrokerError::Invalid)
-                } else {
-                    let data = &request[23..];
-                    let (substitute_bytes, print_bytes) = data.split_at(
-                        substitute_len
-                            .checked_mul(size_of::<u16>())
-                            .ok_or(SecurityBrokerError::Limit)?,
-                    );
-                    let substitute = decode_utf16(substitute_bytes)?;
-                    let print = decode_utf16(print_bytes)?;
-                    self.set_symlink_temp(id, &substitute, &print, relative != 0)
-                }
-            }
+            // Removed (audit W1-2): SYSTEM never sets a symlink target for a user.
+            OP_SET_SYMLINK_TEMP => Err(SecurityBrokerError::Unsupported),
             OP_FINALIZE_TEMP_SECURITY if request.len() == 34 => {
                 let source: [u8; 16] = request[2..18]
                     .try_into()
@@ -2403,168 +2394,6 @@ impl ServerSession {
         response.extend_from_slice(&info.ident.volume.to_le_bytes());
         response.extend_from_slice(&info.ident.id.to_le_bytes());
         Ok(response)
-    }
-
-    fn set_symlink_temp(
-        &mut self,
-        id: [u8; 16],
-        substitute: &[u16],
-        print: &[u16],
-        relative: bool,
-    ) -> SecurityBrokerResult<Vec<u8>> {
-        let buffer = build_symlink_reparse_buffer(substitute, print, relative)?;
-        let user_token = self
-            .user_token
-            .as_ref()
-            .ok_or(SecurityBrokerError::Unsupported)?;
-        let temp = self
-            .temps
-            .get_mut(&id)
-            .ok_or(SecurityBrokerError::Invalid)?;
-        let TempKind::PendingSymlink { directory } = temp.kind else {
-            return Err(SecurityBrokerError::Invalid);
-        };
-        if temp.expected_reparse.is_some()
-            || temp.expected.is_some()
-            || temp.finalization_started
-            || temp.finalized_source.is_some()
-        {
-            return Err(SecurityBrokerError::Changed);
-        }
-        let parent_before = super::info_of(temp.parent.as_raw_handle())
-            .map_err(|_| SecurityBrokerError::Changed)?;
-        if parent_before.ident != temp.parent_identity
-            || super::kind_of(&parent_before) != super::Kind::Directory
-            || parent_before.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        {
-            return Err(SecurityBrokerError::Changed);
-        }
-        let named = with_user_token(user_token.as_raw_handle(), || {
-            open_symlink_name(
-                temp.parent.as_raw_handle(),
-                &temp.name,
-                directory,
-                false,
-                true,
-            )
-        })?;
-        let named_info =
-            super::info_of(named.as_raw_handle()).map_err(|_| SecurityBrokerError::Changed)?;
-        let held_info = super::info_of(temp.handle.as_raw_handle())
-            .map_err(|_| SecurityBrokerError::Changed)?;
-        if named_info.ident != temp.identity
-            || held_info.ident != temp.identity
-            || named_info.nlink != 1
-            || held_info.nlink != 1
-        {
-            return Err(SecurityBrokerError::Changed);
-        }
-        ensure_pending_symlink_temp(
-            named.as_raw_handle(),
-            &named_info,
-            temp.identity,
-            directory,
-            None,
-        )?;
-        ensure_pending_symlink_temp(
-            temp.handle.as_raw_handle(),
-            &held_info,
-            temp.identity,
-            directory,
-            None,
-        )?;
-        if !directory {
-            super::native_default_stream_only(named.as_raw_handle())
-                .map_err(SecurityBrokerError::from)?;
-            super::native_default_stream_only(temp.handle.as_raw_handle())
-                .map_err(SecurityBrokerError::from)?;
-        }
-        if directory
-            && (!super::read_dir_names(named.as_raw_handle())
-                .map_err(engine_error)?
-                .is_empty()
-                || !super::read_dir_names(temp.handle.as_raw_handle())
-                    .map_err(engine_error)?
-                    .is_empty())
-        {
-            return Err(SecurityBrokerError::Changed);
-        }
-        let expected_dacl = super::native_owner_only_dacl(&self.owner.bytes)
-            .map_err(|_| SecurityBrokerError::Unsupported)?;
-        for handle in [named.as_raw_handle(), temp.handle.as_raw_handle()] {
-            let state = user_dacl_state(handle)?;
-            if state.owner != self.owner.bytes
-                || !state.dacl_protected
-                || state.dacl.as_deref() != Some(expected_dacl.as_slice())
-            {
-                return Err(SecurityBrokerError::Changed);
-            }
-        }
-
-        // The only privileged request in this API is FSCTL_SET_REPARSE_POINT
-        // on the exact owner-private object created by this session. No target is resolved,
-        // opened, statted, or transferred to the SYSTEM side.
-        with_system_symlink_privilege(|| {
-            set_symlink_reparse_buffer(named.as_raw_handle(), &buffer)
-        })?;
-        let actual = read_symlink_reparse_buffer(named.as_raw_handle())?;
-        if actual != buffer {
-            return Err(SecurityBrokerError::Changed);
-        }
-        let after =
-            super::info_of(named.as_raw_handle()).map_err(|_| SecurityBrokerError::Changed)?;
-        ensure_symlink_temp(
-            named.as_raw_handle(),
-            &after,
-            temp.identity,
-            directory,
-            &buffer,
-        )?;
-        let held_after = super::info_of(temp.handle.as_raw_handle())
-            .map_err(|_| SecurityBrokerError::Changed)?;
-        ensure_symlink_temp(
-            temp.handle.as_raw_handle(),
-            &held_after,
-            temp.identity,
-            directory,
-            &buffer,
-        )?;
-        let updated_security = user_dacl_state(named.as_raw_handle())?;
-        if updated_security.owner != self.owner.bytes
-            || !updated_security.dacl_protected
-            || updated_security.dacl.as_deref() != Some(expected_dacl.as_slice())
-        {
-            return Err(SecurityBrokerError::Changed);
-        }
-        let final_parent = super::info_of(temp.parent.as_raw_handle())
-            .map_err(|_| SecurityBrokerError::Changed)?;
-        if final_parent.ident != temp.parent_identity
-            || super::kind_of(&final_parent) != super::Kind::Directory
-            || final_parent.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        {
-            return Err(SecurityBrokerError::Changed);
-        }
-        let final_named = with_user_token(user_token.as_raw_handle(), || {
-            open_symlink_name(
-                temp.parent.as_raw_handle(),
-                &temp.name,
-                directory,
-                false,
-                true,
-            )
-        })?;
-        let final_named_info = super::info_of(final_named.as_raw_handle())
-            .map_err(|_| SecurityBrokerError::Changed)?;
-        ensure_symlink_temp(
-            final_named.as_raw_handle(),
-            &final_named_info,
-            temp.identity,
-            directory,
-            &buffer,
-        )?;
-        temp.kind = TempKind::Symlink { directory };
-        temp.expected_reparse = Some(buffer);
-        Ok(Vec::new())
     }
 
     fn finalize_temp(
@@ -3926,18 +3755,6 @@ fn open_symlink_name_optional(
     )
 }
 
-fn open_symlink_name_with_share(
-    parent: RawHandle,
-    name: &[u16],
-    directory: bool,
-    for_delete: bool,
-    for_write: bool,
-    share: u32,
-) -> SecurityBrokerResult<OwnedHandle> {
-    open_symlink_name_optional_with_share(parent, name, directory, for_delete, for_write, share)?
-        .ok_or(SecurityBrokerError::Changed)
-}
-
 fn open_symlink_name_with_access_and_share(
     parent: RawHandle,
     name: &[u16],
@@ -4224,29 +4041,6 @@ pub(super) fn read_symlink_reparse_buffer(handle: RawHandle) -> SecurityBrokerRe
     Ok(output)
 }
 
-fn set_symlink_reparse_buffer(handle: RawHandle, buffer: &[u8]) -> SecurityBrokerResult<()> {
-    if buffer.len() < 20 || buffer.len() > MAX_REPARSE_BUFFER {
-        return Err(SecurityBrokerError::Limit);
-    }
-    let mut returned = 0u32;
-    if unsafe {
-        DeviceIoControl(
-            handle,
-            FSCTL_SET_REPARSE_POINT,
-            buffer.as_ptr().cast(),
-            u32::try_from(buffer.len()).map_err(|_| SecurityBrokerError::Limit)?,
-            null_mut(),
-            0,
-            &mut returned,
-            null_mut(),
-        )
-    } == 0
-    {
-        return Err(last_io_error());
-    }
-    Ok(())
-}
-
 fn utf16_bytes(value: &[u16]) -> SecurityBrokerResult<Vec<u8>> {
     let byte_len = value
         .len()
@@ -4257,118 +4051,6 @@ fn utf16_bytes(value: &[u16]) -> SecurityBrokerResult<Vec<u8>> {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
     Ok(bytes)
-}
-
-fn decode_utf16(bytes: &[u8]) -> SecurityBrokerResult<Vec<u16>> {
-    if bytes.len() % size_of::<u16>() != 0 {
-        return Err(SecurityBrokerError::Invalid);
-    }
-    let value = bytes
-        .chunks_exact(size_of::<u16>())
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-        .collect::<Vec<_>>();
-    if String::from_utf16(&value).is_err() || value.contains(&0) {
-        return Err(SecurityBrokerError::Invalid);
-    }
-    Ok(value)
-}
-
-struct SystemSymlinkPrivilegeScope {
-    _token: OwnedHandle,
-    active: bool,
-}
-
-impl SystemSymlinkPrivilegeScope {
-    fn install() -> SecurityBrokerResult<Self> {
-        ensure_no_thread_token()?;
-        let mut process_raw = null_mut();
-        if unsafe {
-            OpenProcessToken(
-                GetCurrentProcess(),
-                TOKEN_QUERY | TOKEN_DUPLICATE,
-                &mut process_raw,
-            )
-        } == 0
-            || process_raw.is_null()
-        {
-            return Err(SecurityBrokerError::Unsupported);
-        }
-        let process_token = unsafe { OwnedHandle::from_raw_handle(process_raw) };
-        let mut duplicate_raw = null_mut();
-        if unsafe {
-            DuplicateTokenEx(
-                process_token.as_raw_handle(),
-                TOKEN_ADJUST_PRIVILEGES | TOKEN_IMPERSONATE | TOKEN_QUERY,
-                null(),
-                SecurityImpersonation,
-                TokenImpersonation,
-                &mut duplicate_raw,
-            )
-        } == 0
-            || duplicate_raw.is_null()
-        {
-            return Err(SecurityBrokerError::Unsupported);
-        }
-        let token = unsafe { OwnedHandle::from_raw_handle(duplicate_raw) };
-        let mut luid = unsafe { zeroed() };
-        if unsafe { LookupPrivilegeValueW(null(), SE_CREATE_SYMBOLIC_LINK_NAME, &mut luid) } == 0 {
-            return Err(SecurityBrokerError::Unsupported);
-        }
-        let privileges = TOKEN_PRIVILEGES {
-            PrivilegeCount: 1,
-            Privileges: [LUID_AND_ATTRIBUTES {
-                Luid: luid,
-                Attributes: SE_PRIVILEGE_ENABLED,
-            }],
-        };
-        unsafe { SetLastError(0) };
-        let adjusted = unsafe {
-            AdjustTokenPrivileges(
-                token.as_raw_handle(),
-                0,
-                &privileges,
-                0,
-                null_mut(),
-                null_mut(),
-            )
-        };
-        let adjust_error = unsafe { GetLastError() };
-        if adjusted == 0 || adjust_error == ERROR_NOT_ALL_ASSIGNED || adjust_error != 0 {
-            return Err(SecurityBrokerError::Unsupported);
-        }
-        if unsafe { SetThreadToken(null(), token.as_raw_handle()) } == 0 {
-            return Err(SecurityBrokerError::Unsupported);
-        }
-        Ok(Self {
-            _token: token,
-            active: true,
-        })
-    }
-
-    fn restore(&mut self) {
-        if !self.active {
-            return;
-        }
-        if unsafe { SetThreadToken(null(), null_mut()) } == 0 {
-            std::process::abort();
-        }
-        self.active = false;
-    }
-}
-
-impl Drop for SystemSymlinkPrivilegeScope {
-    fn drop(&mut self) {
-        self.restore();
-    }
-}
-
-fn with_system_symlink_privilege<T>(
-    operation: impl FnOnce() -> SecurityBrokerResult<T>,
-) -> SecurityBrokerResult<T> {
-    let mut scope = SystemSymlinkPrivilegeScope::install()?;
-    let result = operation();
-    scope.restore();
-    result
 }
 
 fn with_user_token<T>(
@@ -4483,4 +4165,42 @@ fn handle_to_wire(handle: RawHandle) -> SecurityBrokerResult<u64> {
 fn wire_to_handle(value: u64) -> SecurityBrokerResult<RawHandle> {
     let value = usize::try_from(value).map_err(|_| SecurityBrokerError::Invalid)?;
     Ok(value as RawHandle)
+}
+
+#[cfg(test)]
+mod pipe_squat_tests {
+    use super::*;
+
+    fn create(name: &[u16]) -> HANDLE {
+        unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                SERVER_PIPE_OPEN_MODE,
+                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                1,
+                64,
+                64,
+                0,
+                null_mut(),
+            )
+        }
+    }
+
+    #[test]
+    fn a_second_instance_of_the_pipe_name_is_refused() {
+        let name = pipe_name(&format!("S-1-5-21-0-0-0-{}", std::process::id()));
+        let first = create(&name);
+        assert_ne!(first, INVALID_HANDLE_VALUE);
+        assert_eq!(create(&name), INVALID_HANDLE_VALUE);
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(first) };
+        let again = create(&name);
+        assert_ne!(again, INVALID_HANDLE_VALUE);
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(again) };
+    }
+
+    #[test]
+    fn retry_delay_grows_and_is_capped() {
+        let ms = |n| pipe_retry_delay(n).as_millis();
+        assert_eq!((ms(1), ms(2), ms(4), ms(40)), (50, 100, 400, 400));
+    }
 }

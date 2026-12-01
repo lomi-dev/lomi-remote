@@ -11,7 +11,7 @@
 //! Admission, in order (first match wins):
 //! - no READY seen yet, other account, `expiresAt` passed (wall clock): `Refuse`;
 //! - list known and the device is not on it: `Refuse`; list unknown (server flag off or unreadable
-//!   list): only a device with a valid stored grant (24 h server confirmation, deadline) passes,
+//!   list): only a device with a valid stored grant (1 h server confirmation, deadline) passes,
 //!   because a new device cannot be checked against the account;
 //! - `hello` auth epoch, Host access epoch or runtime generation differ: `Stale`;
 //! - valid grant: refreshed (epoch, deadline), `Welcome` (`Control` only if confirmed on the Host

@@ -110,7 +110,7 @@ pub struct Invocation<'a> {
     /// Absolute paths of attached images (Codex `--image`).
     pub images: &'a [String],
     /// Host-only hardening: read-only threads also drop user/project config and
-    /// tools that run code. The desktop always passes false.
+    /// tools that run code. The desktop sets it for read-only threads (`Engine::restricted`).
     pub restricted: bool,
 }
 

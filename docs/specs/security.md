@@ -47,6 +47,13 @@ without access to the profile directory, or an operator token for the IPC calls 
 consent (`devices.approve|deny|revoke|mode.set`, `share`, `workspace add`, `daemon.stop`) that
 only the desktop UI and the CLI TTY can present (`lomi-platform`, `lomi-remote-protocol`).
 
+Hard links (audit 2026-12, A4). The Host refuses to read a file with more than one hard link
+(`files.read`), so a linked file outside the workspace cannot be read through a workspace path.
+Git snapshots fail closed the same way: a tracked working-tree file with `nlink != 1` makes
+`git.status` fail instead of reporting it. Skipping such a file is only safe for read-only status
+and `GitStatusResult` has no field to report it as omitted. Fixing this needs a protocol change
+(`omitted_entries` in `GitStatusResult`) and a read-only snapshot mode in `lomi-git`.
+
 ## Reviews and tests
 
 - **G3s** (tunnel, relay, Host consent), closed 2026-11-28 per `plan-1.0/08-wdrozenie.md` row

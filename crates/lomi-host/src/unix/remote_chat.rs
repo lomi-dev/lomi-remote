@@ -5235,6 +5235,19 @@ result() {
             .is_ok_and(|s| s.success())
     }
 
+    /// SIGKILL is delivered at once but the process stays visible to `kill -0` until its
+    /// parent reaps it, so "gone" means: confirmed exit within a deadline.
+    fn gone(pid: &str) -> bool {
+        let start = Instant::now();
+        while alive(pid) {
+            if start.elapsed() > Duration::from_secs(5) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+
     #[test]
     fn a_thread_keeps_one_warm_process_until_idle_delete_or_shutdown() {
         let fx = pid_fx(ChatLevel::Full);
@@ -5253,7 +5266,7 @@ result() {
         // The idle reaper kills it; the next send starts (and resumes) a new one.
         fx.engine().reap_idle(Duration::ZERO);
         assert!(fx.warm().is_empty());
-        assert!(!alive(first.trim_start_matches("pid ")));
+        assert!(gone(first.trim_start_matches("pid ")));
         fx.send_now(&t).unwrap();
         fx.wait_idle();
         let second = fx.reply(&t).content.as_str().to_owned();
@@ -5266,7 +5279,7 @@ result() {
         )
         .unwrap();
         assert!(fx.warm().is_empty());
-        assert!(!alive(second.trim_start_matches("pid ")));
+        assert!(gone(second.trim_start_matches("pid ")));
         // Host shutdown kills every warm process.
         let u = fx.create("read-only").unwrap();
         fx.send_now(&u).unwrap();
@@ -5316,7 +5329,7 @@ result() {
             ["--input-format", "stream-json"],
             ["--permission-prompt-tool", "stdio"],
             ["--permission-mode", "plan"],
-            ["--disallowedTools", "Bash,Edit,Write,NotebookEdit"],
+            ["--disallowedTools", "Bash,Edit,MultiEdit,Write,NotebookEdit"],
         ] {
             assert!(has(&argv, pair), "{pair:?} {argv}");
         }
@@ -5603,7 +5616,7 @@ esac; done
         // The longest-idle process made room for the last one.
         let warm = fx.warm();
         assert_eq!(warm.len(), chat_engine::HOST_MAX_LIVE);
-        assert!(!warm.contains(&tid(&threads[0])) && !alive(&pids[0]));
+        assert!(!warm.contains(&tid(&threads[0])) && gone(&pids[0]));
         assert!(alive(pids.last().unwrap()));
     }
 
