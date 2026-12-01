@@ -69,7 +69,7 @@ use lomi_host_http::uplink::{
     self,
     tunnels::{AttestedDevice, CircuitId, Command, Config, Handle, Streams, TunnelService},
 };
-use lomi_host_store::ProjectRecord;
+use lomi_host_store::{HostStore, ProjectRecord};
 use lomi_remote_crypto::Identity;
 use lomi_remote_protocol::terminal_wire::{TerminalClientMessage, TerminalHostMessage};
 use lomi_remote_protocol::{
@@ -155,6 +155,24 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
 }
+/// Accepts a chat grant id (hex device key) while the device still holds a valid grant.
+pub(super) fn device_gate(
+    store: Arc<Mutex<HostStore>>,
+    now: impl Fn() -> u64 + Send + Sync + 'static,
+) -> super::remote_chat::DeviceGate {
+    Arc::new(move |grant_id| {
+        let Some(key) = super::tunnel_devices::unhex::<32>(grant_id) else {
+            return true;
+        };
+        let grant = store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_grant(&key);
+        // A store that cannot be read is no revocation signal.
+        grant.map_or(true, |g| g.is_some_and(|g| g.is_valid(now())))
+    })
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -2542,6 +2560,8 @@ pub(super) fn install(
         .unwrap_or_else(PoisonError::into_inner)
         .device_mode()
         .map_or(Mode::Confirm, Mode::from);
+    // A device's running chat generations end with its grant (revoked, expired; audit G1-2).
+    owner.chat.set_device_gate(device_gate(store.clone(), now_ms));
     let consent = DeviceConsent::new(store, account, mode);
     if let Ok(fp) = identity.public_bundle().bundle.fingerprint() {
         consent.set_host_fingerprint(fp);
