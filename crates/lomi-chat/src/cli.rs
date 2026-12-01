@@ -127,6 +127,18 @@ pub fn attach_prompt(text: &str, files: &[(String, String)]) -> String {
     format!("{text}{sep}Attached files:{list}")
 }
 
+/// Codex config override that drops every configured MCP server.
+const CODEX_NO_MCP: &str = "mcp_servers={}";
+
+/// Arguments of the persistent `codex app-server` of a thread.
+pub fn codex_server_argv(permissions: Permissions) -> Vec<String> {
+    let mut a = vec!["app-server".to_string()];
+    if permissions == Permissions::ReadOnly {
+        a.extend(["-c".into(), CODEX_NO_MCP.into()]);
+    }
+    a
+}
+
 /// Returns the argument list and the stdin payload (when the CLI reads the prompt there).
 pub fn argv(i: &Invocation) -> (Vec<String>, Option<String>) {
     let mut a: Vec<String> = Vec::new();
@@ -145,11 +157,19 @@ pub fn argv(i: &Invocation) -> (Vec<String>, Option<String>) {
                 Permissions::ReadOnly => {
                     // Plan mode keeps Claude from changing the project; the deny rule wins over any allow rule in the user's settings.
                     add(&["--permission-mode", "plan"]);
-                    add(&["--disallowedTools", "Bash,Edit,Write,NotebookEdit"]);
+                    add(&[
+                        "--disallowedTools",
+                        "Bash,Edit,MultiEdit,Write,NotebookEdit",
+                    ]);
                     if i.restricted {
                         add(&["--restricted", "--strict-mcp-config"]);
+                    } else {
+                        // No MCP servers (user, project or `.mcp.json`) and no project or local
+                        // settings (hooks, allow rules) of a possibly untrusted folder.
+                        add(&["--strict-mcp-config", "--setting-sources", "user"]);
                     }
                 }
+                // Edit relies on the CLI to guard hook and settings files of the project.
                 Permissions::Edit => add(&["--permission-mode", "acceptEdits"]),
                 Permissions::Full => add(&["--permission-mode", "bypassPermissions"]),
             }
@@ -192,6 +212,10 @@ pub fn argv(i: &Invocation) -> (Vec<String>, Option<String>) {
             }
             if mode.is_none() {
                 add(&["--dangerously-bypass-approvals-and-sandbox"]);
+            }
+            if i.permissions == Permissions::ReadOnly {
+                // The sandbox does not confine MCP servers and `never` hides their approvals.
+                add(&["-c", CODEX_NO_MCP]);
             }
             if let Some(e) = i.effort {
                 add(&["-c", &format!("model_reasoning_effort=\"{e}\"")]);
@@ -1733,6 +1757,35 @@ not json"#,
         }
     }
 
+    #[test]
+    fn read_only_drops_mcp_servers_and_project_settings() {
+        let has = |a: &[String], items: &[&str]| a.windows(items.len()).any(|w| w == strs(items));
+        let desktop = |cli, session| argv(&inv(cli, session, "")).0;
+        let a = desktop("claude", None);
+        assert!(has(
+            &a,
+            &["--strict-mcp-config", "--setting-sources", "user"]
+        ));
+        assert!(a.iter().any(|v| v.contains("MultiEdit")));
+        for session in [None, Some("t1")] {
+            assert!(has(&desktop("codex", session), &["-c", "mcp_servers={}"]));
+        }
+        assert_eq!(
+            codex_server_argv(Permissions::ReadOnly),
+            strs(&["app-server", "-c", "mcp_servers={}"])
+        );
+        // Writable threads keep the user's MCP servers.
+        assert_eq!(codex_server_argv(Permissions::Edit), strs(&["app-server"]));
+        for p in [Permissions::Edit, Permissions::Full] {
+            let a = argv(&Invocation {
+                permissions: p,
+                ..inv("codex", None, "")
+            })
+            .0;
+            assert!(!a.iter().any(|v| v.contains("mcp_servers")));
+        }
+    }
+
     fn strs(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
@@ -1753,7 +1806,10 @@ not json"#,
                 "--permission-mode",
                 "plan",
                 "--disallowedTools",
-                "Bash,Edit,Write,NotebookEdit"
+                "Bash,Edit,MultiEdit,Write,NotebookEdit",
+                "--strict-mcp-config",
+                "--setting-sources",
+                "user"
             ])
         );
         assert_eq!(stdin.as_deref(), Some("hi"));
@@ -1766,7 +1822,10 @@ not json"#,
                 "--permission-mode",
                 "plan",
                 "--disallowedTools",
-                "Bash,Edit,Write,NotebookEdit",
+                "Bash,Edit,MultiEdit,Write,NotebookEdit",
+                "--strict-mcp-config",
+                "--setting-sources",
+                "user",
                 "--append-system-prompt",
                 "be brief"
             ])
@@ -1782,6 +1841,8 @@ not json"#,
                 "-s",
                 "read-only",
                 "--cd=/w",
+                "-c",
+                "mcp_servers={}",
                 "-m",
                 "m1",
                 "-"
@@ -1799,6 +1860,8 @@ not json"#,
                 "--skip-git-repo-check",
                 "-c",
                 "sandbox_mode=\"read-only\"",
+                "-c",
+                "mcp_servers={}",
                 "-m",
                 "m1",
                 "-"
@@ -1922,7 +1985,13 @@ not json"#,
         let a = with("claude", None, ReadOnly, None);
         assert!(
             has(&a, &["--permission-mode", "plan"])
-                && has(&a, &["--disallowedTools", "Bash,Edit,Write,NotebookEdit"])
+                && has(
+                    &a,
+                    &[
+                        "--disallowedTools",
+                        "Bash,Edit,MultiEdit,Write,NotebookEdit"
+                    ]
+                )
         );
         // codex, fresh and resume
         let a = with("codex", None, Edit, Some("max"));

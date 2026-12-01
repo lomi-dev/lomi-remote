@@ -1270,7 +1270,7 @@ fn cli_job(
     let (args, stdin) = if live {
         (cli::claude_session_argv(&inv), None)
     } else if server {
-        (vec!["app-server".into()], None)
+        (cli::codex_server_argv(inv.permissions), None)
     } else if agent {
         (vec!["acp".into()], None)
     } else {
@@ -3205,7 +3205,15 @@ mod tests {
         cwd: &Path,
     ) -> (Engine, ThreadSummary) {
         let bin = dir.join(cli_id);
-        std::fs::write(&bin, format!("#!/bin/sh\n{body}")).unwrap();
+        // Lines a persistent Claude prints before its turn is sent are stale by design
+        // (`drain_with`): a stub that answers early races with the engine under load. Scripts
+        // that read stdin themselves are left alone.
+        let wait = if cli_id == "claude" && !body.contains("read ") {
+            "read -r init\nread -r first\n"
+        } else {
+            ""
+        };
+        std::fs::write(&bin, format!("#!/bin/sh\n{wait}{body}")).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let hooks = Hooks {
             api_key: Box::new(|_| Ok(None)),
@@ -4407,7 +4415,7 @@ printf '%s\n' '{"type":"result","result":"done"}'"#;
         );
         let (_, mut rx) = send(&engine, &thread).await;
         let message = final_message(&mut rx).await;
-        assert_eq!(message.state, MessageState::Completed);
+        assert_eq!(message.state, MessageState::Completed, "{message:?}");
         assert!(message.changes.is_none());
     }
 
