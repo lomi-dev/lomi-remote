@@ -837,6 +837,10 @@ fn device_create(a: &mut Object) -> R {
     }
     let seeds =
         Zeroizing::new(tunnel::unhex::<96>(&hex_seeds[..192]).ok_or_else(|| fail("badArgs"))?);
+    // A platform RNG that returned zeros must not become a device identity (audit H3-7b).
+    if seeds.chunks(32).any(|s| s.iter().all(|b| *b == 0)) {
+        return Err(fail("badArgs"));
+    }
     let mut blob = Zeroizing::new(vec![1u8]);
     blob.extend_from_slice(&*seeds);
     let id = device_identity(a, &blob)?;
@@ -1280,13 +1284,13 @@ fn directory_op(h: u32, op: &str, a: &Object, payload: &[u8]) -> R {
                 to_bytes(&json!({ "changed": changed }))
             }
             "directory.snapshot" => to_bytes(&snapshot(d)),
+            // Replies with the Host pins that survive the wipe (`directory.new` `pins` takes them).
             "directory.wipe" => {
                 d.wipe();
                 to_bytes(&json!({ "pins": d.retained_pins().iter()
                     .map(|(id, f)| json!({ "hostId": id, "fingerprint": tunnel::hex(f) }))
                     .collect::<Vec<_>>() }))
             }
-            // Replies with the Host pins that survive the wipe (`directory.new` `pins` takes them).
             // Payload: `key_id u32 BE | key[32] | nonce[24]`.
             "directory.seal" => {
                 if payload.len() != 4 + KEY_LEN + NONCE_LEN {

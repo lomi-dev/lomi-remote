@@ -127,12 +127,16 @@ impl Identity {
                 .map_err(|_| "HPKE key length")?,
         };
         let signature = signing.sign(&bundle.canonical()?).to_bytes().to_vec();
+        // The temporary key bytes are wiped; only the zeroizing copy stays.
+        let mut mailbox_bytes = mailbox_private.to_bytes();
+        let mailbox_secret = Zeroizing::new(mailbox_bytes.to_vec());
+        mailbox_bytes.as_mut_slice().zeroize();
         Ok(Self {
             signing,
             seeds,
             disposed: false,
             channel_secret: channel_seed,
-            mailbox_secret: Zeroizing::new(mailbox_private.to_bytes().to_vec()),
+            mailbox_secret,
             signed: SignedBundle { bundle, signature },
             seen: std::collections::BTreeMap::new(),
             last_now: 0,
