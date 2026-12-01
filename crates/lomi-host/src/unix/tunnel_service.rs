@@ -754,6 +754,23 @@ fn invalid_request_id(bytes: &[u8]) -> Option<RequestId> {
     serde_json::from_value(value.get("requestId")?.clone()).ok()
 }
 
+/// The chat CLIs `cli.usage` may look at for a device (audit H4-2): usage needs a right to see
+/// terminals or chats of the workspace, and the CLIs the device names itself (not running in the
+/// workspace) only count when it may read chats.
+fn cli_usage_targets(
+    capabilities: &CapabilitySet,
+    requested: &[CliId],
+    running: Vec<CliId>,
+) -> Result<Vec<CliId>, RemoteError> {
+    let chat = capabilities.contains(Capability::ChatRead);
+    if !chat && !capabilities.contains(Capability::TerminalObserve) {
+        return Err(fault(ErrorCode::ScopeDenied));
+    }
+    let mut clis = if chat { requested.to_vec() } else { Vec::new() };
+    clis.extend(running);
+    Ok(clis)
+}
+
 /// Runs one request and puts its answer (and a transfer, if any) on the wire.
 fn serve(ctx: &Arc<Ctx>, envelope: &RpcEnvelope) {
     let (answer, read) = rpc(ctx, envelope);
@@ -938,19 +955,20 @@ fn rpc_call(ctx: &Ctx, envelope: &RpcEnvelope, bulk: &mut Option<Vec<u8>>) -> Ou
             }
             // The Host's own CLIs: those in the workspace's terminals, the chat CLIs the
             // device shows, and the CLIs of chat turns running now (from any device).
-            let mut chats = p.clis.0.clone();
-            chats.extend(
-                coordinator
-                    .chat
-                    .running_clis(workspace)
-                    .iter()
-                    .filter_map(|cli| {
-                        serde_json::from_value::<lomi_remote_protocol::CliId>(serde_json::json!(
-                            cli
-                        ))
+            let running: Vec<_> = coordinator
+                .chat
+                .running_clis(workspace)
+                .iter()
+                .filter_map(|cli| {
+                    serde_json::from_value::<lomi_remote_protocol::CliId>(serde_json::json!(cli))
                         .ok()
-                    }),
-            );
+                })
+                .collect();
+            let capabilities = view
+                .access
+                .capabilities(&workspace)
+                .ok_or_else(|| fault(ErrorCode::WorkspaceUnshared))?;
+            let chats = cli_usage_targets(&capabilities, &p.clis.0, running)?;
             let deadline = Instant::now() + Duration::from_millis(envelope.timeout_ms.get());
             let usage = remote_usage::execute(
                 coordinator.terminals.clone(),
@@ -2664,4 +2682,35 @@ pub(super) fn service_for_test(
         tunnels: HashMap::new(),
         stalled,
     })
+}
+
+#[cfg(test)]
+mod cli_usage_gate {
+    use super::*;
+
+    fn caps(list: &[Capability]) -> CapabilitySet {
+        CapabilitySet::try_from(list.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn workspace_read_alone_cannot_trigger_a_credential_read() {
+        let read = caps(&[Capability::WorkspaceRead]);
+        let err = cli_usage_targets(&read, &[CliId::Claude], vec![]).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::ScopeDenied);
+    }
+
+    #[test]
+    fn terminal_observers_see_only_what_runs_and_chat_readers_may_name_clis() {
+        let terminal = caps(&[Capability::WorkspaceRead, Capability::TerminalObserve]);
+        assert_eq!(
+            cli_usage_targets(&terminal, &[CliId::Claude], vec![CliId::Codex]).unwrap(),
+            vec![CliId::Codex],
+            "a CLI the device names is ignored without chat access"
+        );
+        let chat = caps(&[Capability::WorkspaceRead, Capability::ChatRead]);
+        assert_eq!(
+            cli_usage_targets(&chat, &[CliId::Claude], vec![CliId::Codex]).unwrap(),
+            vec![CliId::Claude, CliId::Codex]
+        );
+    }
 }
