@@ -888,7 +888,12 @@ fn classify_manager_result(
 
 pub(super) fn manager(args: &[&str]) -> Result<Option<String>> {
     let (status, stdout, stderr) = bounded_result(
-        Command::new("/bin/launchctl").args(args).current_dir("/"),
+        Command::new("/bin/launchctl")
+            .args(args)
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("LC_ALL", "C"),
         DEADLINE,
     )?;
     classify_manager_result(args, status.success(), status.code(), &stdout, &stderr)
