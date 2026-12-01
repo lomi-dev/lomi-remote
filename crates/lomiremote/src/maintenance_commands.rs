@@ -81,6 +81,19 @@ impl Failure {
             exit: 7,
         }
     }
+
+    /// The signed release was refused before anything changed.
+    const fn refused() -> Self {
+        Self {
+            code: "UPDATE_REFUSED_NOTHING_CHANGED",
+            exit: 7,
+        }
+    }
+}
+
+/// Tell the person why the updater said no; the code alone cannot.
+fn report_refusal(error: &dyn std::fmt::Display) {
+    eprintln!("Update refused: {error}");
 }
 
 pub fn run(profile: &Path, name: &str, args: &ArgMatches) -> u8 {
@@ -1865,7 +1878,10 @@ fn update_after_recovery(context: &Context, expected_version: Option<&str>) -> R
                 binding.mode(),
                 expected_version,
             )
-            .map_err(|_| Failure::uncertain())?;
+            .map_err(|error| {
+                report_refusal(&error);
+                Failure::uncertain()
+            })?;
         return Ok(());
     }
 
@@ -1889,7 +1905,10 @@ fn update_after_recovery(context: &Context, expected_version: Option<&str>) -> R
                 None,
                 expected_version,
             )
-            .map_err(|_| Failure::uncertain())?;
+            .map_err(|error| {
+                report_refusal(&error);
+                Failure::uncertain()
+            })?;
         return Ok(());
     }
 
@@ -1920,6 +1939,10 @@ fn update_after_recovery(context: &Context, expected_version: Option<&str>) -> R
                 #[cfg(target_os = "macos")]
                 if macos_admin_binding(context)?.is_none() {
                     let _ = restore_if_was_running(context);
+                }
+                // No activation is pending, so a refusal changed nothing.
+                if error.code == Failure::uncertain().code {
+                    return Err(Failure::refused());
                 }
             }
             Err(error)
@@ -2038,7 +2061,10 @@ fn install_public_release(
                 pins.platform,
                 expected_version,
             )
-            .map_err(|_| Failure::uncertain())?;
+            .map_err(|error| {
+                report_refusal(&error);
+                Failure::uncertain()
+            })?;
     }
     #[cfg(not(windows))]
     {
@@ -2051,7 +2077,10 @@ fn install_public_release(
                 pins.platform,
                 expected_version,
             )
-            .map_err(|_| Failure::uncertain())?;
+            .map_err(|error| {
+                report_refusal(&error);
+                Failure::uncertain()
+            })?;
     }
     Ok(())
 }
