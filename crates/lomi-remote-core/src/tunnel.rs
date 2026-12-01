@@ -4,7 +4,7 @@
 //!
 //! Life cycle: `Idle` -start-> `Opening` (CALL `circuit.open` + Noise message 1 sent back to back)
 //! -REPLY-> `Handshake` -message 2-> `Greeting` (message 3 with `hello` sent) -> `Approval`
-//! (Host shows a code; same 6 digits are computed here) -> `Open` | `Closed`. Message 4 is the
+//! (the Host's reveal arrives; the 6 digits are computed here, never taken from the Host) -> `Open` | `Closed`. Message 4 is the
 //! first transport message: a [`HostGreeting`] (not a frame batch). Deadlines: 10 s from `start`
 //! to the greeting, 120 s for the approval; both end in `Closed` through [`Tunnel::tick`].
 //!
@@ -27,8 +27,8 @@ use crate::direct::{self, First, FrameReader};
 use crate::json::Object;
 use crate::link::{CallError, LinkEvent, Output};
 use lomi_remote_crypto::{
-    Identity, MAX_TUNNEL_PLAINTEXT, SignedBundle, Tunnel as Noise, TunnelHandshake, TunnelPath,
-    TunnelPrologue,
+    Identity, MAX_TUNNEL_PLAINTEXT, Sas, SignedBundle, Tunnel as Noise, TunnelHandshake,
+    TunnelPath, TunnelPrologue,
 };
 use lomi_remote_protocol::RequestId;
 use lomi_remote_protocol::tunnel::{
@@ -202,7 +202,8 @@ pub struct Tunnel {
     random: [u8; 32],
     retried: bool,
     hs: Option<TunnelHandshake>,
-    code: Option<String>,
+    /// Confirmation material of this tunnel; the code needs the Host's reveal (audit H3-1).
+    sas: Option<Sas>,
     noise: Option<Noise>,
     table: StreamTable,
     /// Chunks (one frame each, `fin` on the last of a message) waiting for credit.
@@ -241,7 +242,7 @@ impl Tunnel {
             random: [0; 32],
             retried: false,
             hs: None,
-            code: None,
+            sas: None,
             noise: None,
             table: StreamTable::new(Side::Device),
             queues: BTreeMap::new(),
@@ -532,16 +533,16 @@ impl Tunnel {
     fn on_message2(&mut self, bytes: &[u8], out: &mut Vec<Out>) {
         let Some(mut hs) = self.hs.take() else { return };
         let hello = &self.hello;
-        let step = (|| -> Result<(Vec<u8>, String, Noise), String> {
+        let step = (|| -> Result<(Vec<u8>, Sas, Noise), String> {
             hs.read_message(bytes)?;
             let m3 = hs.write_message(&hello.encode().map_err(code)?)?;
-            let c = hs.confirmation_code()?;
-            Ok((m3, c, hs.into_transport()?))
+            let sas = hs.sas()?;
+            Ok((m3, sas, hs.into_transport()?))
         })();
-        let Ok((m3, c, noise)) = step else {
+        let Ok((m3, sas, noise)) = step else {
             return self.finish("handshake", true, out);
         };
-        (self.noise, self.code, self.phase) = (Some(noise), Some(c), Phase::Greeting);
+        (self.noise, self.sas, self.phase) = (Some(noise), Some(sas), Phase::Greeting);
         out.push(self.wire(m3));
         out.push(Out::Event(Event::State("awaitingGreeting")));
     }
@@ -557,10 +558,9 @@ impl Tunnel {
                 }));
             }
             (HostGreeting::ApprovalPending(p), Phase::Greeting) => {
-                let code = self.code.clone().unwrap_or_default();
-                if format!("{:06}", p.code) != code {
+                let Some(code) = self.reveal_code(&p.reveal) else {
                     return self.finish("codeMismatch", true, out);
-                }
+                };
                 let deadline = now + u64::from(p.deadline_ms).min(u64::from(APPROVAL_DEADLINE_MS));
                 self.phase = Phase::Approval;
                 self.deadline = Some((deadline, "approvalTimeout"));
@@ -578,7 +578,7 @@ impl Tunnel {
                 self.hello.runtime_generation = s.runtime_generation;
                 out.push(Out::Event(Event::StaleEpoch(s)));
                 out.push(self.close_call());
-                (self.noise, self.hs, self.code) = (None, None, None);
+                (self.noise, self.hs, self.sas) = (None, None, None);
                 let d = Sha256::digest(
                     [b"lomi-remote/circuit-retry".as_slice(), &self.random].concat(),
                 );
@@ -597,6 +597,11 @@ impl Tunnel {
         }
     }
 
+    /// The code to show, from the Host's reveal; `None` when it does not match the commitment.
+    fn reveal_code(&self, reveal: &[u8; 32]) -> Option<String> {
+        self.sas.as_ref()?.code_from_reveal(reveal).ok()
+    }
+
     fn close_call(&self) -> Out {
         let mut args = Object::new();
         args.insert("circuitId".into(), hex(&self.circuit).into());
@@ -613,20 +618,15 @@ impl Tunnel {
         let mut reply = Vec::new();
         for f in &frames {
             if f.kind == FrameType::Control {
-                let own = self.code.clone().unwrap_or_default();
-                match f.as_control_pending() {
-                    Some(p) if format!("{:06}", p.code) == own => {
-                        let deadline =
-                            now + u64::from(p.deadline_ms).min(u64::from(APPROVAL_DEADLINE_MS));
-                        out.push(Out::Event(Event::ControlPending {
-                            code: own,
-                            deadline,
-                        }));
-                        continue;
-                    }
-                    Some(_) => return self.finish("codeMismatch", true, out),
-                    None => return self.finish("protocol", true, out),
-                }
+                let Some(p) = f.as_control_pending() else {
+                    return self.finish("protocol", true, out);
+                };
+                let Some(code) = self.reveal_code(&p.reveal) else {
+                    return self.finish("codeMismatch", true, out);
+                };
+                let deadline = now + u64::from(p.deadline_ms).min(u64::from(APPROVAL_DEADLINE_MS));
+                out.push(Out::Event(Event::ControlPending { code, deadline }));
+                continue;
             }
             let ev = match self.table.on_frame(f) {
                 Ok(ev) => ev,
@@ -836,7 +836,7 @@ impl Tunnel {
         }
         let started = self.phase != Phase::Idle;
         self.phase = Phase::Closed;
-        (self.deadline, self.identity, self.hs, self.noise, self.code) =
+        (self.deadline, self.identity, self.hs, self.noise, self.sas) =
             (None, None, None, None, None);
         self.queues.clear();
         for request_id in std::mem::take(&mut self.rpc) {

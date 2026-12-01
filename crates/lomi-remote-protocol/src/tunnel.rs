@@ -134,8 +134,11 @@ impl TunnelFrame {
         Some(u32::from_be_bytes(self.data.as_slice().try_into().ok()?))
     }
     /// The Host's control-approval notice (frame type `Control`).
-    pub fn control_pending(code: u32, deadline_ms: u32) -> Result<Self, TunnelError> {
-        let g = HostGreeting::ControlPending(ControlPending { code, deadline_ms });
+    pub fn control_pending(reveal: [u8; 32], deadline_ms: u32) -> Result<Self, TunnelError> {
+        let g = HostGreeting::ControlPending(ControlPending {
+            reveal,
+            deadline_ms,
+        });
         let f = Self::new(0, FrameType::Control, 0, g.encode()?);
         f.validate()?;
         Ok(f)
@@ -683,19 +686,21 @@ pub struct Hello {
 pub struct Welcome {
     pub directory: bool,
 }
-/// `code` is the 6-digit confirmation code as a number (0..=999999, display zero-padded).
+/// `reveal` is the Host's secret SAS value (audit H3-1): the device checks it against the
+/// commitment from handshake message 2 and derives the 6-digit confirmation code itself. The
+/// Host never sends a code number.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalPending {
-    pub code: u32,
+    pub reveal: [u8; 32],
     pub deadline_ms: u32,
 }
-/// The owner is asked on the Host to confirm control for this tunnel. `code` is the tunnel's
-/// confirmation code; the device compares it with its own and shows its own copy.
+/// The owner is asked on the Host to confirm control for this tunnel. `reveal` is the same
+/// value as in `ApprovalPending`; the device derives and shows its own copy of the code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ControlPending {
-    pub code: u32,
+    pub reveal: [u8; 32],
     pub deadline_ms: u32,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -766,9 +771,9 @@ impl Hello {
 impl HostGreeting {
     fn validate(&self) -> Result<(), TunnelError> {
         match self {
-            Self::ApprovalPending(ApprovalPending { code, deadline_ms })
-            | Self::ControlPending(ControlPending { code, deadline_ms })
-                if *code > 999_999 || *deadline_ms > APPROVAL_DEADLINE_MS =>
+            Self::ApprovalPending(ApprovalPending { deadline_ms, .. })
+            | Self::ControlPending(ControlPending { deadline_ms, .. })
+                if *deadline_ms > APPROVAL_DEADLINE_MS =>
             {
                 Err(TunnelError::BadPayload)
             }
@@ -1616,7 +1621,7 @@ mod tests {
         for g in [
             HostGreeting::Welcome(Welcome { directory: true }),
             HostGreeting::ApprovalPending(ApprovalPending {
-                code: 999_999,
+                reveal: [7; 32],
                 deadline_ms: APPROVAL_DEADLINE_MS,
             }),
             HostGreeting::StaleEpoch(StaleEpoch {
@@ -1634,15 +1639,7 @@ mod tests {
         }
         assert!(
             HostGreeting::ApprovalPending(ApprovalPending {
-                code: 1_000_000,
-                deadline_ms: 1
-            })
-            .encode()
-            .is_err()
-        );
-        assert!(
-            HostGreeting::ApprovalPending(ApprovalPending {
-                code: 1,
+                reveal: [1; 32],
                 deadline_ms: APPROVAL_DEADLINE_MS + 1
             })
             .encode()

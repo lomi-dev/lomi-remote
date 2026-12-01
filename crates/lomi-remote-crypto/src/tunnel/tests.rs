@@ -44,6 +44,8 @@ fn fixture() -> Fixture {
 
 const E_DEVICE: [u8; 32] = [0x31; 32];
 const E_HOST: [u8; 32] = [0x32; 32];
+const HOST_SAS: [u8; SAS_LEN] = [0x41; SAS_LEN];
+const DEVICE_SAS: [u8; SAS_LEN] = [0x42; SAS_LEN];
 const HELLO: &[u8] = b"hello: device bundle and resume list";
 
 /// Runs the full handshake; returns (device, host, msgs).
@@ -51,6 +53,10 @@ fn run(f: &Fixture, fixed: bool) -> (TunnelHandshake, TunnelHandshake, [Vec<u8>;
     let (ed, eh) = (fixed.then_some(&E_DEVICE), fixed.then_some(&E_HOST));
     let mut d = TunnelHandshake::device_inner(&f.device, &f.prologue, &f.host.signed, ed).unwrap();
     let mut h = TunnelHandshake::host_inner(&f.host, &f.prologue, eh).unwrap();
+    if fixed {
+        d.device_sas = Some(Zeroizing::new(DEVICE_SAS));
+        h.host_sas = Some(Zeroizing::new(HOST_SAS));
+    }
     let m1 = d.write_message(&[]).unwrap();
     h.read_message(&m1).unwrap();
     let m2 = h.write_message(&[]).unwrap();
@@ -71,9 +77,10 @@ fn happy_path_and_matching_codes() {
     let f = fixture();
     let (d, h, _) = run(&f, false);
     assert!(d.is_finished() && h.is_finished());
-    let code = d.confirmation_code().unwrap();
+    let (ds, hsas) = (d.sas().unwrap(), h.sas().unwrap());
+    let code = hsas.code().unwrap();
     assert_eq!(code.len(), 6);
-    assert_eq!(code, h.confirmation_code().unwrap());
+    assert_eq!(code, ds.code_from_reveal(&hsas.reveal().unwrap()).unwrap());
     assert_eq!(
         h.remote_static().unwrap(),
         f.device.signed.bundle.channel_key
@@ -103,7 +110,7 @@ fn code_unavailable_before_finish() {
         &f.prologue.host_fingerprint,
     )
     .unwrap();
-    assert!(d.confirmation_code().is_err() && !d.is_finished());
+    assert!(d.sas().is_err() && !d.is_finished());
 }
 
 /// Message 1 carries no tag, so a prologue mismatch surfaces at message 3 at the latest.
@@ -297,7 +304,10 @@ fn receiver_that_skipped_rekey_fails() {
 fn vectors() -> Value {
     let f = fixture();
     let (d, h, msgs) = run(&f, true);
-    let code = d.confirmation_code().unwrap();
+    let (ds, hsas) = (d.sas().unwrap(), h.sas().unwrap());
+    let code = hsas.code().unwrap();
+    assert_eq!(code, ds.code_from_reveal(&hsas.reveal().unwrap()).unwrap());
+    let commit = commitment(&HOST_SAS);
     let (mut dt, mut ht) = (d.into_transport().unwrap(), h.into_transport().unwrap());
     dt.interval = VECTOR_INTERVAL;
     ht.interval = VECTOR_INTERVAL;
@@ -350,6 +360,9 @@ fn vectors() -> Value {
         "hello_payload": hex(HELLO),
         "messages": [hex(&msgs[0]), hex(&msgs[1]), hex(&msgs[2])],
         "handshake_hash": hex(&dt.handshake_hash()),
+        "host_sas": hex(&HOST_SAS),
+        "device_sas": hex(&DEVICE_SAS),
+        "sas_commitment": hex(&commit),
         "confirmation_code": code,
         "rekey_interval": VECTOR_INTERVAL,
         "transport": transport,
@@ -473,4 +486,82 @@ fn reader_rejects_early_payload() {
     let mut m1 = vec![0u8; 256];
     let n = raw.write_message(b"cleartext", &mut m1).unwrap();
     assert!(h.read_message(&m1[..n]).is_err());
+}
+
+// Regression for audit H3-1 (inverts poc/H3-1-confirm-code-grind): the code depends on the Host's
+// secret `host_sas`, which the initiator only learns after message 3 is fixed.
+#[test]
+fn code_depends_on_host_sas_and_the_initiator_cannot_compute_it_early() {
+    let f = fixture();
+    let (d, h, _) = run(&f, true);
+    let (ds, hs) = (d.sas().unwrap(), h.sas().unwrap());
+    let hash = hs.hash;
+    let code = hs.code().unwrap();
+    assert_eq!(code, confirm_code(&hash, &DEVICE_SAS, &HOST_SAS));
+    // same transcript inputs, other host_sas -> other code (for these fixed values)
+    assert_ne!(code, confirm_code(&hash, &DEVICE_SAS, &[0x43; SAS_LEN]));
+    // the device side has no code of its own and no `reveal` before the Host sends it
+    assert!(ds.code().is_err() && ds.reveal().is_err());
+    // a reveal that does not match the commitment is rejected
+    assert!(ds.code_from_reveal(&[0x43; SAS_LEN]).is_err());
+    assert_eq!(ds.code_from_reveal(&HOST_SAS).unwrap(), code);
+    // the Host has no commitment to check
+    assert!(hs.code_from_reveal(&HOST_SAS).is_err());
+}
+
+#[test]
+fn grinding_message_three_cannot_hit_a_code_that_depends_on_an_unknown_host_sas() {
+    // The attacker is the initiator towards the real Host: it varies its hello and predicts the
+    // code with its best guess of host_sas. The real Host (fixed, unknown host_sas) disagrees.
+    let f = fixture();
+    let trial = |i: u64| {
+        let mut d =
+            TunnelHandshake::device_inner(&f.device, &f.prologue, &f.host.signed, Some(&E_DEVICE))
+                .unwrap();
+        let mut h = TunnelHandshake::host_inner(&f.host, &f.prologue, Some(&E_HOST)).unwrap();
+        d.device_sas = Some(Zeroizing::new(DEVICE_SAS));
+        h.host_sas = Some(Zeroizing::new(HOST_SAS));
+        let m1 = d.write_message(&[]).unwrap();
+        h.read_message(&m1).unwrap();
+        let m2 = h.write_message(&[]).unwrap();
+        d.read_message(&m2).unwrap();
+        let m3 = d.write_message(&i.to_be_bytes()).unwrap();
+        h.read_message(&m3).unwrap();
+        let predicted = confirm_code(&d.sas().unwrap().hash, &DEVICE_SAS, &[0; SAS_LEN]);
+        (predicted, h.sas().unwrap().code().unwrap())
+    };
+    let trials: Vec<_> = (0..300).map(trial).collect();
+    // the code the victim device shows: some code the attacker can predict
+    let target = trials[100].0.clone();
+    for (predicted, real) in &trials {
+        if *predicted == target {
+            assert_ne!(*real, target, "a grinded message 3 must not reach the code");
+        }
+    }
+}
+
+#[test]
+fn message_two_must_carry_exactly_the_commitment() {
+    let f = fixture();
+    let raw_responder = |payload: &[u8]| {
+        // a Host whose message 2 carries the given payload instead of the commitment
+        let mut d = TunnelHandshake::device(
+            &f.device,
+            &f.prologue,
+            &f.host.signed,
+            &f.prologue.host_fingerprint,
+        )
+        .unwrap();
+        let mut host = build(false, &f.host, &f.prologue, None, None).unwrap();
+        let m1 = d.write_message(&[]).unwrap();
+        host.read_message(&m1).unwrap();
+        let mut state = host.state.take().unwrap();
+        let mut out = vec![0u8; MAX_HANDSHAKE_MESSAGE];
+        let n = state.write_message(payload, &mut out).unwrap();
+        d.read_message(&out[..n]).is_err()
+    };
+    assert!(raw_responder(&[]));
+    assert!(raw_responder(&[7; SAS_LEN - 1]));
+    assert!(raw_responder(&[7; SAS_LEN + 1]));
+    assert!(!raw_responder(&[7; SAS_LEN]));
 }

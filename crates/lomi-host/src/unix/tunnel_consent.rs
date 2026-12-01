@@ -165,7 +165,10 @@ impl Inner {
             p.kind == Kind::NewDevice || now.saturating_sub(p.at) < CONTROL_APPROVAL_MS
         });
     }
-    /// One outstanding approval per device, `MAX_PENDING` per account, `MAX_PROMPTS_PER_HOUR`.
+    /// One outstanding approval per device (a new prompt replaces the older one: the owner always
+    /// compares against the newest, audit H3-1), `MAX_PENDING` per account, `MAX_PROMPTS_PER_HOUR`
+    /// and `MAX_PROMPTS_PER_DEVICE_HOUR` (3 an hour, stricter than the 5 per 10 minutes the pairing
+    /// design asks for: each handshake has a fresh code, so prompts are the guessing budget).
     fn allow_prompt(&mut self, device: &Key, now: u64) -> bool {
         self.expire(now);
         self.prompts.retain(|t| now.saturating_sub(*t) < HOUR_MS);
@@ -177,11 +180,27 @@ impl Inner {
             .device_prompts
             .get(device)
             .is_some_and(|v| v.len() >= MAX_PROMPTS_PER_DEVICE_HOUR)
-            || self.pending.len() >= MAX_PENDING
+            || self
+                .pending
+                .iter()
+                .filter(|p| p.grant.device_key != *device)
+                .count()
+                >= MAX_PENDING
             || self.prompts.len() >= MAX_PROMPTS_PER_HOUR
-            || self.pending.iter().any(|p| p.grant.device_key == *device)
         {
             return false;
+        }
+        // The older prompt of this device ends; a waiting new device's circuit is closed.
+        let (old, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|p| p.grant.device_key == *device);
+        self.pending = rest;
+        for p in old {
+            if p.kind == Kind::NewDevice
+                && let Some(h) = &self.handle
+            {
+                let _ = h.push(Command::Deny { circuit: p.circuit });
+            }
         }
         self.prompts.push_back(now);
         self.device_prompts
@@ -1208,13 +1227,40 @@ mod tests {
     }
 
     #[test]
+    fn a_device_gets_at_most_three_prompts_an_hour_so_a_code_cannot_be_guessed_online() {
+        // Each handshake draws a fresh code (1 in 10^6), so the prompts a device can create are
+        // its guessing budget: far below the 5 per 10 minutes the pairing design allows.
+        let mut r = rig(Mode::Confirm);
+        r.ready(Some(vec![entry(1)]));
+        let mut pending = 0;
+        for n in 1..=20u8 {
+            r.clock.fetch_add(60_000, Ordering::SeqCst); // one handshake a minute for 20 minutes
+            if r.c.admit_circuit([n; 16], &device(1), &hello(5), "123456") == Admission::Pending {
+                pending += 1;
+            }
+        }
+        assert_eq!(pending, MAX_PROMPTS_PER_DEVICE_HOUR);
+        assert!(
+            r.c.pending().len() <= 1,
+            "the newest prompt replaced the older ones"
+        );
+    }
+
+    #[test]
     fn approval_prompts_are_rate_limited() {
         let mut r = rig(Mode::Confirm);
         let list: Vec<_> = (1..=12).map(entry).collect();
         r.ready(Some(list));
-        // one outstanding per device
+        // one outstanding per device: the newer prompt replaces the older one (H3-1)
         assert_eq!(admit(&r, 1, 1), Admission::Pending);
-        assert_eq!(admit(&r, 1, 2), Admission::Refuse);
+        assert_eq!(admit(&r, 1, 2), Admission::Pending);
+        assert_eq!(r.c.pending().len(), 1);
+        assert_eq!(r.c.pending()[0].circuit, [2; 16]);
+        assert!(
+            r.commands()
+                .iter()
+                .any(|c| matches!(c, Command::Deny { circuit } if *circuit == [1; 16]))
+        );
         // three open per account
         assert_eq!(admit(&r, 2, 3), Admission::Pending);
         assert_eq!(admit(&r, 3, 4), Admission::Pending);
@@ -1229,8 +1275,8 @@ mod tests {
             r.c.closed([n; 16]);
         }
         r.c.closed([4; 16]);
-        for (i, n) in (4..=10).enumerate() {
-            assert_eq!(admit(&r, n, 10 + n), Admission::Pending, "prompt {}", 4 + i);
+        for (i, n) in (4..=9).enumerate() {
+            assert_eq!(admit(&r, n, 10 + n), Admission::Pending, "prompt {}", 5 + i);
             r.c.closed([10 + n; 16]);
         }
         assert_eq!(
@@ -1446,7 +1492,9 @@ mod tests {
     mod engine {
         use super::*;
         use lomi_host_http::uplink::tunnels::{Config, Engine, Out, testing::Echo};
-        use lomi_remote_crypto::{Identity, Role, TunnelHandshake, TunnelPath, TunnelPrologue};
+        use lomi_remote_crypto::{
+            Identity, Role, Sas, TunnelHandshake, TunnelPath, TunnelPrologue,
+        };
         use lomi_remote_protocol::tunnel::HostGreeting;
         use serde_json::{Value, json};
 
@@ -1513,7 +1561,7 @@ mod tests {
         impl World {
             /// Relay-side `circuit.open`, then the device's three messages; returns the device
             /// side of the tunnel and what the Host sent after message 3.
-            fn connect(&mut self, c: u8) -> (lomi_remote_crypto::Tunnel, String, Vec<Out>) {
+            fn connect(&mut self, c: u8) -> (lomi_remote_crypto::Tunnel, Sas, Vec<Out>) {
                 let circuit = [c; 16];
                 let e = entry_of(&self.id);
                 let Value::Object(ev) = json!({
@@ -1551,10 +1599,10 @@ mod tests {
                 }))
                 .unwrap();
                 let m3 = hs.write_message(&hello.encode().unwrap()).unwrap();
-                let code = hs.confirmation_code().unwrap();
+                let sas = hs.sas().unwrap();
                 let noise = hs.into_transport().unwrap();
                 send(self, &m3);
-                (noise, code, self.e.take_out())
+                (noise, sas, self.e.take_out())
             }
             fn greeting(noise: &mut lomi_remote_crypto::Tunnel, outs: &[Out]) -> HostGreeting {
                 let Some(Out::Data { bytes, .. }) = outs.first() else {
@@ -1580,11 +1628,12 @@ mod tests {
         fn confirm_mode_gives_approval_pending_and_no_data_until_approved() {
             let mut w = world(Mode::Confirm);
             w.r.ready(Some(vec![entry_of(&w.id)]));
-            let (mut noise, code, outs) = w.connect(1);
+            let (mut noise, sas, outs) = w.connect(1);
             let HostGreeting::ApprovalPending(p) = World::greeting(&mut noise, &outs) else {
                 panic!("approval.pending expected")
             };
-            assert_eq!((format!("{:06}", p.code), outs.len()), (code.clone(), 1));
+            let code = sas.code_from_reveal(&p.reveal).unwrap();
+            assert_eq!(outs.len(), 1);
             assert_eq!(
                 w.r.c.pending()[0].code,
                 code,

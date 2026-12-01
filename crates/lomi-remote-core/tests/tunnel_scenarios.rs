@@ -174,6 +174,7 @@ struct FakeHost {
     circuit: [u8; 16],
     hello: Option<Hello>,
     code: String,
+    reveal: [u8; 32],
 }
 
 impl FakeHost {
@@ -205,6 +206,7 @@ impl FakeHost {
             circuit: prologue.circuit_id,
             hello: None,
             code: String::new(),
+            reveal: [0; 32],
         };
         let f = h.frame(&m2);
         (h, f)
@@ -219,7 +221,8 @@ impl FakeHost {
         let hello = hs.read_message(m3).unwrap();
         self.hello = Some(Hello::decode(&hello).unwrap());
         hs.verify_device(device).unwrap();
-        self.code = hs.confirmation_code().unwrap();
+        let sas = hs.sas().unwrap();
+        (self.code, self.reveal) = (sas.code().unwrap(), sas.reveal().unwrap());
         self.noise = Some(hs.into_transport().unwrap());
     }
 
@@ -542,9 +545,8 @@ fn approval_pending_shows_the_same_code_then_welcome() {
     let mut rig = Rig::new(json!([]));
     let mut host = rig.attempt(1);
     rig.now = 1_000;
-    let code: u32 = host.code.parse().unwrap();
     let r = rig.relay(&host.greet(HostGreeting::ApprovalPending(ApprovalPending {
-        code,
+        reveal: host.reveal,
         deadline_ms: 120_000,
     })));
     let e = &ev_of(&r, "tunnelState")[0];
@@ -575,13 +577,12 @@ fn control_pending_shows_the_own_code_and_a_wrong_one_closes() {
     let mut rig = Rig::new(json!([]));
     let mut host = rig.open(1);
     rig.now = 5_000;
-    let code: u32 = host.code.parse().unwrap();
     let frame = |c| TunnelFrame::control_pending(c, 120_000).unwrap();
-    let r = rig.relay(&host.send(&[frame(code)]));
+    let r = rig.relay(&host.send(&[frame(host.reveal)]));
     let e = &ev_of(&r, "controlPending")[0];
     assert_eq!(e["code"].as_str(), Some(host.code.as_str()));
     assert_eq!(e["deadline"].as_u64(), Some(125_000));
-    let r = rig.relay(&host.send(&[frame((code + 1) % 1_000_000)]));
+    let r = rig.relay(&host.send(&[frame([9; 32])]));
     let closed = &ev_of(&r, "tunnelState")[0];
     assert_eq!(closed["reason"].as_str(), Some("codeMismatch"));
 }
@@ -590,9 +591,8 @@ fn control_pending_shows_the_own_code_and_a_wrong_one_closes() {
 fn approval_deadline_closes_and_releases_the_circuit() {
     let mut rig = Rig::new(json!([]));
     let mut host = rig.attempt(1);
-    let code: u32 = host.code.parse().unwrap();
     rig.relay(&host.greet(HostGreeting::ApprovalPending(ApprovalPending {
-        code,
+        reveal: host.reveal,
         deadline_ms: 120_000,
     })));
     rig.now = 119_999;
@@ -608,12 +608,11 @@ fn approval_deadline_closes_and_releases_the_circuit() {
 }
 
 #[test]
-fn a_wrong_approval_code_closes() {
+fn a_reveal_that_does_not_match_the_commitment_closes() {
     let rig = Rig::new(json!([]));
     let mut host = rig.attempt(1);
-    let code = (host.code.parse::<u32>().unwrap() + 1) % 1_000_000;
     let r = rig.relay(&host.greet(HostGreeting::ApprovalPending(ApprovalPending {
-        code,
+        reveal: [9; 32],
         deadline_ms: 1000,
     })));
     assert_eq!(states(&r), ["closed:codeMismatch"]);

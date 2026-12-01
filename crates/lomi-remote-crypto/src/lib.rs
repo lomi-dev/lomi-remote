@@ -23,8 +23,8 @@ pub use host_key_enrollment::{
 mod mailbox;
 mod tunnel;
 pub use tunnel::{
-    Tunnel, TunnelHandshake, TunnelPath, TunnelPrologue, MAX_HELLO_PAYLOAD, MAX_TUNNEL_CIPHERTEXT,
-    MAX_TUNNEL_PLAINTEXT, REKEY_INTERVAL,
+    Sas, Tunnel, TunnelHandshake, TunnelPath, TunnelPrologue, MAX_HELLO_PAYLOAD,
+    MAX_TUNNEL_CIPHERTEXT, MAX_TUNNEL_PLAINTEXT, REKEY_INTERVAL, SAS_LEN,
 };
 mod wire;
 pub use enrollment::{EnrollmentChallenge, SignedEnrollmentProof, ENROLLMENT_PROOF_DOMAIN};
