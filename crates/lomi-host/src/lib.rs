@@ -88,8 +88,9 @@ pub mod windows_task;
 pub use unix::repair_profile_device_binding;
 #[cfg(any(unix, windows))]
 pub use unix::{
-    initialize_profile, run, run_bound, run_bound_identity, run_existing, start, start_bound,
-    start_existing, start_identity_bound, stop, stop_bound,
+    EmbeddedConfig, EmbeddedHost, initialize_profile, run, run_bound, run_bound_identity,
+    run_existing, start, start_bound, start_embedded, start_existing, start_identity_bound, stop,
+    stop_bound,
 };
 #[cfg(any(unix, windows))]
 pub fn suggested_host_display_name(

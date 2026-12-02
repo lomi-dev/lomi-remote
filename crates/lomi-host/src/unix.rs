@@ -61,6 +61,8 @@ fn admin_host_identity_pin(
 mod auth;
 mod desktop_namespace;
 mod desktop_namespace_recovery;
+#[cfg(all(test, unix))]
+mod embedded_tests;
 mod local_streams;
 mod namespace_runtime;
 mod native_editor;
@@ -238,7 +240,7 @@ impl Coordinator {
     fn with_terminals(
         store: HostStore,
         stopping: Arc<AtomicBool>,
-        terminals: TerminalService,
+        terminals: Arc<TerminalService>,
     ) -> Result<Self, StoreError> {
         let git_reads = remote_git::Reads::default();
         let git_mutations = remote_git_mutations::Mutations::new(git_reads.roots());
@@ -251,7 +253,7 @@ impl Coordinator {
             owner: shared_owner::SharedOwner::new(store)?,
             deferred_completions: Arc::new(Mutex::new(rpc::CompletionQueue::new())),
             auth: Mutex::new(None),
-            terminals: Arc::new(terminals),
+            terminals,
             stopping,
             workspace_locks: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
             files: remote_files::Roots::default(),
@@ -1204,6 +1206,7 @@ pub fn run_bound_identity(
         Some(expected_identity.host_id),
         Some(expected_identity.profile_id),
         true,
+        None,
     )
 }
 
@@ -1238,6 +1241,7 @@ pub(super) fn run_with_ready_existing(
         None,
         None,
         true,
+        None,
     )
 }
 
@@ -1256,6 +1260,7 @@ pub(super) fn run_with_ready_existing_identity(
         Some(expected_identity.host_id),
         Some(expected_identity.profile_id),
         true,
+        None,
     )
 }
 
@@ -1903,13 +1908,24 @@ fn merge_profile_identity_pins(
 /// a committed identity. Complete receipts pin both HostId and profile ID;
 /// setup-journal IDs only attenuate initialization and never mint identity.
 pub fn initialize_profile(profile: &Path) -> Result<lomi_host_store::Identity, HostError> {
+    initialize_profile_for(profile, false)
+}
+
+fn initialize_profile_for(
+    profile: &Path,
+    embedded: bool,
+) -> Result<lomi_host_store::Identity, HostError> {
     require_host_account()?;
     let lock = OwnerLock::acquire(profile)?;
     // The root projection is optional only for this initializer: the first
     // signed admin install publishes it after the selected-account DB identity
     // is observed. If present, it is a mandatory conjunctive pin.
     let current_executable = std::env::current_exe().map_err(|_| HostError::Unavailable)?;
-    let admin_identity = admin_host_identity_pin(profile, &current_executable, false)?;
+    let admin_identity = if embedded {
+        None
+    } else {
+        admin_host_identity_pin(profile, &current_executable, false)?
+    };
     let journal_host_id =
         lomi_platform::setup_journal::read_expected_host_id(lock.profile().path())
             .map_err(|_| HostError::InvalidProfile)?;
@@ -2065,6 +2081,7 @@ fn run_with_managed_callbacks_bound(
         expected_host_id,
         None,
         true,
+        None,
     )
 }
 
@@ -2088,6 +2105,7 @@ fn run_with_managed_callbacks_using_auth_bound(
         expected_host_id,
         None,
         false,
+        None,
     )
 }
 
@@ -2116,6 +2134,7 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
     expected_host_id: Option<HostId>,
     expected_profile_id: Option<IpcProfileId>,
     existing_profile: bool,
+    embedded: Option<Embedded>,
 ) -> Result<(), HostError> {
     #[cfg(unix)]
     raise_fd_limit();
@@ -2131,7 +2150,11 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
         OwnerLock::acquire(profile)?
     };
     let current_executable = std::env::current_exe().map_err(|_| HostError::Unavailable)?;
-    let admin_identity = admin_host_identity_pin(profile, &current_executable, true)?;
+    // The admin-managed pin binds the installed `lomiremote` service, never an embedding app.
+    let admin_identity = match embedded {
+        Some(_) => None,
+        None => admin_host_identity_pin(profile, &current_executable, true)?,
+    };
     let durable_host_id =
         lomi_platform::setup_journal::read_expected_host_id(lock.profile().path())
             .map_err(|_| HostError::InvalidProfile)?;
@@ -2226,10 +2249,18 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
         build_id: env!("CARGO_PKG_VERSION").to_owned(),
     };
     let endpoint = Arc::new(OwnerEndpoint::bind(lock, discovery)?);
-    let stopping = Arc::new(AtomicBool::new(false));
+    let stopping = embedded
+        .as_ref()
+        .map_or_else(|| Arc::new(AtomicBool::new(false)), |e| e.stopping.clone());
     let _stop_on_drop = StopOnDrop(stopping.clone());
     let mut signal_guards = SignalGuards(Vec::new());
-    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+    // An embedding app owns its signals; it stops the Host through `EmbeddedHost`.
+    let signals: &[_] = if embedded.is_some() {
+        &[]
+    } else {
+        &[signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM]
+    };
+    for &signal in signals {
         signal_guards.0.push(
             signal_hook::flag::register(signal, stopping.clone())
                 .map_err(|_| HostError::Unavailable)?,
@@ -2237,25 +2268,32 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
     }
     let executable = std::env::current_exe().map_err(|_| HostError::Unavailable)?;
     let auth_configuration = store.auth_configuration().map_err(|_| HostError::Storage)?;
-    let mut coordinator = Coordinator::with_terminals(
-        store,
-        stopping.clone(),
-        TerminalService::with_worker_in_profile(executable, profile.to_path_buf()),
-    )
-    .map_err(|_| HostError::Storage)?;
+    let terminals = match &embedded {
+        Some(e) => e.terminals.clone(),
+        None => Arc::new(TerminalService::with_worker_in_profile(
+            executable,
+            profile.to_path_buf(),
+        )),
+    };
+    let mut coordinator = Coordinator::with_terminals(store, stopping.clone(), terminals)
+        .map_err(|_| HostError::Storage)?;
     coordinator.profile = Some(profile.to_path_buf());
     // API provider keys come from the same secret storage as Git credentials, read only by the
     // chat engine right before a request; without a configured provider there are none.
     let keys = auth_configuration.and_then(|configuration| {
         crate::git_credentials::HostGitCredentials::new(profile.to_path_buf(), configuration).ok()
     });
-    coordinator.chat = remote_chat::Chat::at(
-        profile.join("chat"),
-        keys.map(|storage| {
-            Arc::new(move |id: &str| storage.read_chat_key(id).map_err(|e| e.to_string()))
-                as remote_chat::KeyReader
-        }),
-    );
+    coordinator.chat = match &embedded {
+        // The desktop's own engine: its storage, keys and CLIs.
+        Some(e) => remote_chat::Chat::with_engine(e.chat.clone()),
+        None => remote_chat::Chat::at(
+            profile.join("chat"),
+            keys.map(|storage| {
+                Arc::new(move |id: &str| storage.read_chat_key(id).map_err(|e| e.to_string()))
+                    as remote_chat::KeyReader
+            }),
+        ),
+    };
     let native_editor = Arc::new(native_editor::NativeEditorHost::new(
         profile.to_path_buf(),
         coordinator.owner.clone(),
@@ -2584,7 +2622,8 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
     }
     // No chat CLI may outlive the Host.
     coordinator.chat.shutdown();
-    if coordinator.terminals.shutdown().is_err() {
+    // An embedding desktop keeps its terminals; they were never the Host's to stop.
+    if embedded.is_none() && coordinator.terminals.shutdown().is_err() {
         failure = Some(HostError::Cleanup);
     } else {
         let cleanup_cancelled = AtomicBool::new(false);
@@ -2615,6 +2654,100 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
     match failure {
         Some(error) => Err(error),
         None => Ok(()),
+    }
+}
+
+/// What an app hosting the Host in its own process lends it: its live terminal sessions and
+/// chat engine, which outlive the Host.
+pub struct EmbeddedConfig {
+    pub profile: PathBuf,
+    pub terminals: Arc<TerminalService>,
+    pub chat: lomi_chat::engine::Engine,
+}
+
+struct Embedded {
+    terminals: Arc<TerminalService>,
+    chat: lomi_chat::engine::Engine,
+    stopping: Arc<AtomicBool>,
+}
+
+/// A Host running on a thread of the embedding app; dropping it stops the Host.
+pub struct EmbeddedHost {
+    stopping: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<Result<(), HostError>>>,
+}
+
+impl EmbeddedHost {
+    /// The Host loop ended on its own (failure); `shutdown` reports why.
+    pub fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+    /// Stops serving and waits for the Host to release its profile. Terminals and chats stay.
+    pub fn shutdown(mut self) -> Result<(), HostError> {
+        self.stop()
+    }
+    fn stop(&mut self) -> Result<(), HostError> {
+        self.stopping.store(true, Ordering::Release);
+        match self.thread.take() {
+            Some(t) => t.join().map_err(|_| HostError::Cleanup)?,
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for EmbeddedHost {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+/// Runs the same Host as `run`, inside the calling app's process, over the app's own terminals
+/// and chat engine (a desktop sharing its live workspaces). Returns once the local IPC endpoint
+/// accepts connections; the profile is initialized on first use.
+pub fn start_embedded(config: EmbeddedConfig) -> Result<EmbeddedHost, HostError> {
+    let identity = initialize_profile_for(&config.profile, true)?;
+    let stopping = Arc::new(AtomicBool::new(false));
+    let embedded = Embedded {
+        terminals: config.terminals,
+        chat: config.chat,
+        stopping: stopping.clone(),
+    };
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let profile = config.profile;
+    let thread = thread::Builder::new()
+        .name("lomi-host".into())
+        .spawn(move || {
+            let failed = ready_tx.clone();
+            let result = run_with_managed_callbacks_using_auth_bound_mode(
+                &profile,
+                move |_| {
+                    let _ = ready_tx.send(Ok(()));
+                    Ok(())
+                },
+                |result| result,
+                auth::start,
+                Some(identity.host_id),
+                Some(identity.profile_id),
+                true,
+                Some(embedded),
+            );
+            if let Err(error) = &result {
+                let _ = failed.send(Err(*error));
+            }
+            result
+        })
+        .map_err(|_| HostError::Unavailable)?;
+    let mut host = EmbeddedHost {
+        stopping,
+        thread: Some(thread),
+    };
+    match ready_rx.recv() {
+        Ok(Ok(())) => Ok(host),
+        Ok(Err(error)) => {
+            let _ = host.stop();
+            Err(error)
+        }
+        Err(_) => Err(host.stop().err().unwrap_or(HostError::Unavailable)),
     }
 }
 

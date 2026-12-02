@@ -648,7 +648,8 @@ impl Fx {
         .unwrap();
         fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
         let mut coordinator =
-            Coordinator::with_terminals(store, Arc::new(AtomicBool::new(false)), service).unwrap();
+            Coordinator::with_terminals(store, Arc::new(AtomicBool::new(false)), Arc::new(service))
+                .unwrap();
         coordinator.chat = remote_chat::Chat::with_resolver(dir.0.join("chat"), move |cli| {
             (cli == "claude").then(|| claude.clone())
         });
