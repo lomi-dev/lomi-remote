@@ -396,7 +396,13 @@ impl Pty {
                     && info.si_pid() != 0
             };
             if seen {
-                return (info.si_code == libc::CLD_EXITED).then(|| unsafe { info.si_status() });
+                let status = unsafe { info.si_status() };
+                // Shell convention, as portable_pty reported it: 128 + signal.
+                return match info.si_code {
+                    libc::CLD_EXITED => Some(status),
+                    libc::CLD_KILLED | libc::CLD_DUMPED => Some(128 + status),
+                    _ => None,
+                };
             }
             if Instant::now() >= deadline {
                 return None;
