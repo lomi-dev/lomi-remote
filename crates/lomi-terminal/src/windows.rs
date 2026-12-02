@@ -20,11 +20,7 @@ impl Pty {
             executable: profile.executable.clone(),
             args: profile.args.iter().map(Into::into).collect(),
             cwd: profile.cwd.clone(),
-            environment: profile
-                .environment
-                .iter()
-                .map(|(k, v)| (k.into(), v.into()))
-                .collect(),
+            environment: environment(&profile.environment),
             rows: profile.rows,
             cols: profile.cols,
         };
@@ -257,4 +253,20 @@ pub(super) fn pump(
     if !matches!(core.pty.cleanup, Cleanup::Failed) || core.pty.uncertain_output {
         let _ = core.pty.stop();
     }
+}
+
+/// An inherited Windows environment holds per-drive `=C:` entries and may repeat a name in
+/// another case; the native spawn rejects both, so drop the former and keep the last of each.
+fn environment(vars: &[(String, String)]) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut kept: Vec<(String, String)> = Vec::new();
+    for (key, value) in vars
+        .iter()
+        .filter(|(k, _)| !k.is_empty() && !k.contains('='))
+    {
+        kept.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
+        kept.push((key.clone(), value.clone()));
+    }
+    kept.into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect()
 }

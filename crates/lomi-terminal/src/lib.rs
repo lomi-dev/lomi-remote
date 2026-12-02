@@ -2029,6 +2029,8 @@ pub fn internal_pty_coalition_recover(profile_dir: &std::path::Path) -> Result<(
 
 #[cfg(all(test, unix))]
 mod attended_tests;
+#[cfg(all(test, windows))]
+mod attended_windows_tests;
 #[cfg(test)]
 mod batch_tests {
     use super::*;
