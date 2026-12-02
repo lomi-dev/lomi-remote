@@ -127,6 +127,30 @@ pub fn attach_prompt(text: &str, files: &[(String, String)]) -> String {
     format!("{text}{sep}Attached files:{list}")
 }
 
+/// Makes Claude read CLAUDE.md files of `--add-dir` folders.
+const CLAUDE_MD_FROM_DIRS: &str = r#"{"env":{"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD":"1"}}"#;
+
+/// `cwd` and its parents up to the repository root (the folder holding `.git`); only `cwd`
+/// outside a repository, so a read-only thread never gains read access above its project.
+pub fn instruction_dirs(cwd: &Path) -> Vec<String> {
+    let dirs: Vec<&Path> = cwd.ancestors().collect();
+    let root = dirs.iter().position(|d| d.join(".git").exists());
+    dirs[..=root.unwrap_or(0)]
+        .iter()
+        .map(|d| d.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The user's own CLAUDE.md (`$CLAUDE_CONFIG_DIR` or `~/.claude`), which `--restricted` skips.
+pub fn user_claude_md() -> Option<String> {
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::home().join(".claude"));
+    let text = std::fs::read_to_string(dir.join("CLAUDE.md")).ok()?;
+    // shortcut: `@path` imports are not expanded; follow them if users rely on imports.
+    (!text.trim().is_empty()).then(|| text.chars().take(64 * 1024).collect())
+}
+
 /// Codex config override that drops every configured MCP server.
 const CODEX_NO_MCP: &str = "mcp_servers={}";
 
@@ -167,6 +191,12 @@ pub fn argv(i: &Invocation) -> (Vec<String>, Option<String>) {
                         // No MCP servers (user, project or `.mcp.json`) and no project or local
                         // settings (hooks, allow rules) of a possibly untrusted folder.
                         add(&["--strict-mcp-config", "--setting-sources", "user"]);
+                    }
+                    // Both modes above skip the project's CLAUDE.md; load it from the folder up to
+                    // the repository root without its settings (owner decision, audit 2026-12 D3-2).
+                    add(&["--settings", CLAUDE_MD_FROM_DIRS]);
+                    for d in instruction_dirs(Path::new(i.cwd)) {
+                        add(&[&format!("--add-dir={d}")]);
                     }
                 }
                 // Edit relies on the CLI to guard hook and settings files of the project.
@@ -1786,6 +1816,40 @@ not json"#,
         }
     }
 
+    #[test]
+    fn read_only_claude_loads_instruction_files_up_to_the_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, sub) = (dir.path().join("repo"), dir.path().join("repo/a/b"));
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        assert_eq!(
+            instruction_dirs(&sub),
+            [s(&sub), s(&repo.join("a")), s(&repo)]
+        );
+        // Outside a repository only the folder itself, never its parents.
+        assert_eq!(instruction_dirs(dir.path()), [s(dir.path())]);
+        for restricted in [false, true] {
+            let a = argv(&Invocation {
+                restricted,
+                cwd: &s(&sub),
+                ..inv("claude", None, "")
+            })
+            .0;
+            let pos = a.iter().position(|v| v == "--settings").unwrap();
+            assert_eq!(a[pos + 1], CLAUDE_MD_FROM_DIRS);
+            assert!(a.contains(&format!("--add-dir={}", s(&repo))));
+        }
+        for p in [Permissions::Edit, Permissions::Full] {
+            let a = argv(&Invocation {
+                permissions: p,
+                ..inv("claude", None, "")
+            })
+            .0;
+            assert!(!a.iter().any(|v| v == "--settings"));
+        }
+    }
+
     fn strs(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
@@ -1809,7 +1873,10 @@ not json"#,
                 "Bash,Edit,MultiEdit,Write,NotebookEdit",
                 "--strict-mcp-config",
                 "--setting-sources",
-                "user"
+                "user",
+                "--settings",
+                CLAUDE_MD_FROM_DIRS,
+                "--add-dir=/w"
             ])
         );
         assert_eq!(stdin.as_deref(), Some("hi"));
@@ -1826,6 +1893,9 @@ not json"#,
                 "--strict-mcp-config",
                 "--setting-sources",
                 "user",
+                "--settings",
+                CLAUDE_MD_FROM_DIRS,
+                "--add-dir=/w",
                 "--append-system-prompt",
                 "be brief"
             ])

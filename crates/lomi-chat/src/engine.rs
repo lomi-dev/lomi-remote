@@ -1215,6 +1215,23 @@ fn cli_job(
     rewind: Option<(PendingRewind, String)>,
 ) -> CliJob {
     let (thread, files) = (&accepted.thread, &accepted.user.attachments);
+    // `--restricted` skips the user's own CLAUDE.md, so it travels with the instructions
+    // (owner decision, audit 2026-12 D3-2).
+    let with_user;
+    let user_md = (cli_id == "claude" && restricted && thread.permissions == Permissions::ReadOnly)
+        .then(cli::user_claude_md)
+        .flatten();
+    let system = match user_md {
+        Some(md) if system.trim().is_empty() => {
+            with_user = md;
+            with_user.as_str()
+        }
+        Some(md) => {
+            with_user = format!("{system}\n\n{md}");
+            with_user.as_str()
+        }
+        None => system,
+    };
     let cwd = thread
         .cwd
         .as_deref()
