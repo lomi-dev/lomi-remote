@@ -2128,7 +2128,7 @@ impl Term {
                 *sequence,
                 false,
             ),
-            TerminalEvent::Exited { sequence } => (
+            TerminalEvent::Exited { sequence, .. } => (
                 TerminalHostMessage::Exit {
                     seq: *sequence,
                     code: None,

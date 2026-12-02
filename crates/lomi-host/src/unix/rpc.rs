@@ -403,7 +403,7 @@ impl ConnectionState {
                             }),
                         })));
                     }
-                    TerminalEvent::Exited { sequence } => {
+                    TerminalEvent::Exited { sequence, .. } => {
                         let terminal = subscription.terminal.clone();
                         let frame = stream_frame(TerminalStreamFrame::Delta(TerminalDelta {
                             terminal: terminal.clone(),

@@ -5,8 +5,8 @@ use lomi_remote_protocol::{
     ConsumerAuthorizationId, SessionEpoch, TerminalSessionId, ipc::LocalShellIntegration,
     streams::WorkingDirectory,
 };
-use lomi_terminal_state::TerminalState;
 pub use lomi_terminal_state::{AgentSignals, Update};
+use lomi_terminal_state::{Limits, TerminalState};
 #[cfg(any(unix, windows))]
 use std::thread;
 use std::{
@@ -155,6 +155,8 @@ pub enum TerminalEvent {
     },
     Exited {
         sequence: u64,
+        /// Only known for attended sessions; `None` for a signal or when unknown.
+        code: Option<i32>,
     },
     ResyncRequired,
 }
@@ -322,11 +324,14 @@ struct Core {
     inputs: VecDeque<SavedInput>,
     resizes: VecDeque<(AuthenticatedConnection, ResizeReceipt)>,
     exited: bool,
+    exit_code: Option<i32>,
     closing: bool,
     exited_at: Option<Instant>,
     retired: bool,
     retirement: Option<Uuid>,
     stats: SessionStats,
+    /// Raw output tap; present exactly for attended sessions.
+    owner: Option<Arc<owner::OwnerShared>>,
     /// The foreground process group when the agent signals last changed.
     #[cfg_attr(not(unix), allow(dead_code))]
     agent_group: Option<u32>,
@@ -394,14 +399,25 @@ impl Core {
         }
     }
     fn state_changed(&mut self) -> Result<()> {
-        let update = self.model.take_update().map_err(|_| Error::StateFailed)?;
+        // An attended terminal may outgrow what a remote view can be sent; the owner
+        // keeps working from the raw tap, so a model failure must not end the session.
+        let attended = self.owner.is_some();
+        let update = match self.model.take_update() {
+            Ok(update) => update,
+            Err(_) if attended => return Ok(()),
+            Err(_) => return Err(Error::StateFailed),
+        };
         // A delta that would take up most of a subscriber's queue goes out as the snapshot it
         // describes (the model keeps both under the message limit), so one big change can
         // never push every subscriber into resync again and again.
         let update = match update {
-            Update::Delta(d) if d.approx_bytes() > ATTACHMENT_BYTES / 2 => Update::Snapshot(
-                Box::new(self.model.snapshot().map_err(|_| Error::StateFailed)?),
-            ),
+            Update::Delta(d) if d.approx_bytes() > ATTACHMENT_BYTES / 2 => {
+                match self.model.snapshot() {
+                    Ok(snapshot) => Update::Snapshot(Box::new(snapshot)),
+                    Err(_) if attended => return Ok(()),
+                    Err(_) => return Err(Error::StateFailed),
+                }
+            }
             other => other,
         };
         let working_directory = self
@@ -438,6 +454,24 @@ impl Core {
             },
             128,
         );
+    }
+    /// Records the exit and tells subscribers and the owner tap.
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+    fn announce_exit(&mut self) {
+        #[cfg(any(unix, windows))]
+        if self.owner.is_some() {
+            self.exit_code = self.pty.exit_code();
+        }
+        self.publish(
+            TerminalEvent::Exited {
+                sequence: self.model.sequence(),
+                code: self.exit_code,
+            },
+            128,
+        );
+        if let Some(owner) = &self.owner {
+            owner.finish(self.exit_code);
+        }
     }
     fn revoke(&mut self) {
         if self.lease.take().is_some() {
@@ -684,6 +718,7 @@ impl Drop for SpawnPreparation<'_> {
 #[derive(Default)]
 pub struct TerminalService {
     sessions: Mutex<SessionRegistry>,
+    attended: bool,
 
     #[cfg(unix)]
     worker_executable: Option<PathBuf>,
@@ -695,12 +730,29 @@ impl TerminalService {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Sessions owned by the user at this machine: in-process PTY on every OS (also
+    /// macOS, with no worker or custodian), up to 1000x1000 cells, no session cap, and
+    /// the `owner_*` calls. Cleanup is best effort: the child's process group is killed
+    /// on stop, as a terminal emulator does.
+    pub fn attended() -> Self {
+        let mut service = Self::default();
+        service.attended = true;
+        service
+    }
+    fn limits(&self) -> Limits {
+        if self.attended {
+            Limits::ATTENDED
+        } else {
+            Limits::HOST
+        }
+    }
     /// Use the same executable's private worker mode for crash-supervised PTYs.
     pub fn with_worker(executable: PathBuf) -> Self {
         #[cfg(not(unix))]
         let _ = executable;
         Self {
             sessions: Mutex::default(),
+            attended: false,
 
             #[cfg(unix)]
             worker_executable: Some(executable),
@@ -820,14 +872,15 @@ impl TerminalService {
             if sessions.contains_key(&id) || sessions.pending.contains_key(&id) {
                 return Err(Error::SessionExists);
             }
-            if sessions.occupied() >= MAX_SESSIONS {
+            if !self.attended && sessions.occupied() >= MAX_SESSIONS {
                 return Err(Error::ResourceExhausted);
             }
-            let model = TerminalState::new_with_epoch(
+            let model = TerminalState::new_with_limits(
                 profile.rows.into(),
                 profile.cols.into(),
                 profile.history,
                 epoch,
+                self.limits(),
             )
             .map_err(|_| Error::InvalidArgument)?;
             let control = Arc::new(SpawnControl {
@@ -944,11 +997,11 @@ impl TerminalService {
                     supervisor::spawn(executable, profile, pre_spawn_gate)?
                 }
                 None => {
+                    // Host on macOS needs the privileged custodian for guaranteed cleanup.
                     #[cfg(target_os = "macos")]
-                    {
+                    if !self.attended {
                         return Err(Error::InvalidArgument);
                     }
-                    #[cfg(not(target_os = "macos"))]
                     unix::Pty::spawn(profile, pre_spawn_gate)?
                 }
             };
@@ -972,6 +1025,7 @@ impl TerminalService {
                 inputs: VecDeque::new(),
                 resizes: VecDeque::new(),
                 exited: false,
+                exit_code: None,
                 closing: false,
                 exited_at: None,
                 retired: false,
@@ -981,6 +1035,7 @@ impl TerminalService {
                     stats.touch();
                     stats
                 },
+                owner: self.attended.then(Default::default),
                 agent_group: None,
                 pty,
             }));
@@ -1054,12 +1109,13 @@ impl TerminalService {
         Ok(exits)
     }
     pub fn at_capacity(&self) -> Result<bool> {
-        Ok(self
-            .sessions
-            .lock()
-            .map_err(|_| Error::StateFailed)?
-            .occupied()
-            >= MAX_SESSIONS)
+        Ok(!self.attended
+            && self
+                .sessions
+                .lock()
+                .map_err(|_| Error::StateFailed)?
+                .occupied()
+                >= MAX_SESSIONS)
     }
     /// Reserve an exited model with no subscribers/control, persist without
     /// map/Core locks, then commit that exact reservation before RAM removal.
@@ -1215,7 +1271,8 @@ impl TerminalService {
         );
         if core.exited {
             let sequence = core.model.sequence();
-            core.publish(TerminalEvent::Exited { sequence }, 128);
+            let code = core.exit_code;
+            core.publish(TerminalEvent::Exited { sequence, code }, 128);
         }
         Ok(Attachment {
             snapshot,
@@ -1576,6 +1633,105 @@ impl TerminalService {
         let core = session.core.lock().map_err(|_| Error::StateFailed)?;
         Ok(core.pty.foreground_group())
     }
+    /// The session's child process (leader of its own process group).
+    pub fn child_pid(&self, id: TerminalSessionId) -> Result<Option<u32>> {
+        let session = self.session(id)?;
+        let core = session.core.lock().map_err(|_| Error::StateFailed)?;
+        #[cfg(any(unix, windows))]
+        return Ok(core.pty.child_pid());
+        #[cfg(not(any(unix, windows)))]
+        Ok(None)
+    }
+    fn attended_session(&self, id: TerminalSessionId) -> Result<Arc<Session>> {
+        if !self.attended {
+            return Err(Error::InvalidArgument);
+        }
+        self.session(id)
+    }
+    /// Attended only. Writes all of `bytes` (in `INPUT_LIMIT` chunks), blocking until
+    /// done or the session ends. The owner takes control: a remote lease is revoked.
+    pub fn owner_input(
+        &self,
+        id: TerminalSessionId,
+        epoch: SessionEpoch,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let session = self.attended_session(id)?;
+        session
+            .core
+            .lock()
+            .map_err(|_| Error::StateFailed)?
+            .check(epoch)
+            .map(|()| ())?;
+        let mut written = 0;
+        while written < bytes.len() {
+            // Locked per attempt: the pump needs the lock to drain the child's output,
+            // which a child blocked on a full terminal may be waiting for.
+            let mut core = session.core.lock().map_err(|_| Error::StateFailed)?;
+            core.check(epoch)?;
+            core.revoke();
+            let end = bytes.len().min(written + INPUT_LIMIT);
+            #[cfg(any(unix, windows))]
+            match core.pty.write(&bytes[written..end]) {
+                Ok(0) => return Err(Error::SessionExited),
+                Ok(n) => {
+                    written += n;
+                    core.stats.touch();
+                    continue;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(_) => return Err(Error::SessionExited),
+            }
+            #[cfg(not(any(unix, windows)))]
+            return Err(Error::UnsupportedPlatform);
+            drop(core);
+            thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+    /// Attended only. Resizes without a lease (a remote lease is revoked); the model
+    /// and subscribers see it as they see any resize.
+    pub fn owner_resize(
+        &self,
+        id: TerminalSessionId,
+        epoch: SessionEpoch,
+        rows: u16,
+        cols: u16,
+    ) -> Result<()> {
+        let session = self.attended_session(id)?;
+        let mut core = session.core.lock().map_err(|_| Error::StateFailed)?;
+        core.check(epoch)?;
+        core.model
+            .validate_size(rows.into(), cols.into())
+            .map_err(|_| Error::InvalidArgument)?;
+        core.revoke();
+        #[cfg(any(unix, windows))]
+        core.pty
+            .resize(rows, cols)
+            .map_err(|_| Error::OutcomeUnknown)?;
+        core.model
+            .resize(rows.into(), cols.into())
+            .map_err(|_| Error::OutcomeUnknown)?;
+        core.state_changed().map_err(|_| Error::OutcomeUnknown)
+    }
+    /// Attended only. The session's raw output, from its first byte. There is one tap
+    /// per session: a second call returns `InvalidArgument`.
+    pub fn owner_output(&self, id: TerminalSessionId, epoch: SessionEpoch) -> Result<OwnerOutput> {
+        let session = self.attended_session(id)?;
+        let core = session.core.lock().map_err(|_| Error::StateFailed)?;
+        core.check_read(epoch)?;
+        core.owner.as_ref().ok_or(Error::InvalidArgument)?.take()
+    }
+    /// Attended only. Releases `bytes` received from the tap so the pump can read on.
+    pub fn owner_ack(&self, id: TerminalSessionId, bytes: usize) -> Result<()> {
+        let session = self.attended_session(id)?;
+        let core = session.core.lock().map_err(|_| Error::StateFailed)?;
+        core.owner
+            .as_ref()
+            .ok_or(Error::InvalidArgument)?
+            .ack(bytes);
+        Ok(())
+    }
     /// The session's agent signals, read with its foreground group in one lock.
     #[cfg(unix)]
     pub fn agent(&self, id: TerminalSessionId) -> Result<AgentContext> {
@@ -1776,6 +1932,8 @@ impl Drop for TerminalService {
         let _ = self.shutdown();
     }
 }
+mod owner;
+pub use owner::{OWNER_HIGH_WATER, OwnerEvent, OwnerOutput};
 #[cfg(unix)]
 mod unix;
 
@@ -1845,6 +2003,8 @@ pub fn internal_pty_coalition_recover(profile_dir: &std::path::Path) -> Result<(
 
 // Pure lock/gate regressions: inert backend, no PTY, worker, process or socket.
 
+#[cfg(all(test, unix))]
+mod attended_tests;
 #[cfg(test)]
 mod batch_tests {
     use super::*;

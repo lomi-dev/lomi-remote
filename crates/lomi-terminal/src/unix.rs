@@ -373,6 +373,37 @@ impl Pty {
                 && info.si_pid() != 0
         }
     }
+    pub(super) fn child_pid(&self) -> Option<u32> {
+        self.child
+            .as_ref()
+            .and_then(|c| u32::try_from(c.group).ok())
+    }
+    /// The child's exit code, read without reaping (the leader stays pinned until the
+    /// group is signalled). `None` for a signal death or when no status shows up soon.
+    pub(super) fn exit_code(&self) -> Option<i32> {
+        let group = self.child.as_ref()?.group;
+        // Darwin can report the status a moment after the master reached EOF.
+        let deadline = Instant::now() + Duration::from_millis(200);
+        loop {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let seen = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    group as _,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                ) == 0
+                    && info.si_pid() != 0
+            };
+            if seen {
+                return (info.si_code == libc::CLD_EXITED).then(|| unsafe { info.si_status() });
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
     pub(super) fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.writer
             .as_mut()
@@ -475,12 +506,7 @@ fn finish(core: &mut Core, batch: &mut Batch) {
     let _ = core.model.feed(&[]);
     core.exited = true;
     core.exited_at.get_or_insert_with(Instant::now);
-    core.publish(
-        TerminalEvent::Exited {
-            sequence: core.model.sequence(),
-        },
-        128,
-    );
+    core.announce_exit();
 }
 fn replies(core: &mut Core, stopping: &AtomicBool) -> Result<()> {
     if core.model.stats().dropped_replies != 0 {
@@ -514,12 +540,18 @@ pub(super) fn pump(
 ) {
     let mut bytes = [0; 8192];
     let mut batch = Batch::default();
-    let poll_fd = shared.lock().ok().and_then(|core| core.pty.poll_fd());
+    let (poll_fd, owner) = shared
+        .lock()
+        .map(|core| (core.pty.poll_fd(), core.owner.clone()))
+        .unwrap_or_default();
     // A cleanup ACK may coexist with a surviving slave writer on macOS. Bound
     // final output after ACK so that writer cannot retain the model/control.
     let mut final_drain: Option<(Instant, usize)> = None;
     const FINAL_DRAIN_BYTES: usize = 256 * 1024;
     while !stopping.load(Ordering::Acquire) {
+        if let Some(owner) = &owner {
+            owner.wait_below_high_water(&stopping);
+        }
         let read = reader.read(&mut bytes);
         let Ok(mut core) = shared.lock() else {
             break;
@@ -563,6 +595,9 @@ pub(super) fn pump(
                 }
                 core.stats.output_bytes = core.stats.output_bytes.saturating_add(count as u64);
                 core.stats.touch();
+                if let Some(owner) = &owner {
+                    owner.push(&bytes[..count]);
+                }
                 batch.push(&bytes[..count]);
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {

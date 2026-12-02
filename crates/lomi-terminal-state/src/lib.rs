@@ -26,6 +26,29 @@ use uuid::Uuid;
 pub const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_OUTPUT_CHUNK: usize = 64 * 1024;
 pub const MAX_CELLS: usize = 32_768;
+/// Size limits of a model. `HOST` is what remote subscribers can be sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub rows: usize,
+    pub cols: usize,
+    pub cells: usize,
+    pub snapshot_bytes: usize,
+}
+impl Limits {
+    pub const HOST: Self = Self {
+        rows: 256,
+        cols: 512,
+        cells: MAX_CELLS,
+        snapshot_bytes: MAX_SNAPSHOT_BYTES,
+    };
+    /// Owner-local terminals: the snapshot budget is not enforced (no wire to fit).
+    pub const ATTENDED: Self = Self {
+        rows: 1000,
+        cols: 1000,
+        cells: 4_000_000,
+        snapshot_bytes: usize::MAX,
+    };
+}
 const MAX_REPLY_BYTES: usize = 8192;
 const MAX_REPLIES: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +159,7 @@ pub struct TerminalState {
     published: wire::Published,
     /// Drop combining marks and links from the wire (see `wire::STRIP_ABOVE`).
     strip: bool,
+    limits: Limits,
 }
 impl TerminalState {
     pub fn new(rows: usize, cols: usize, history: usize) -> Result<Self, Error> {
@@ -149,12 +173,21 @@ impl TerminalState {
         rows: usize,
         cols: usize,
         history: usize,
+        epoch: SessionEpoch,
+    ) -> Result<Self, Error> {
+        Self::new_with_limits(rows, cols, history, epoch, Limits::HOST)
+    }
+    pub fn new_with_limits(
+        rows: usize,
+        cols: usize,
+        history: usize,
         _epoch: SessionEpoch,
+        limits: Limits,
     ) -> Result<Self, Error> {
         // `history` is what the caller asked for; the model keeps what fits.
         let wanted = history;
-        let history = fit_history(rows, cols, wanted);
-        Self::check_size(rows, cols, history)?;
+        let history = fit_history(rows, cols, wanted, limits.cells);
+        Self::check_size(rows, cols, history, &limits)?;
         let listener = HostEventListener::default();
         {
             let mut r = listener.0.lock().expect("reply lock");
@@ -186,19 +219,25 @@ impl TerminalState {
             faulted: false,
             published: Default::default(),
             strip: false,
+            limits,
         };
         state.rebase();
         Ok(state)
     }
-    fn check_size(rows: usize, cols: usize, history: usize) -> Result<(), Error> {
-        if !(2..=256).contains(&rows)
-            || !(2..=512).contains(&cols)
+    /// Whether `resize` to this size would be accepted; changes nothing.
+    pub fn validate_size(&self, rows: usize, cols: usize) -> Result<(), Error> {
+        let history = fit_history(rows, cols, self.history, self.limits.cells);
+        Self::check_size(rows, cols, history, &self.limits)
+    }
+    fn check_size(rows: usize, cols: usize, history: usize, limits: &Limits) -> Result<(), Error> {
+        if !(2..=limits.rows).contains(&rows)
+            || !(2..=limits.cols).contains(&cols)
             || history > 4096
             || rows
                 .checked_mul(2)
                 .and_then(|r| r.checked_add(history))
                 .and_then(|r| r.checked_mul(cols))
-                .is_none_or(|c| c > MAX_CELLS)
+                .is_none_or(|c| c > limits.cells)
         {
             Err(Error::InvalidDimensions)
         } else {
@@ -285,10 +324,10 @@ impl TerminalState {
         // Allowed while faulted: a resize that makes the state fit again clears the fault.
         // A large view keeps less history instead of being refused: the cell
         // budget covers both screens plus history, and the screen wins.
-        let history = fit_history(rows, cols, self.history);
-        Self::check_size(rows, cols, history)?;
+        let history = fit_history(rows, cols, self.history, self.limits.cells);
+        Self::check_size(rows, cols, history, &self.limits)?;
         let sequence = self.sequence.checked_add(1).ok_or(Error::CounterOverflow)?;
-        if history != fit_history(self.rows, self.cols, self.history) {
+        if history != fit_history(self.rows, self.cols, self.history, self.limits.cells) {
             self.term.set_options(Config {
                 scrolling_history: history,
                 kitty_keyboard: false,
@@ -319,6 +358,9 @@ impl TerminalState {
         self.listener.0.lock().expect("reply lock").stats.clone()
     }
     fn check_budget(&self) -> Result<(), Error> {
+        if self.limits.snapshot_bytes == usize::MAX {
+            return Ok(());
+        }
         let (normal, alternate) = self.term.checkpoint_grids();
         let mut size = 0usize;
         for grid in [normal, alternate] {
@@ -342,7 +384,7 @@ impl TerminalState {
                     }
                     size =
                         size.saturating_add(256 + c.zerowidth().map_or(0, |v| v.len() * 6) + extra);
-                    if size > MAX_SNAPSHOT_BYTES {
+                    if size > self.limits.snapshot_bytes {
                         return Err(Error::SnapshotTooLarge);
                     }
                 }
@@ -351,9 +393,9 @@ impl TerminalState {
         Ok(())
     }
 }
-/// The largest history up to `wanted` that fits `MAX_CELLS` at this size.
-fn fit_history(rows: usize, cols: usize, wanted: usize) -> usize {
-    (MAX_CELLS / cols.max(1))
+/// The largest history up to `wanted` that fits `cells` at this size.
+fn fit_history(rows: usize, cols: usize, wanted: usize, cells: usize) -> usize {
+    (cells / cols.max(1))
         .saturating_sub(rows.saturating_mul(2))
         .min(wanted)
 }

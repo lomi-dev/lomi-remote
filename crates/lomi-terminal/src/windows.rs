@@ -48,6 +48,13 @@ impl Pty {
     fn leader_exited(&self) -> bool {
         self.native.exit().map_or(true, |exit| exit.is_some())
     }
+    pub(super) fn child_pid(&self) -> Option<u32> {
+        Some(self.native.identity().process_id)
+    }
+    pub(super) fn exit_code(&self) -> Option<i32> {
+        let exit = self.native.exit().ok().flatten()?;
+        exit.exit_code.map(|code| code as i32)
+    }
     pub(super) fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.native.write(bytes).map_err(|error| {
             std::io::Error::from(match error {
@@ -123,12 +130,7 @@ fn finish(core: &mut Core, batch: &mut Batch) {
     let _ = core.model.feed(&[]);
     core.exited = true;
     core.exited_at.get_or_insert_with(Instant::now);
-    core.publish(
-        TerminalEvent::Exited {
-            sequence: core.model.sequence(),
-        },
-        128,
-    );
+    core.announce_exit();
 }
 fn replies(core: &mut Core, stopping: &AtomicBool) -> Result<()> {
     if core.model.stats().dropped_replies != 0 {
@@ -163,7 +165,11 @@ pub(super) fn pump(
     let mut batch = Batch::default();
     let mut draining: Option<(Instant, usize)> = None;
     let mut eof = false;
+    let owner = shared.lock().ok().and_then(|core| core.owner.clone());
     while !stopping.load(Ordering::Acquire) {
+        if let Some(owner) = &owner {
+            owner.wait_below_high_water(&stopping);
+        }
         let read = if eof { Ok(0) } else { reader.read(&mut bytes) };
         let Ok(mut core) = shared.lock() else { break };
         if core.exited || core.pty.uncertain_output {
@@ -186,6 +192,9 @@ pub(super) fn pump(
                 }
                 core.stats.output_bytes = core.stats.output_bytes.saturating_add(count as u64);
                 core.stats.touch();
+                if let Some(owner) = &owner {
+                    owner.push(&bytes[..count]);
+                }
                 batch.push(&bytes[..count]);
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => (),
