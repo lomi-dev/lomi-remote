@@ -271,3 +271,32 @@ fn a_link_counts_once_per_run_and_a_fault_clears_on_resize() {
     term.resize(100, 100).expect("a state that fits recovers");
     term.feed(b"x").expect("fed again");
 }
+
+#[test]
+fn an_attended_terminal_with_long_history_still_fits_one_snapshot() {
+    // The desktop asks for 1000 lines (its own scrollback is in xterm.js); remote viewers of a
+    // shared terminal get what one snapshot can carry, newest lines first.
+    let mut term = TerminalState::new_with_limits(
+        24,
+        80,
+        1000,
+        SessionEpoch::from_bytes([1; 16]).unwrap(),
+        Limits::ATTENDED,
+    )
+    .unwrap();
+    for _ in 0..10 {
+        term.feed(code_lines(200).as_bytes()).unwrap();
+    }
+    let snapshot = term.snapshot().unwrap();
+    assert!(snapshot.normal.len() > 24, "keeps some history");
+    assert!(snapshot.normal.len() * 80 <= MAX_CELLS);
+    // A big local window is still allowed; it just keeps no history for remote viewers.
+    TerminalState::new_with_limits(
+        300,
+        900,
+        1000,
+        SessionEpoch::from_bytes([1; 16]).unwrap(),
+        Limits::ATTENDED,
+    )
+    .unwrap();
+}

@@ -186,7 +186,7 @@ impl TerminalState {
     ) -> Result<Self, Error> {
         // `history` is what the caller asked for; the model keeps what fits.
         let wanted = history;
-        let history = fit_history(rows, cols, wanted, limits.cells);
+        let history = fit_history(rows, cols, wanted, limits.cells.min(MAX_CELLS));
         Self::check_size(rows, cols, history, &limits)?;
         let listener = HostEventListener::default();
         {
@@ -226,7 +226,7 @@ impl TerminalState {
     }
     /// Whether `resize` to this size would be accepted; changes nothing.
     pub fn validate_size(&self, rows: usize, cols: usize) -> Result<(), Error> {
-        let history = fit_history(rows, cols, self.history, self.limits.cells);
+        let history = fit_history(rows, cols, self.history, self.limits.cells.min(MAX_CELLS));
         Self::check_size(rows, cols, history, &self.limits)
     }
     fn check_size(rows: usize, cols: usize, history: usize, limits: &Limits) -> Result<(), Error> {
@@ -324,10 +324,17 @@ impl TerminalState {
         // Allowed while faulted: a resize that makes the state fit again clears the fault.
         // A large view keeps less history instead of being refused: the cell
         // budget covers both screens plus history, and the screen wins.
-        let history = fit_history(rows, cols, self.history, self.limits.cells);
+        let history = fit_history(rows, cols, self.history, self.limits.cells.min(MAX_CELLS));
         Self::check_size(rows, cols, history, &self.limits)?;
         let sequence = self.sequence.checked_add(1).ok_or(Error::CounterOverflow)?;
-        if history != fit_history(self.rows, self.cols, self.history, self.limits.cells) {
+        if history
+            != fit_history(
+                self.rows,
+                self.cols,
+                self.history,
+                self.limits.cells.min(MAX_CELLS),
+            )
+        {
             self.term.set_options(Config {
                 scrolling_history: history,
                 kitty_keyboard: false,
@@ -393,7 +400,9 @@ impl TerminalState {
         Ok(())
     }
 }
-/// The largest history up to `wanted` that fits `cells` at this size.
+/// The largest history up to `wanted` that fits `cells` at this size. Callers cap `cells` at the
+/// wire's `MAX_CELLS`: history only serves remote viewers, and an owner-local (attended) model's
+/// larger screen budget must not grow it past what one snapshot can carry.
 fn fit_history(rows: usize, cols: usize, wanted: usize, cells: usize) -> usize {
     (cells / cols.max(1))
         .saturating_sub(rows.saturating_mul(2))
