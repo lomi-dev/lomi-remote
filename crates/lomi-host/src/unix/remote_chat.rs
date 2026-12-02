@@ -1534,7 +1534,10 @@ fn serve(
     let dir = engine
         .with(|i| {
             let dir = i.dir.clone();
-            settings::detect_cli_providers(&mut i.settings, &dir, &installed)?;
+            // A shared desktop engine keeps the provider list its owner manages.
+            if owned {
+                settings::detect_cli_providers(&mut i.settings, &dir, &installed)?;
+            }
             Ok(dir)
         })
         .map_err(|m| map_failure(&m))?;
@@ -1795,11 +1798,16 @@ impl Chat {
     }
     /// Daemon shutdown: no CLI process group may outlive the Host.
     pub(super) fn shutdown(&self) {
-        if let Some(h) = self.running()
-            && h.owns_engine()
-        {
-            h.ctx.engine.kill_cli_groups();
+        let Some(h) = self.running() else { return };
+        if !h.owns_engine() {
+            // The desktop keeps its chats; what remote devices started ends with the Host, and
+            // is waited for because the service runtime goes away right after.
+            let _ = h.call(Instant::now() + Duration::from_secs(10), true, |ctx| {
+                revoke(ctx, |_, origin| origin.is_some())
+            });
+            return;
         }
+        h.ctx.engine.kill_cli_groups();
     }
     /// Installs the check the revoke watchdog runs on every device's running generations
     /// (audit G1-2): a generation whose grant the gate no longer accepts is stopped.
@@ -2004,50 +2012,52 @@ impl Handle {
         let pred = move |t: &ThreadSummary, origin: Option<(&str, &str)>| {
             (owned || origin.is_some()) && pred(t, origin)
         };
-        let _ = self.jobs.send(Box::new(move |ctx| {
-            Box::pin(async move {
-                let e = ctx.engine.clone();
-                let Ok(running) = blk(move || e.with(|i| i.store.streaming_threads())).await else {
-                    return;
-                };
-                let matching: Vec<_> = running
-                    .into_iter()
-                    .filter_map(|t| {
-                        let origin = ctx.router.origin(&t.thread_id);
-                        pred(&t, origin.as_ref().map(|(c, g)| (c.as_str(), g.as_str())))
-                            .then_some((t, origin))
-                    })
-                    .collect();
-                for (t, origin) in matching {
-                    let (consumer, grant_id) = origin.unwrap_or_default();
-                    ctx.audit(
-                        &Grant::local(),
-                        t.workspace_id.as_deref().unwrap_or(""),
-                        serde_json::json!({"op": "kill", "thread": t.thread_id, "permissions": perm_text(thread_permission(t.permissions)), "originConsumer": consumer, "originGrant": grant_id, "outcome": "access revoked"}),
-                    );
-                    let _ = stop_and_wait(&ctx, &t.thread_id).await;
-                }
-                // Idle warm processes go too: a session-wide approval must not outlive access.
-                let e = ctx.engine.clone();
-                let ids = e.warm_threads();
-                let warm = blk(move || {
-                    e.with(|i| {
-                        Ok(ids
-                            .iter()
-                            .filter_map(|id| i.store.thread(id).ok())
-                            .collect::<Vec<_>>())
-                    })
-                })
-                .await
-                .unwrap_or_default();
-                for t in warm {
-                    let origin = ctx.router.origin(&t.thread_id);
-                    if pred(&t, origin.as_ref().map(|(c, g)| (c.as_str(), g.as_str()))) {
-                        ctx.engine.forget_session(&t.thread_id);
-                    }
-                }
-            })
-        }));
+        let _ = self
+            .jobs
+            .send(Box::new(move |ctx| Box::pin(revoke(ctx, pred))));
+    }
+}
+
+/// Stops the running generations and warm processes `pred` selects (access revoked).
+async fn revoke(ctx: Ctx, pred: impl Fn(&ThreadSummary, Option<(&str, &str)>) -> bool + Send) {
+    let e = ctx.engine.clone();
+    let Ok(running) = blk(move || e.with(|i| i.store.streaming_threads())).await else {
+        return;
+    };
+    let matching: Vec<_> = running
+        .into_iter()
+        .filter_map(|t| {
+            let origin = ctx.router.origin(&t.thread_id);
+            pred(&t, origin.as_ref().map(|(c, g)| (c.as_str(), g.as_str()))).then_some((t, origin))
+        })
+        .collect();
+    for (t, origin) in matching {
+        let (consumer, grant_id) = origin.unwrap_or_default();
+        ctx.audit(
+                &Grant::local(),
+                t.workspace_id.as_deref().unwrap_or(""),
+                serde_json::json!({"op": "kill", "thread": t.thread_id, "permissions": perm_text(thread_permission(t.permissions)), "originConsumer": consumer, "originGrant": grant_id, "outcome": "access revoked"}),
+            );
+        let _ = stop_and_wait(&ctx, &t.thread_id).await;
+    }
+    // Idle warm processes go too: a session-wide approval must not outlive access.
+    let e = ctx.engine.clone();
+    let ids = e.warm_threads();
+    let warm = blk(move || {
+        e.with(|i| {
+            Ok(ids
+                .iter()
+                .filter_map(|id| i.store.thread(id).ok())
+                .collect::<Vec<_>>())
+        })
+    })
+    .await
+    .unwrap_or_default();
+    for t in warm {
+        let origin = ctx.router.origin(&t.thread_id);
+        if pred(&t, origin.as_ref().map(|(c, g)| (c.as_str(), g.as_str()))) {
+            ctx.engine.forget_session(&t.thread_id);
+        }
     }
 }
 
@@ -3225,6 +3235,13 @@ esac; done
                 resolve_cli: Box::new(move |cli| (cli == "claude").then(|| bin.clone())),
             },
         );
+        // The desktop detects its own CLI providers; the Host leaves that list alone.
+        desktop
+            .with(|i| {
+                let dir = i.dir.clone();
+                settings::detect_cli_providers(&mut i.settings, &dir, &["claude".to_owned()])
+            })
+            .unwrap();
         fx.chat = Chat {
             resolve: fx.chat.resolve.clone(),
             ..Chat::with_engine(desktop.clone())
@@ -3242,6 +3259,44 @@ esac; done
         // Stopping the embedded Host leaves the desktop engine usable.
         fx.chat.shutdown();
         assert!(desktop.with(|i| i.store.thread(&id)).is_ok());
+    }
+
+    #[test]
+    fn stopping_the_embedded_host_ends_remote_replies_on_the_shared_engine() {
+        let mut fx = fx(&BUSY, ChatLevel::Full);
+        let bin = fx.dir.join("bin/claude");
+        let desktop = Engine::restricted(
+            fx.dir.join("desktop-chat"),
+            Hooks {
+                api_key: Box::new(|_| Ok(None)),
+                threads_changed: Box::new(|_, _| {}),
+                resolve_cli: Box::new(move |cli| (cli == "claude").then(|| bin.clone())),
+            },
+        );
+        desktop
+            .with(|i| {
+                let dir = i.dir.clone();
+                settings::detect_cli_providers(&mut i.settings, &dir, &["claude".to_owned()])
+            })
+            .unwrap();
+        fx.chat = Chat {
+            resolve: fx.chat.resolve.clone(),
+            ..Chat::with_engine(desktop.clone())
+        };
+        let thread = fx.create("read-only").unwrap();
+        fx.send_with(&thread, thread.revision.0, &op()).unwrap();
+        let id = String::from(thread.thread_id);
+        let streaming = || desktop.with(|i| i.store.thread(&id)).unwrap().streaming;
+        let start = Instant::now();
+        while !streaming() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "reply never started"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        fx.chat.shutdown();
+        assert!(!streaming(), "a remote reply outlived the embedded Host");
     }
 
     #[test]
