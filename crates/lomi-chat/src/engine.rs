@@ -97,6 +97,19 @@ pub struct Hooks {
     pub resolve_cli: Box<ResolveFn>,
 }
 
+/// Registration of an [`Engine::watch`] listener; dropping it removes the listener.
+pub struct Watch(std::sync::Weak<Shared>, u64);
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if let Some(shared) = self.0.upgrade()
+            && let Ok(mut w) = shared.watchers.lock()
+        {
+            w.retain(|(id, _)| *id != self.1);
+        }
+    }
+}
+
 /// Opened Chat storage, guarded by [`Engine::with`].
 pub struct Inner {
     _owner: Owner,
@@ -132,6 +145,8 @@ struct Shared {
     live: Mutex<HashMap<String, Arc<Mutex<LiveTurn>>>>,
     /// Receives every change of a thread's [`RunState`]; set once by the host.
     status: OnceLock<Box<StatusFn>>,
+    /// Extra listeners (an embedded Host serving this engine remotely), by id.
+    watchers: Mutex<Vec<(u64, Arc<(Box<ChangedFn>, Box<StatusFn>)>)>>,
     /// Slash commands each thread's CLI last reported. Never held across `.await`.
     commands: Mutex<HashMap<String, Vec<ThreadCommand>>>,
 }
@@ -212,8 +227,32 @@ impl Engine {
             reaper: AtomicBool::new(false),
             live: Mutex::new(HashMap::new()),
             status: OnceLock::new(),
+            watchers: Mutex::new(Vec::new()),
             commands: Mutex::new(HashMap::new()),
         }))
+    }
+
+    /// Adds a listener of thread changes and run states next to the host's own hooks; it stops
+    /// when the returned [`Watch`] is dropped. Called under engine locks, so it only queues.
+    pub fn watch(
+        &self,
+        changed: impl Fn(u64, &str) + Send + Sync + 'static,
+        status: impl Fn(&str, RunState) + Send + Sync + 'static,
+    ) -> Watch {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut w) = self.0.watchers.lock() {
+            w.push((id, Arc::new((Box::new(changed), Box::new(status)))));
+        }
+        Watch(Arc::downgrade(&self.0), id)
+    }
+
+    fn watchers(&self) -> Vec<Arc<(Box<ChangedFn>, Box<StatusFn>)>> {
+        self.0
+            .watchers
+            .lock()
+            .map(|w| w.iter().map(|(_, f)| f.clone()).collect())
+            .unwrap_or_default()
     }
 
     /// Registers the listener of thread run-state changes (first call wins).
@@ -224,6 +263,9 @@ impl Engine {
     fn emit_status(&self, thread_id: &str, state: RunState) {
         if let Some(f) = self.0.status.get() {
             f(thread_id, state);
+        }
+        for w in self.watchers() {
+            (w.1)(thread_id, state);
         }
     }
 
@@ -903,6 +945,9 @@ impl Engine {
 
     fn notify(&self, revision: u64, thread_id: &str) {
         (self.0.hooks.threads_changed)(revision, thread_id);
+        for w in self.watchers() {
+            (w.0)(revision, thread_id);
+        }
     }
 
     /// Stops a running stream, or marks leftover in-flight rows interrupted.
@@ -3201,6 +3246,29 @@ mod tests {
             .collect();
         let text = replay_text(&many);
         assert!(text.len() < 62_000 && text.contains("m099") && !text.contains("m000"));
+    }
+    #[test]
+    fn watchers_see_changes_and_states_until_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::restricted(
+            dir.path().to_path_buf(),
+            Hooks {
+                api_key: Box::new(|_| Ok(None)),
+                threads_changed: Box::new(|_, _| {}),
+                resolve_cli: Box::new(|_| None),
+            },
+        );
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (a, b) = (seen.clone(), seen.clone());
+        let watch = engine.watch(
+            move |rev, id| a.lock().unwrap().push(format!("{id}@{rev}")),
+            move |id, state| b.lock().unwrap().push(format!("{id}:{state:?}")),
+        );
+        engine.notify(3, "t1");
+        engine.emit_status("t1", RunState::Running);
+        drop(watch);
+        engine.notify(4, "t1");
+        assert_eq!(*seen.lock().unwrap(), ["t1@3", "t1:Running"]);
     }
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
