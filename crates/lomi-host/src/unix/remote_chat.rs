@@ -1420,6 +1420,13 @@ struct Handle {
     jobs: tokio::sync::mpsc::UnboundedSender<Job>,
     /// The service thread ended (panic or shutdown): the next call restarts it.
     dead: Arc<std::sync::atomic::AtomicBool>,
+    /// Set when serving an embedding desktop's engine (see [`Chat::with_engine`]).
+    _watch: Option<lomi_chat::engine::Watch>,
+}
+impl Handle {
+    fn owns_engine(&self) -> bool {
+        self._watch.is_none()
+    }
 }
 impl Handle {
     fn call<T, F, Fut>(&self, deadline: Instant, mutation: bool, f: F) -> Result<T, RemoteError>
@@ -1455,11 +1462,10 @@ fn start(
     probe: bool,
     keys: Option<KeyReader>,
 ) -> Result<Arc<Handle>, RemoteError> {
-    let router = Arc::new(Router::default());
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let resolve_cli = resolve.clone();
     let changed_tx = events_tx.clone();
-    let (status_tx, mut status_rx) = tokio::sync::mpsc::unbounded_channel::<(String, RunState)>();
+    let (status_tx, status_rx) = tokio::sync::mpsc::unbounded_channel::<(String, RunState)>();
     let engine = Engine::restricted(
         root,
         Hooks {
@@ -1475,6 +1481,50 @@ fn start(
     engine.on_status(move |id, state| {
         let _ = status_tx.send((id.to_owned(), state));
     });
+    serve(
+        engine, None, changed_tx, events_rx, status_rx, resolve, probe,
+    )
+}
+
+/// Serves `engine`, which an embedding desktop owns: its CLIs are never killed from here.
+fn start_shared(
+    engine: Engine,
+    resolve: Resolver,
+    probe: bool,
+) -> Result<Arc<Handle>, RemoteError> {
+    let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (status_tx, status_rx) = tokio::sync::mpsc::unbounded_channel::<(String, RunState)>();
+    let changed_tx = events_tx.clone();
+    let watch = engine.watch(
+        move |_, id| {
+            let _ = events_tx.send(id.to_owned());
+        },
+        move |id, state| {
+            let _ = status_tx.send((id.to_owned(), state));
+        },
+    );
+    serve(
+        engine,
+        Some(watch),
+        changed_tx,
+        events_rx,
+        status_rx,
+        resolve,
+        probe,
+    )
+}
+
+fn serve(
+    engine: Engine,
+    watch: Option<lomi_chat::engine::Watch>,
+    changed_tx: tokio::sync::mpsc::UnboundedSender<String>,
+    mut events_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
+    mut status_rx: tokio::sync::mpsc::UnboundedReceiver<(String, RunState)>,
+    resolve: Resolver,
+    probe: bool,
+) -> Result<Arc<Handle>, RemoteError> {
+    let router = Arc::new(Router::default());
+    let owned = watch.is_none();
     // Takes the data-root owner lock now and installs the detected CLI providers.
     let installed: Vec<String> = cli::CLIS
         .into_iter()
@@ -1563,13 +1613,20 @@ fn start(
                         tokio::spawn(job(ctx.clone()));
                     }
                     // The Host is gone: stop every CLI so nothing outlives it.
-                    ctx.engine.kill_cli_groups();
+                    if owned {
+                        ctx.engine.kill_cli_groups();
+                    }
                 });
             }));
             thread_dead.store(true, std::sync::atomic::Ordering::Release);
         })
         .map_err(|_| error(ErrorCode::ServiceUnavailable))?;
-    Ok(Arc::new(Handle { ctx, jobs, dead }))
+    Ok(Arc::new(Handle {
+        ctx,
+        jobs,
+        dead,
+        _watch: watch,
+    }))
 }
 
 // ---- public facade -----------------------------------------------------------------------
@@ -1603,6 +1660,8 @@ pub(super) struct Chat {
     gate: DeviceGateSlot,
     root: Option<PathBuf>,
     keys: Option<KeyReader>,
+    /// The embedding desktop's engine; the Host then owns no chat storage or CLI.
+    shared: Option<Engine>,
     #[cfg(test)]
     resolve: Option<Resolver>,
     handle: Mutex<Option<Arc<Handle>>>,
@@ -1618,6 +1677,13 @@ impl Chat {
             ..Self::default()
         }
     }
+    /// Serves the embedding desktop's `engine` (same storage, keys and CLIs as its own UI).
+    pub(super) fn with_engine(engine: Engine) -> Self {
+        Self {
+            shared: Some(engine),
+            ..Self::default()
+        }
+    }
     /// A service that starts `resolve`'s CLIs instead of the installed ones.
     #[cfg(test)]
     pub(super) fn with_resolver(
@@ -1628,6 +1694,7 @@ impl Chat {
             root: Some(root),
             keys: None,
             resolve: Some(Arc::new(resolve)),
+            shared: None,
             gate: DeviceGateSlot::default(),
             handle: Mutex::new(None),
         }
@@ -1642,13 +1709,11 @@ impl Chat {
                 return Ok(h.clone());
             }
             // Dead service: release its CLIs and storage lock, then restart below.
-            h.ctx.engine.kill_cli_groups();
+            if h.owns_engine() {
+                h.ctx.engine.kill_cli_groups();
+            }
             *slot = None;
         }
-        let root = self
-            .root
-            .clone()
-            .ok_or_else(|| error(ErrorCode::ServiceUnavailable))?;
         #[cfg(test)]
         let (resolve, probe): (Resolver, bool) = match &self.resolve {
             Some(r) => (r.clone(), false),
@@ -1656,7 +1721,16 @@ impl Chat {
         };
         #[cfg(not(test))]
         let (resolve, probe): (Resolver, bool) = (Arc::new(lomi_chat::cli_bin::resolve), true);
-        let handle = start(root, resolve, probe, self.keys.clone())?;
+        let handle = match &self.shared {
+            Some(engine) => start_shared(engine.clone(), resolve, probe)?,
+            None => {
+                let root = self
+                    .root
+                    .clone()
+                    .ok_or_else(|| error(ErrorCode::ServiceUnavailable))?;
+                start(root, resolve, probe, self.keys.clone())?
+            }
+        };
         if probe {
             // Revocations noted before the service existed concern nothing running.
             let _ = lomi_host_store::take_chat_revocations();
@@ -1721,7 +1795,9 @@ impl Chat {
     }
     /// Daemon shutdown: no CLI process group may outlive the Host.
     pub(super) fn shutdown(&self) {
-        if let Some(h) = self.running() {
+        if let Some(h) = self.running()
+            && h.owns_engine()
+        {
             h.ctx.engine.kill_cli_groups();
         }
     }
@@ -1923,6 +1999,11 @@ impl Handle {
     }
     /// Stops every running generation matching `pred(thread, origin)`, in the background.
     fn kill(&self, pred: impl Fn(&ThreadSummary, Option<(&str, &str)>) -> bool + Send + 'static) {
+        // On a shared desktop engine, revoking remote access never stops the owner's own chats.
+        let owned = self.owns_engine();
+        let pred = move |t: &ThreadSummary, origin: Option<(&str, &str)>| {
+            (owned || origin.is_some()) && pred(t, origin)
+        };
         let _ = self.jobs.send(Box::new(move |ctx| {
             Box::pin(async move {
                 let e = ctx.engine.clone();
@@ -2982,6 +3063,7 @@ mod tests {
             chat: Chat {
                 root: Some(dir.join("chat")),
                 keys: None,
+                shared: None,
                 resolve: Some(resolve),
                 gate: DeviceGateSlot::default(),
                 handle: Mutex::new(None),
@@ -3128,6 +3210,38 @@ esac; done
         let audit = fx.audit();
         assert_eq!(audit.matches("\"op\":\"deny\"").count(), 2, "{audit}");
         assert!(fx.create("read-only").is_ok());
+    }
+
+    #[test]
+    fn a_shared_desktop_engine_serves_remote_calls_and_outlives_the_host() {
+        let mut fx = fx(&HELLO, ChatLevel::Full);
+        // The desktop's own hooks locate CLIs; the Host only serves its engine.
+        let bin = fx.dir.join("bin/claude");
+        let desktop = Engine::restricted(
+            fx.dir.join("desktop-chat"),
+            Hooks {
+                api_key: Box::new(|_| Ok(None)),
+                threads_changed: Box::new(|_, _| {}),
+                resolve_cli: Box::new(move |cli| (cli == "claude").then(|| bin.clone())),
+            },
+        );
+        fx.chat = Chat {
+            resolve: fx.chat.resolve.clone(),
+            ..Chat::with_engine(desktop.clone())
+        };
+        let thread = fx.create("read-only").unwrap();
+        let id = String::from(thread.thread_id);
+        // The remote thread lives in the desktop's own storage.
+        let stored = desktop.with(|i| i.store.thread(&id)).unwrap();
+        assert_eq!(
+            stored.workspace_id.as_deref(),
+            Some(String::from(fx.scope.workspace).as_str())
+        );
+        fx.send_with(&thread, thread.revision.0, &op()).unwrap();
+        fx.wait_idle();
+        // Stopping the embedded Host leaves the desktop engine usable.
+        fx.chat.shutdown();
+        assert!(desktop.with(|i| i.store.thread(&id)).is_ok());
     }
 
     #[test]
@@ -3875,10 +3989,11 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
             clock.load(std::sync::atomic::Ordering::SeqCst)
         });
         let clock = now.clone();
-        fx.chat.set_device_gate(crate::unix::tunnel_service::device_gate(
-            store.clone(),
-            move || clock.load(std::sync::atomic::Ordering::SeqCst),
-        ));
+        fx.chat
+            .set_device_gate(crate::unix::tunnel_service::device_gate(
+                store.clone(),
+                move || clock.load(std::sync::atomic::Ordering::SeqCst),
+            ));
         let device = |n: u8| DeviceGrant {
             device_key: [n; 32],
             account_id: [1; 16],
@@ -3922,7 +4037,10 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
         assert!(consent.revoke(&[7; 32]));
         settle(1);
         // Device 8 expires (authorization deadline passes).
-        now.store(10_000_000_000 + 3_600_001, std::sync::atomic::Ordering::SeqCst);
+        now.store(
+            10_000_000_000 + 3_600_001,
+            std::sync::atomic::Ordering::SeqCst,
+        );
         settle(0);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5009,6 +5127,7 @@ printf '%s\n' '{"type":"control_response","response":{"subtype":"success","reque
         fx.chat = Chat {
             root: Some(fx.dir.join("chat")),
             keys: None,
+            shared: None,
             resolve: Some(Arc::new(move |cli| {
                 matches!(cli, "claude" | "codex").then(|| bin.clone())
             })),
@@ -5337,7 +5456,10 @@ result() {
             ["--input-format", "stream-json"],
             ["--permission-prompt-tool", "stdio"],
             ["--permission-mode", "plan"],
-            ["--disallowedTools", "Bash,Edit,MultiEdit,Write,NotebookEdit"],
+            [
+                "--disallowedTools",
+                "Bash,Edit,MultiEdit,Write,NotebookEdit",
+            ],
         ] {
             assert!(has(&argv, pair), "{pair:?} {argv}");
         }

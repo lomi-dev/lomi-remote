@@ -704,7 +704,8 @@ fn rpc_loop(ctx: Arc<Ctx>, jobs: Receiver<Vec<u8>>) {
         // (audit A1); without one there is nobody to answer.
         let Ok(envelope) = RpcEnvelope::decode(&bytes) else {
             if let Some(id) = invalid_request_id(&bytes)
-                && let Some(out) = encode(&response(&id, None, Err(fault(ErrorCode::InvalidArgument))))
+                && let Some(out) =
+                    encode(&response(&id, None, Err(fault(ErrorCode::InvalidArgument))))
             {
                 ctx.reply(out);
             }
@@ -2576,7 +2577,9 @@ pub(super) fn install(
         .device_mode()
         .map_or(Mode::Confirm, Mode::from);
     // A device's running chat generations end with its grant (revoked, expired; audit G1-2).
-    owner.chat.set_device_gate(device_gate(store.clone(), now_ms));
+    owner
+        .chat
+        .set_device_gate(device_gate(store.clone(), now_ms));
     let consent = DeviceConsent::new(store, account, mode);
     if let Ok(fp) = identity.public_bundle().bundle.fingerprint() {
         consent.set_host_fingerprint(fp);

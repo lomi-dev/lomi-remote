@@ -1155,7 +1155,12 @@ fn workspace_capabilities_show_the_devices_own_rights() {
     let mut observer = fx.observer();
     let seen = capabilities(&mut observer, "observer");
     assert!(seen.contains(&"files.read".to_owned()), "{seen:?}");
-    for denied in ["files.write", "terminal.control", "terminal.manage", "git.write"] {
+    for denied in [
+        "files.write",
+        "terminal.control",
+        "terminal.manage",
+        "git.write",
+    ] {
         assert!(!seen.contains(&denied.to_owned()), "{denied} in {seen:?}");
     }
     let mut controller = fx.controller();
@@ -1713,7 +1718,11 @@ fn devices_mode_is_applied_and_persisted() {
         Ok(LocalResult::DeviceMode(m)) => m.mode,
         other => panic!("{other:?}"),
     };
-    assert_eq!(get(&fx), LocalDeviceMode::Auto, "the rig was built with Auto");
+    assert_eq!(
+        get(&fx),
+        LocalDeviceMode::Auto,
+        "the rig was built with Auto"
+    );
     let set = LocalDeviceModeState {
         mode: LocalDeviceMode::Confirm,
     };

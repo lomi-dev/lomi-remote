@@ -6955,13 +6955,13 @@ mod worker_ready_retry_tests {
                 relay_endpoint: None,
                 client_id: "host".to_owned().try_into().unwrap(),
                 provider: if cfg!(windows) {
-                LocalAuthProvider::WindowsDpapi
-            } else {
-                LocalAuthProvider::ProtectedFile
-            },
+                    LocalAuthProvider::WindowsDpapi
+                } else {
+                    LocalAuthProvider::ProtectedFile
+                },
                 keychain_path: None,
                 protected_file_acknowledgement: (!cfg!(windows))
-                .then_some(LocalFileAcknowledgement::OsPermissionsOnly),
+                    .then_some(LocalFileAcknowledgement::OsPermissionsOnly),
             };
             store.configure_auth(&local).unwrap();
             let public = PublicDocument::encode(&lomi_platform::public_config::Configuration {
