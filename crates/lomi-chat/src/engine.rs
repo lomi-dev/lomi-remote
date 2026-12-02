@@ -191,7 +191,7 @@ impl Engine {
     }
 
     fn build(root: PathBuf, hooks: Hooks, restricted: bool) -> Self {
-        checkpoint::set_shadow_root(root.clone());
+        checkpoint::prune_shadows_in_background(root.clone());
         Self(Arc::new(Shared {
             root,
             restricted,
@@ -628,7 +628,7 @@ impl Engine {
         if !cp.changes.files.iter().any(|f| f.path == path) {
             return Err("That file is not part of this turn.".into());
         }
-        checkpoint::file_diff(&cwd, &cp.before, &cp.after, path)
+        checkpoint::file_diff(Some(&self.0.root), &cwd, &cp.before, &cp.after, path)
     }
 
     /// Restores the files a turn changed and marks it undone; returns the report
@@ -664,7 +664,13 @@ impl Engine {
         {
             return Err(format!("{bad} is not part of this turn."));
         }
-        let report = checkpoint::undo(&cwd, &cp.before, &cp.after, paths.as_deref())?;
+        let report = checkpoint::undo(
+            Some(&self.0.root),
+            &cwd,
+            &cp.before,
+            &cp.after,
+            paths.as_deref(),
+        )?;
         let revision = if report.restored.is_empty() {
             self.with(|i| Ok(i.store.thread(thread_id)?.revision))?
         } else {
@@ -717,7 +723,7 @@ impl Engine {
         if let Some(cwd) = thread.cwd.as_deref().filter(|_| !later.is_empty()) {
             let cwd = std::path::Path::new(cwd);
             for (_, cp) in &later {
-                match checkpoint::undo(cwd, &cp.before, &cp.after, None) {
+                match checkpoint::undo(Some(&self.0.root), cwd, &cp.before, &cp.after, None) {
                     Ok(r) => {
                         report.restored.extend(r.restored);
                         report.skipped.extend(r.skipped);
@@ -733,6 +739,7 @@ impl Engine {
         if let Some(cwd) = thread.cwd.as_deref() {
             for id in &rewound.removed {
                 let _ = checkpoint::remove_refs(
+                    Some(&self.0.root),
                     std::path::Path::new(cwd),
                     &format!("refs/lomi/chat/{}/{id}/", req.thread_id),
                 );
@@ -771,6 +778,7 @@ impl Engine {
     pub fn remove_checkpoints(&self, thread_id: &str, cwd: Option<&str>) {
         if let Some(cwd) = cwd {
             let _ = checkpoint::remove_refs(
+                Some(&self.0.root),
                 std::path::Path::new(cwd),
                 &format!("refs/lomi/chat/{thread_id}/"),
             );
@@ -1456,7 +1464,7 @@ async fn run_stream(chat: Engine, job: Job, sink: Arc<dyn EventSink>) {
     let stop = job.guard.stop.clone();
     // A stop during the checkpoint ends the turn before the CLI is started.
     let early = tokio::select! {
-        p = capture_before(&job) => Some(p),
+        p = capture_before(&chat, &job) => Some(p),
         _ = stop.notified() => None,
     };
     let (outcome, checkpoint) = match early {
@@ -1518,6 +1526,8 @@ async fn run_stream(chat: Engine, job: Job, sink: Arc<dyn EventSink>) {
 
 /// A turn's "before" checkpoint, taken when the turn starts.
 struct PendingCheckpoint {
+    /// The engine's data directory; checkpoint shadows live below it.
+    root: std::path::PathBuf,
     cwd: std::path::PathBuf,
     /// `refs/lomi/chat/<thread>/<message>`; holds the `before` and `after` refs.
     prefix: String,
@@ -1548,20 +1558,21 @@ async fn bounded<T: Send + 'static>(
 /// that is accepted (the diff can include those edits) and `undo` skips files
 /// changed after the turn.
 /// `Ok(None)` when no checkpoint applies; `Err(reason)` when one failed or timed out.
-async fn capture_before(job: &Job) -> Result<Option<PendingCheckpoint>, String> {
+async fn capture_before(chat: &Engine, job: &Job) -> Result<Option<PendingCheckpoint>, String> {
     let Some(cwd) = job.checkpoint_cwd.clone() else {
         return Ok(None);
     };
     let prefix = format!("refs/lomi/chat/{}/{}", job.thread_id, job.message_id);
     let reference = format!("{prefix}/before");
     let (dir, late_dir, late_prefix) = (cwd.clone(), cwd.clone(), prefix.clone());
+    let (root, late_root) = (chat.0.root.clone(), chat.0.root.clone());
     let before = bounded(
         CHECKPOINT_TIMEOUT,
-        move || checkpoint::capture(&dir, &reference),
+        move || checkpoint::capture(Some(&root), &dir, &reference),
         // The turn went on without it: drop the ref the late capture just wrote.
         move |late| {
             if matches!(late, Ok(Some(_))) {
-                let _ = checkpoint::remove_refs(&late_dir, &late_prefix);
+                let _ = checkpoint::remove_refs(Some(&late_root), &late_dir, &late_prefix);
             }
         },
     )
@@ -1569,6 +1580,7 @@ async fn capture_before(job: &Job) -> Result<Option<PendingCheckpoint>, String> 
     .ok_or("The snapshot timed out.")?;
     match before? {
         Some(before) => Ok(Some(PendingCheckpoint {
+            root: chat.0.root.clone(),
             cwd,
             prefix,
             before,
@@ -1621,22 +1633,19 @@ fn edited_paths(activity: &[Activity]) -> Vec<String> {
 /// Records the state after the turn and its changed files; `None` (refs
 /// removed) when nothing changed, git failed or it took too long.
 async fn capture_after(p: PendingCheckpoint, edited: Vec<String>) -> Option<Checkpoint> {
-    let (late_cwd, late_prefix) = (p.cwd.clone(), p.prefix.clone());
+    let (late_cwd, late_prefix, late_root) = (p.cwd.clone(), p.prefix.clone(), p.root.clone());
     bounded(
         CHECKPOINT_TIMEOUT,
         move || {
-            let done =
-                checkpoint::capture(&p.cwd, &format!("{}/after", p.prefix)).and_then(|after| {
-                    match after {
-                        Some(after) => {
-                            checkpoint::changes(&p.cwd, &p.before, &after).map(|f| (after, f))
-                        }
-                        None => Ok((String::new(), Vec::new())),
-                    }
+            let done = checkpoint::capture(Some(&p.root), &p.cwd, &format!("{}/after", p.prefix))
+                .and_then(|after| match after {
+                    Some(after) => checkpoint::changes(Some(&p.root), &p.cwd, &p.before, &after)
+                        .map(|f| (after, f)),
+                    None => Ok((String::new(), Vec::new())),
                 });
             match done {
                 Ok((after, mut files)) if !files.is_empty() => {
-                    checkpoint::mark_agent(&p.cwd, &mut files, &edited);
+                    checkpoint::mark_agent(Some(&p.root), &p.cwd, &mut files, &edited);
                     Some(Checkpoint {
                         before: p.before,
                         after,
@@ -1647,14 +1656,14 @@ async fn capture_after(p: PendingCheckpoint, edited: Vec<String>) -> Option<Chec
                     })
                 }
                 _ => {
-                    let _ = checkpoint::remove_refs(&p.cwd, &p.prefix);
+                    let _ = checkpoint::remove_refs(Some(&p.root), &p.cwd, &p.prefix);
                     None
                 }
             }
         },
         // Too late to be used: remove the refs, `before` included.
         move |_| {
-            let _ = checkpoint::remove_refs(&late_cwd, &late_prefix);
+            let _ = checkpoint::remove_refs(Some(&late_root), &late_cwd, &late_prefix);
         },
     )
     .await
@@ -4418,7 +4427,7 @@ printf '%s\n' '{"type":"result","result":"done"}'"#;
     }
 
     #[tokio::test]
-    async fn non_git_thread_captures_nothing() {
+    async fn non_git_thread_checkpoints_into_its_engine_root() {
         let dir = tempfile::tempdir().unwrap();
         let plain = dir.path().join("plain");
         std::fs::create_dir(&plain).unwrap();
@@ -4433,7 +4442,9 @@ printf '%s\n' '{"type":"result","result":"done"}'"#;
         let (_, mut rx) = send(&engine, &thread).await;
         let message = final_message(&mut rx).await;
         assert_eq!(message.state, MessageState::Completed, "{message:?}");
-        assert!(message.changes.is_none());
+        assert!(message.changes.is_some());
+        assert!(dir.path().join("data/checkpoints").is_dir());
+        assert!(!plain.join(".git").exists());
     }
 
     #[tokio::test]

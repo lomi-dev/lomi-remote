@@ -10,7 +10,6 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::OnceLock;
 
 const REF_PREFIX: &str = "refs/lomi/chat/";
 const MAX_FILES: usize = 2000;
@@ -26,15 +25,11 @@ const MAX_SHADOW_BYTES: u64 = 200 * 1024 * 1024;
 /// Kept out of shadow snapshots: bulky, regenerable, or noise.
 const SHADOW_EXCLUDES: &str = "# Bulky or regenerable paths; snapshots would be slow and huge.\nnode_modules/\n.DS_Store\ntarget/\n.venv/\n__pycache__/\n.next/\n.cache/\n";
 
-static SHADOW_ROOT: OnceLock<PathBuf> = OnceLock::new();
-
-/// Enables checkpoints in folders that are not git repositories: they get a
-/// private git dir under `root`. The first call wins.
-pub fn set_shadow_root(root: PathBuf) {
-    if SHADOW_ROOT.set(root.clone()).is_ok() {
-        // Off the caller's thread: a scan of many shadows must not delay startup.
-        std::thread::spawn(move || prune_shadows(&root));
-    }
+/// Prunes stale shadows under `root` (the `shadow` directory the checkpoint
+/// functions take) off the caller's thread: a scan of many shadows must not
+/// delay startup.
+pub fn prune_shadows_in_background(root: PathBuf) {
+    std::thread::spawn(move || prune_shadows(&root));
 }
 
 /// File in a shadow git dir naming the folder it tracks.
@@ -56,24 +51,20 @@ fn prune_shadows(root: &Path) {
 }
 
 #[cfg(not(test))]
-fn shadow_root() -> Option<PathBuf> {
-    SHADOW_ROOT.get().cloned()
-}
-
-#[cfg(not(test))]
 fn shadow_limit() -> usize {
     MAX_SHADOW_FILES
 }
 
-// Tests configure these per thread so they never fight over the global.
+// Tests configure these per thread so they never fight over each other.
 #[cfg(test)]
 thread_local! {
     static TEST_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     static TEST_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_SHADOW_FILES) };
 }
 
+/// The calling test's shadow root (`None` = no shadows).
 #[cfg(test)]
-fn shadow_root() -> Option<PathBuf> {
+fn sr() -> Option<PathBuf> {
     TEST_ROOT.with(|r| r.borrow().clone())
 }
 
@@ -290,7 +281,7 @@ fn toplevel(cwd: &Path) -> Result<Option<(PathBuf, Option<String>)>, String> {
 
 /// The git work tree containing `cwd`, else the shadow repo of `cwd` (created
 /// only when `create`). `None` when neither applies.
-fn resolve(cwd: &Path, create: bool) -> Result<Option<Repo>, String> {
+fn resolve(shadow: Option<&Path>, cwd: &Path, create: bool) -> Result<Option<Repo>, String> {
     if let Some((top, prefix)) = toplevel(cwd)? {
         return Ok(Some(Repo {
             top,
@@ -298,7 +289,7 @@ fn resolve(cwd: &Path, create: bool) -> Result<Option<Repo>, String> {
             prefix,
         }));
     }
-    let Some(root) = shadow_root() else {
+    let Some(root) = shadow else {
         return Ok(None);
     };
     let top = cwd
@@ -341,8 +332,8 @@ fn resolve(cwd: &Path, create: bool) -> Result<Option<Repo>, String> {
     }))
 }
 
-fn require_repo(cwd: &Path) -> Result<Repo, String> {
-    resolve(cwd, false)?.ok_or_else(|| "no checkpoints for this folder".to_string())
+fn require_repo(shadow: Option<&Path>, cwd: &Path) -> Result<Repo, String> {
+    resolve(shadow, cwd, false)?.ok_or_else(|| "no checkpoints for this folder".to_string())
 }
 
 fn validate_ref(r: &str) -> Result<(), String> {
@@ -631,9 +622,13 @@ fn route<'a>(
 /// Snapshots the working tree into a commit stored at `reference`
 /// (must be under `refs/lomi/chat/`). `None` when not in a git work tree.
 /// Git repositories nested in the folder are captured too (see `parse_token`).
-pub fn capture(cwd: &Path, reference: &str) -> Result<Option<String>, String> {
+pub fn capture(
+    shadow: Option<&Path>,
+    cwd: &Path,
+    reference: &str,
+) -> Result<Option<String>, String> {
     validate_ref(reference)?;
-    let Some(top) = resolve(cwd, true)? else {
+    let Some(top) = resolve(shadow, cwd, true)? else {
         return Ok(None);
     };
     let keys = nested_keys(&top.top, cwd);
@@ -658,8 +653,8 @@ pub fn capture(cwd: &Path, reference: &str) -> Result<Option<String>, String> {
 }
 
 /// Like `capture` but only returns the tree sha (no commit, no ref).
-pub fn snapshot_tree(cwd: &Path) -> Result<Option<String>, String> {
-    match resolve(cwd, true)? {
+pub fn snapshot_tree(shadow: Option<&Path>, cwd: &Path) -> Result<Option<String>, String> {
+    match resolve(shadow, cwd, true)? {
         Some(top) if !has_filters(&top)? => {
             Ok(Some(write_tree(&top, &nested_keys(&top.top, cwd))?.0))
         }
@@ -701,9 +696,14 @@ fn name_status(top: &Repo, from: &str, to: &str) -> Result<Vec<(String, ChangeSt
 /// Per-file changes between two checkpoint tokens (or plain ishes), capped at
 /// 2000 files. Nested repos appear with their path prefixed; their gitlink
 /// entries in the primary repo are dropped.
-pub fn changes(cwd: &Path, from: &str, to: &str) -> Result<Vec<FileChange>, String> {
+pub fn changes(
+    shadow: Option<&Path>,
+    cwd: &Path,
+    from: &str,
+    to: &str,
+) -> Result<Vec<FileChange>, String> {
     let (from, to) = (parse_token(from)?, parse_token(to)?);
-    let top = require_repo(cwd)?;
+    let top = require_repo(shadow, cwd)?;
     let gitlinks: HashSet<&str> = from.keys().chain(to.keys()).map(String::as_str).collect();
     let mut all = Vec::new();
     for (key, f, t) in common(&from, &to) {
@@ -767,10 +767,16 @@ fn changes_in(top: &Repo, from: &str, to: &str) -> Result<Vec<FileChange>, Strin
 }
 
 /// Unified diff of one path between two ishes, capped at 512 KiB.
-pub fn file_diff(cwd: &Path, from: &str, to: &str, path: &str) -> Result<String, String> {
+pub fn file_diff(
+    shadow: Option<&Path>,
+    cwd: &Path,
+    from: &str,
+    to: &str,
+    path: &str,
+) -> Result<String, String> {
     let (from, to) = (parse_token(from)?, parse_token(to)?);
     validate_rel(path)?;
-    let top = require_repo(cwd)?;
+    let top = require_repo(shadow, cwd)?;
     let Some(((key, from, to), path)) = route(&common(&from, &to), path) else {
         return Ok(String::new());
     };
@@ -886,8 +892,8 @@ fn current_state(top: &Repo, path: &str) -> Result<Current, String> {
 
 /// Flags the files whose path appears in `edited` (paths from the turn's edit
 /// activities, absolute or relative to `cwd`) as the agent's own changes.
-pub fn mark_agent(cwd: &Path, files: &mut [FileChange], edited: &[String]) {
-    let Ok(Some(top)) = resolve(cwd, false) else {
+pub fn mark_agent(shadow: Option<&Path>, cwd: &Path, files: &mut [FileChange], edited: &[String]) {
+    let Ok(Some(top)) = resolve(shadow, cwd, false) else {
         return;
     };
     let top = top.top;
@@ -926,13 +932,14 @@ pub fn mark_agent(cwd: &Path, files: &mut [FileChange], edited: &[String]) {
 /// The index is never touched. Nested repos are reverted on their own, with
 /// reported paths prefixed by the repo path.
 pub fn undo(
+    shadow: Option<&Path>,
     cwd: &Path,
     before: &str,
     after: &str,
     only: Option<&[String]>,
 ) -> Result<UndoReport, String> {
     let (before, after) = (parse_token(before)?, parse_token(after)?);
-    let top = require_repo(cwd)?;
+    let top = require_repo(shadow, cwd)?;
     let repos = common(&before, &after);
     let gitlinks: Vec<String> = before
         .keys()
@@ -1111,10 +1118,10 @@ fn restore_path(top: &Repo, path: &str, mode: &str, sha: &str) -> Result<(), Str
 
 /// Deletes every ref under `prefix` (e.g. `refs/lomi/chat/<thread>/`) in the
 /// primary repo and in the nested repos currently found below `cwd`.
-pub fn remove_refs(cwd: &Path, prefix: &str) -> Result<(), String> {
+pub fn remove_refs(shadow: Option<&Path>, cwd: &Path, prefix: &str) -> Result<(), String> {
     let prefix = prefix.trim_end_matches('/');
     validate_ref(prefix)?;
-    let Some(top) = resolve(cwd, false)? else {
+    let Some(top) = resolve(shadow, cwd, false)? else {
         return Ok(());
     };
     for key in nested_keys(&top.top, cwd) {
@@ -1234,7 +1241,7 @@ mod tests {
             )
         };
         let before = snap(p);
-        let sha = capture(p, R1).unwrap().unwrap();
+        let sha = capture(sr().as_deref(), p, R1).unwrap().unwrap();
         assert_eq!(before, snap(p));
         assert_eq!(g(p, &["rev-parse", R1]).trim(), sha);
         let files = g(p, &["ls-tree", "-r", "--name-only", &sha]);
@@ -1249,7 +1256,7 @@ mod tests {
             "Lomi <lomi@localhost>"
         );
         assert!(!g(p, &["config", "--local", "--list"]).contains("Lomi"));
-        let tree = snapshot_tree(p).unwrap().unwrap();
+        let tree = snapshot_tree(sr().as_deref(), p).unwrap().unwrap();
         assert_eq!(
             tree,
             g(p, &["rev-parse", &format!("{sha}^{{tree}}")]).trim()
@@ -1275,16 +1282,16 @@ mod tests {
         let dir = repo(false);
         let p = dir.path();
         fs::write(p.join("f.txt"), "hi\n").unwrap();
-        let sha = capture(p, R1).unwrap().unwrap();
+        let sha = capture(sr().as_deref(), p, R1).unwrap().unwrap();
         assert_eq!(g(p, &["rev-list", "--parents", "-n1", &sha]).trim(), sha);
         assert!(g(p, &["ls-tree", "-r", "--name-only", &sha]).contains("f.txt"));
         assert!(g(p, &["status", "--porcelain"]).contains("?? f.txt"));
-        assert!(snapshot_tree(p).unwrap().is_some());
+        assert!(snapshot_tree(sr().as_deref(), p).unwrap().is_some());
 
         let plain = tempfile::tempdir().unwrap();
-        assert_eq!(capture(plain.path(), R1).unwrap(), None);
-        assert_eq!(snapshot_tree(plain.path()).unwrap(), None);
-        remove_refs(plain.path(), "refs/lomi/chat/t1/").unwrap();
+        assert_eq!(capture(sr().as_deref(), plain.path(), R1).unwrap(), None);
+        assert_eq!(snapshot_tree(sr().as_deref(), plain.path()).unwrap(), None);
+        remove_refs(sr().as_deref(), plain.path(), "refs/lomi/chat/t1/").unwrap();
     }
 
     #[test]
@@ -1303,14 +1310,17 @@ mod tests {
             "refs/lomi/chat/a~1",
             "refs/lomi/chat/a.lock",
         ] {
-            assert!(capture(p, bad).is_err(), "{bad:?}");
+            assert!(capture(sr().as_deref(), p, bad).is_err(), "{bad:?}");
         }
-        let sha = capture(p, R1).unwrap().unwrap();
+        let sha = capture(sr().as_deref(), p, R1).unwrap().unwrap();
         for bad in ["../x", "/etc/passwd", "a/../../x", "", ".git/config"] {
-            assert!(file_diff(p, &sha, &sha, bad).is_err(), "{bad:?}");
+            assert!(
+                file_diff(sr().as_deref(), p, &sha, &sha, bad).is_err(),
+                "{bad:?}"
+            );
         }
-        assert!(changes(p, "--output=x", &sha).is_err());
-        assert!(remove_refs(p, "refs/heads/").is_err());
+        assert!(changes(sr().as_deref(), p, "--output=x", &sha).is_err());
+        assert!(remove_refs(sr().as_deref(), p, "refs/heads/").is_err());
     }
 
     #[test]
@@ -1320,13 +1330,13 @@ mod tests {
         }
         let dir = repo(true);
         let p = dir.path();
-        let before = capture(p, R1).unwrap().unwrap();
+        let before = capture(sr().as_deref(), p, R1).unwrap().unwrap();
         fs::write(p.join("a.txt"), "one\nthree\nfour\n").unwrap();
         fs::remove_file(p.join("b.txt")).unwrap();
         fs::write(p.join("new.txt"), "n1\nn2\n").unwrap();
         fs::write(p.join("bin.dat"), [0u8, 1, 2, 0]).unwrap();
-        let after = capture(p, R2).unwrap().unwrap();
-        let list = changes(p, &before, &after).unwrap();
+        let after = capture(sr().as_deref(), p, R2).unwrap().unwrap();
+        let list = changes(sr().as_deref(), p, &before, &after).unwrap();
         let get = |n: &str| list.iter().find(|c| c.path == n).unwrap().clone();
         let a = get("a.txt");
         assert_eq!(
@@ -1348,13 +1358,18 @@ mod tests {
         let json = serde_json::to_string(&n).unwrap();
         assert!(json.contains("\"status\":\"added\"") && json.contains("\"additions\":2"));
 
-        let d = file_diff(p, &before, &after, "a.txt").unwrap();
+        let d = file_diff(sr().as_deref(), p, &before, &after, "a.txt").unwrap();
         assert!(d.contains("-two") && d.contains("+three") && d.contains("+four"));
-        assert_eq!(file_diff(p, &before, &after, "nope.txt").unwrap(), "");
+        assert_eq!(
+            file_diff(sr().as_deref(), p, &before, &after, "nope.txt").unwrap(),
+            ""
+        );
 
         fs::write(p.join("big.txt"), "x\n".repeat(600 * 1024)).unwrap();
-        let big = capture(p, "refs/lomi/chat/t1/2-after").unwrap().unwrap();
-        let d = file_diff(p, &after, &big, "big.txt").unwrap();
+        let big = capture(sr().as_deref(), p, "refs/lomi/chat/t1/2-after")
+            .unwrap()
+            .unwrap();
+        let d = file_diff(sr().as_deref(), p, &after, &big, "big.txt").unwrap();
         assert!(d.ends_with("[diff truncated at 512 KiB]\n") && d.len() < MAX_DIFF_BYTES + 100);
     }
 
@@ -1373,18 +1388,18 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(p.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let before = capture(p, R1).unwrap().unwrap();
+        let before = capture(sr().as_deref(), p, R1).unwrap().unwrap();
         fs::write(p.join("a.txt"), "agent\n").unwrap();
         fs::write(p.join("user.txt"), "agent\n").unwrap();
         fs::remove_file(p.join("gone.txt")).unwrap();
         fs::remove_file(p.join("run.sh")).unwrap();
         fs::create_dir_all(p.join("d/e")).unwrap();
         fs::write(p.join("d/e/created.txt"), "c\n").unwrap();
-        let after = capture(p, R2).unwrap().unwrap();
+        let after = capture(sr().as_deref(), p, R2).unwrap().unwrap();
         fs::write(p.join("user.txt"), "agent\nuser edit\n").unwrap();
         let index_before = g(p, &["diff", "--cached"]);
 
-        let report = undo(p, &before, &after, None).unwrap();
+        let report = undo(sr().as_deref(), p, &before, &after, None).unwrap();
         assert_eq!(report.skipped, vec!["user.txt"]);
         assert_eq!(
             report.restored,
@@ -1413,9 +1428,9 @@ mod tests {
         }
         let dir = repo(true);
         let p = dir.path();
-        let before = capture(p, R1).unwrap().unwrap();
+        let before = capture(sr().as_deref(), p, R1).unwrap().unwrap();
         fs::write(p.join("a.txt"), "agent\n").unwrap();
-        let after = capture(p, R2).unwrap().unwrap();
+        let after = capture(sr().as_deref(), p, R2).unwrap().unwrap();
         // An agent-planted filter must never be executed by Lomi's git calls.
         let marker = p.join("marker");
         fs::write(p.join(".gitattributes"), "* filter=evil\n").unwrap();
@@ -1427,9 +1442,12 @@ mod tests {
                 &format!("touch {}; cat", marker.display()),
             ],
         );
-        assert_eq!(capture(p, "refs/lomi/chat/t1/3-before").unwrap(), None);
-        assert_eq!(snapshot_tree(p).unwrap(), None);
-        assert!(undo(p, &before, &after, None).is_err());
+        assert_eq!(
+            capture(sr().as_deref(), p, "refs/lomi/chat/t1/3-before").unwrap(),
+            None
+        );
+        assert_eq!(snapshot_tree(sr().as_deref(), p).unwrap(), None);
+        assert!(undo(sr().as_deref(), p, &before, &after, None).is_err());
         assert!(!marker.exists());
         assert_eq!(fs::read_to_string(p.join("a.txt")).unwrap(), "agent\n");
     }
@@ -1458,18 +1476,18 @@ mod tests {
         let p = dir.path();
         fs::create_dir(p.join("sub")).unwrap();
         fs::write(p.join("sub/s.txt"), "s\n").unwrap();
-        let before = capture(p, R1).unwrap().unwrap();
+        let before = capture(sr().as_deref(), p, R1).unwrap().unwrap();
         fs::write(p.join("new.txt"), "n\n").unwrap();
         fs::write(p.join("a.txt"), "agent\n").unwrap();
         fs::write(p.join("sub/s.txt"), "agent\n").unwrap();
-        let after = capture(p, R2).unwrap().unwrap();
+        let after = capture(sr().as_deref(), p, R2).unwrap().unwrap();
         // A read-only root makes the delete of new.txt and the restore of a.txt (written
         // through a temporary file next to it) fail; sub/s.txt must still be restored.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(p, fs::Permissions::from_mode(0o555)).unwrap();
-            let report = undo(p, &before, &after, None);
+            let report = undo(sr().as_deref(), p, &before, &after, None);
             fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
             let report = report.unwrap();
             let mut skipped = report.skipped.clone();
@@ -1492,9 +1510,9 @@ mod tests {
             "refs/lomi/chat/t10/1-before",
             "refs/lomi/chat/t2/1-before",
         ] {
-            capture(p, r).unwrap().unwrap();
+            capture(sr().as_deref(), p, r).unwrap().unwrap();
         }
-        remove_refs(p, "refs/lomi/chat/t1/").unwrap();
+        remove_refs(sr().as_deref(), p, "refs/lomi/chat/t1/").unwrap();
         let left = g(p, &["for-each-ref", "--format=%(refname)", "refs/lomi/"]);
         assert_eq!(
             left.lines().collect::<Vec<_>>(),
@@ -1520,13 +1538,13 @@ mod tests {
         fs::write(p.join("b.txt"), "b\n").unwrap();
         fs::create_dir_all(p.join("node_modules")).unwrap();
         fs::write(p.join("node_modules/x.js"), "x\n").unwrap();
-        let before = capture(p, R1).unwrap().unwrap();
+        let before = capture(sr().as_deref(), p, R1).unwrap().unwrap();
         fs::write(p.join("a.txt"), "two\n").unwrap();
         fs::remove_file(p.join("b.txt")).unwrap();
         fs::write(p.join("c.txt"), "c\n").unwrap();
         fs::write(p.join("node_modules/y.js"), "y\n").unwrap();
-        let after = capture(p, R2).unwrap().unwrap();
-        let mut list: Vec<_> = changes(p, &before, &after)
+        let after = capture(sr().as_deref(), p, R2).unwrap().unwrap();
+        let mut list: Vec<_> = changes(sr().as_deref(), p, &before, &after)
             .unwrap()
             .into_iter()
             .map(|c| (c.path, c.status))
@@ -1540,7 +1558,7 @@ mod tests {
                 ("c.txt".to_string(), ChangeStatus::Added),
             ]
         );
-        let report = undo(p, &before, &after, None).unwrap();
+        let report = undo(sr().as_deref(), p, &before, &after, None).unwrap();
         assert_eq!(report.restored, vec!["a.txt", "b.txt", "c.txt"]);
         assert!(report.skipped.is_empty());
         assert_eq!(fs::read_to_string(p.join("a.txt")).unwrap(), "one\n");
@@ -1555,7 +1573,7 @@ mod tests {
             .path();
         let files = g(&shadow, &["ls-tree", "-r", "--name-only", &after]);
         assert!(files.contains("c.txt") && !files.contains("node_modules"));
-        remove_refs(p, "refs/lomi/chat/t1/").unwrap();
+        remove_refs(sr().as_deref(), p, "refs/lomi/chat/t1/").unwrap();
         // No checkpoint left: the whole shadow is gone.
         assert!(!shadow.exists());
     }
@@ -1568,10 +1586,14 @@ mod tests {
         let (dir, root) = plain(MAX_SHADOW_FILES);
         let p = dir.path();
         fs::write(p.join("a.txt"), "a\n").unwrap();
-        capture(p, "refs/lomi/chat/t1/m/before").unwrap().unwrap();
-        capture(p, "refs/lomi/chat/t2/m/before").unwrap().unwrap();
+        capture(sr().as_deref(), p, "refs/lomi/chat/t1/m/before")
+            .unwrap()
+            .unwrap();
+        capture(sr().as_deref(), p, "refs/lomi/chat/t2/m/before")
+            .unwrap()
+            .unwrap();
         let shadows = root.path().join("checkpoints");
-        remove_refs(p, "refs/lomi/chat/t1/").unwrap();
+        remove_refs(sr().as_deref(), p, "refs/lomi/chat/t1/").unwrap();
         let shadow = fs::read_dir(&shadows)
             .unwrap()
             .next()
@@ -1600,9 +1622,40 @@ mod tests {
         for n in ["a", "b", "c"] {
             fs::write(dir.path().join(n), n).unwrap();
         }
-        let err = capture(dir.path(), R1).unwrap_err();
+        let err = capture(sr().as_deref(), dir.path(), R1).unwrap_err();
         assert!(err.contains("too large"), "{err}");
-        assert!(snapshot_tree(dir.path()).is_err());
+        assert!(snapshot_tree(sr().as_deref(), dir.path()).is_err());
+    }
+
+    #[test]
+    fn shadows_belong_to_the_root_passed_in() {
+        if !have_git() {
+            return;
+        }
+        let (dir, a, b) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        capture(Some(a.path()), dir.path(), R1).unwrap().unwrap();
+        assert!(a.path().join("checkpoints").is_dir());
+        assert!(!b.path().join("checkpoints").exists());
+        capture(Some(b.path()), dir.path(), R1).unwrap().unwrap();
+        assert_eq!(
+            fs::read_dir(b.path().join("checkpoints")).unwrap().count(),
+            1
+        );
+        // Removing one root's refs leaves the other root's shadow alone.
+        remove_refs(Some(a.path()), dir.path(), "refs/lomi/chat/t1/").unwrap();
+        assert_eq!(
+            fs::read_dir(a.path().join("checkpoints")).unwrap().count(),
+            0
+        );
+        assert_eq!(
+            fs::read_dir(b.path().join("checkpoints")).unwrap().count(),
+            1
+        );
     }
 
     #[test]
@@ -1612,7 +1665,7 @@ mod tests {
         }
         let (_plain, root) = plain(MAX_SHADOW_FILES);
         let dir = repo(true);
-        assert!(capture(dir.path(), R1).unwrap().is_some());
+        assert!(capture(sr().as_deref(), dir.path(), R1).unwrap().is_some());
         assert!(!root.path().join("checkpoints").exists());
     }
 
@@ -1636,14 +1689,14 @@ mod tests {
         init_at(&p.join("server/x"), None);
         fs::write(p.join("server/x/new.txt"), "fresh\n").unwrap();
         fs::write(p.join("root.txt"), "root\n").unwrap();
-        let before = capture(p, R1).unwrap().unwrap();
+        let before = capture(sr().as_deref(), p, R1).unwrap().unwrap();
         assert!(before.starts_with('{'), "{before}");
         fs::write(p.join("root.txt"), "root2\n").unwrap();
         fs::write(p.join("app/lib.txt"), "new\n").unwrap();
         fs::write(p.join("server/x/new.txt"), "fresh2\n").unwrap();
         fs::write(p.join("server/x/extra.txt"), "e\n").unwrap();
-        let after = capture(p, R2).unwrap().unwrap();
-        let mut paths: Vec<_> = changes(p, &before, &after)
+        let after = capture(sr().as_deref(), p, R2).unwrap().unwrap();
+        let mut paths: Vec<_> = changes(sr().as_deref(), p, &before, &after)
             .unwrap()
             .into_iter()
             .map(|c| c.path)
@@ -1659,12 +1712,13 @@ mod tests {
             ]
         );
         assert!(
-            file_diff(p, &before, &after, "app/lib.txt")
+            file_diff(sr().as_deref(), p, &before, &after, "app/lib.txt")
                 .unwrap()
                 .contains("+new")
         );
-        let mut files = changes(p, &before, &after).unwrap();
+        let mut files = changes(sr().as_deref(), p, &before, &after).unwrap();
         mark_agent(
+            sr().as_deref(),
             p,
             &mut files,
             &[p.join("app/lib.txt").to_string_lossy().into_owned()],
@@ -1672,14 +1726,14 @@ mod tests {
         assert!(files.iter().all(|f| f.agent == (f.path == "app/lib.txt")));
 
         let only = ["app/lib.txt".to_string(), "root.txt".to_string()];
-        let r = undo(p, &before, &after, Some(&only)).unwrap();
+        let r = undo(sr().as_deref(), p, &before, &after, Some(&only)).unwrap();
         assert_eq!(r.restored, ["app/lib.txt", "root.txt"]);
         assert_eq!(fs::read_to_string(p.join("app/lib.txt")).unwrap(), "old\n");
         assert_eq!(
             fs::read_to_string(p.join("server/x/new.txt")).unwrap(),
             "fresh2\n"
         );
-        let r = undo(p, &before, &after, None).unwrap();
+        let r = undo(sr().as_deref(), p, &before, &after, None).unwrap();
         assert_eq!(r.restored, ["server/x/extra.txt", "server/x/new.txt"]);
         assert_eq!(
             fs::read_to_string(p.join("server/x/new.txt")).unwrap(),
@@ -1687,7 +1741,7 @@ mod tests {
         );
         assert!(!p.join("server/x/extra.txt").exists());
 
-        remove_refs(p, "refs/lomi/chat/t1/").unwrap();
+        remove_refs(sr().as_deref(), p, "refs/lomi/chat/t1/").unwrap();
         for sub in ["app", "server/x"] {
             assert!(
                 g(&p.join(sub), &["for-each-ref", "refs/lomi/"])
@@ -1724,19 +1778,19 @@ mod tests {
         init_at(&p.join("emb"), Some(("e.txt", "e\n")));
         g(p, &["add", "-A"]);
         g(p, &["commit", "-q", "-m", "emb"]);
-        let before = capture(p, R1).unwrap().unwrap();
+        let before = capture(sr().as_deref(), p, R1).unwrap().unwrap();
         fs::write(p.join("emb/e.txt"), "e2\n").unwrap();
         g(&p.join("emb"), &["commit", "-qam", "bump"]);
         fs::write(p.join("a.txt"), "x\n").unwrap();
-        let after = capture(p, R2).unwrap().unwrap();
-        let mut paths: Vec<_> = changes(p, &before, &after)
+        let after = capture(sr().as_deref(), p, R2).unwrap().unwrap();
+        let mut paths: Vec<_> = changes(sr().as_deref(), p, &before, &after)
             .unwrap()
             .into_iter()
             .map(|c| c.path)
             .collect();
         paths.sort();
         assert_eq!(paths, ["a.txt", "emb/e.txt"]);
-        undo(p, &before, &after, None).unwrap();
+        undo(sr().as_deref(), p, &before, &after, None).unwrap();
         assert_eq!(fs::read_to_string(p.join("emb/e.txt")).unwrap(), "e\n");
         assert_eq!(fs::read_to_string(p.join("a.txt")).unwrap(), "one\ntwo\n");
     }
