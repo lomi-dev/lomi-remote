@@ -1,7 +1,7 @@
 //! The Host embedded in a desktop process serves over the desktop's live sessions.
 use super::*;
 use lomi_platform::unix::LocalClient;
-use lomi_remote_protocol::{SessionEpoch, TerminalSessionId};
+use lomi_remote_protocol::{ipc::*, rpc::*, *};
 use lomi_terminal::SpawnProfile;
 
 #[test]
@@ -57,7 +57,37 @@ fn an_embedded_host_serves_ipc_and_leaves_the_desktop_sessions_running() {
     .unwrap();
     let mut client = LocalClient::connect(&profile).unwrap();
     client.request(LocalCall::Status {}).unwrap();
-    client.request(LocalCall::Workspaces {}).unwrap();
+    let workspace = match client
+        .request(LocalCall::WorkspaceAdd(LocalWorkspaceAdd {
+            name: LocalProjectName::try_from("shared".to_owned()).unwrap(),
+            root_path: LocalRootPath::try_from(dir.to_str().unwrap().to_owned()).unwrap(),
+            operator_intent: Confirmed::Confirmed,
+        }))
+        .unwrap()
+        .result
+    {
+        Ok(LocalResult::Workspace(w)) => w.workspace_id,
+        other => panic!("{other:?}"),
+    };
+    // The desktop's running terminal is recorded, not respawned; a dead one is refused.
+    assert!(create(&mut client, &host, workspace, Some((id, epoch))).is_ok());
+    let dead = TerminalSessionId::from_bytes([5; 16]).unwrap();
+    assert!(create(&mut client, &host, workspace, Some((dead, epoch))).is_err());
+    let state = inspect(&mut client, workspace);
+    let sessions: Vec<_> = state
+        .tabs
+        .0
+        .iter()
+        .filter_map(|tab| match &tab.layout {
+            TerminalLayout::Pane { pane } => pane.session.clone(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(
+        (sessions[0].session_id, sessions[0].session_epoch),
+        (id, epoch)
+    );
     drop(client);
     host.shutdown().unwrap();
 
@@ -73,4 +103,63 @@ fn an_embedded_host_serves_ipc_and_leaves_the_desktop_sessions_running() {
     drop(again);
     terminals.stop(id).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn inspect(client: &mut LocalClient, workspace: WorkspaceId) -> WorkspaceState {
+    match client
+        .request(LocalCall::WorkspaceInspect(LocalWorkspaceRead {
+            workspace_id: workspace,
+        }))
+        .unwrap()
+        .result
+    {
+        Ok(LocalResult::WorkspaceState(state)) => *state,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `terminal.create` over owner IPC, adopting `session` when given.
+fn create(
+    client: &mut LocalClient,
+    host: &EmbeddedHost,
+    workspace: WorkspaceId,
+    session: Option<(TerminalSessionId, SessionEpoch)>,
+) -> Result<(), String> {
+    let state = inspect(client, workspace);
+    let operation_id = OperationId::from_bytes(*uuid::Uuid::new_v4().as_bytes()).unwrap();
+    if let Some((id, epoch)) = session {
+        host.adopt(operation_id, id, epoch);
+    }
+    let call = RpcCall::TerminalCreate(TerminalCreateParams {
+        mutation: MutationContext {
+            operation_id,
+            context: state.context.clone(),
+            expected_revision: state.domain_revision,
+        },
+        tab_name: DisplayText::try_from("Terminal".to_owned()).unwrap(),
+        profile_id: HostProfileId::try_from("default".to_owned()).unwrap(),
+    });
+    let response = client
+        .request(LocalCall::Rpc(Box::new(RpcRequest {
+            v: ApplicationMajor,
+            r#type: RequestKind::Request,
+            request_id: uuid::Uuid::new_v4()
+                .simple()
+                .to_string()
+                .try_into()
+                .unwrap(),
+            timeout_ms: TimeoutMs::new(10000).unwrap(),
+            call,
+        })))
+        .map_err(|e| format!("{e:?}"))?;
+    match response.result {
+        Ok(LocalResult::Rpc(rpc)) => match *rpc {
+            RpcResponse::Result { result, .. } => match result.receipt() {
+                Some(r) if r.state() == OperationState::Succeeded => Ok(()),
+                other => Err(format!("{other:?}")),
+            },
+            RpcResponse::Error { error, .. } => Err(format!("{error:?}")),
+        },
+        other => Err(format!("{other:?}")),
+    }
 }

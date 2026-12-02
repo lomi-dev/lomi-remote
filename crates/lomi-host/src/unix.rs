@@ -235,8 +235,31 @@ struct Coordinator {
     native_git: Mutex<Option<Arc<native_git::NativeGitHost>>>,
     #[cfg(target_os = "macos")]
     native_evidence: Mutex<Option<Arc<native_evidence::NativeEvidenceHost>>>,
+    /// Sessions an embedding desktop hands over, by the `terminal.create` operation that records
+    /// them (see [`EmbeddedHost::adopt`]).
+    adoptions: Adoptions,
 }
+type Adoptions = Arc<
+    Mutex<
+        std::collections::HashMap<
+            lomi_remote_protocol::OperationId,
+            (
+                lomi_remote_protocol::TerminalSessionId,
+                lomi_remote_protocol::SessionEpoch,
+            ),
+        >,
+    >,
+>;
 impl Coordinator {
+    fn take_adoption(
+        &self,
+        operation: lomi_remote_protocol::OperationId,
+    ) -> Option<(
+        lomi_remote_protocol::TerminalSessionId,
+        lomi_remote_protocol::SessionEpoch,
+    )> {
+        self.adoptions.lock().ok()?.remove(&operation)
+    }
     fn with_terminals(
         store: HostStore,
         stopping: Arc<AtomicBool>,
@@ -265,6 +288,7 @@ impl Coordinator {
             native_git: Mutex::new(None),
             #[cfg(target_os = "macos")]
             native_evidence: Mutex::new(None),
+            adoptions: Adoptions::default(),
         })
     }
     fn workspace_lock(&self, id: WorkspaceId) -> Result<Arc<Mutex<()>>, LocalError> {
@@ -2278,6 +2302,9 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
     let mut coordinator = Coordinator::with_terminals(store, stopping.clone(), terminals)
         .map_err(|_| HostError::Storage)?;
     coordinator.profile = Some(profile.to_path_buf());
+    if let Some(e) = &embedded {
+        coordinator.adoptions = e.adoptions.clone();
+    }
     // API provider keys come from the same secret storage as Git credentials, read only by the
     // chat engine right before a request; without a configured provider there are none.
     let keys = auth_configuration.and_then(|configuration| {
@@ -2669,15 +2696,30 @@ struct Embedded {
     terminals: Arc<TerminalService>,
     chat: lomi_chat::engine::Engine,
     stopping: Arc<AtomicBool>,
+    adoptions: Adoptions,
 }
 
 /// A Host running on a thread of the embedding app; dropping it stops the Host.
 pub struct EmbeddedHost {
     stopping: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<Result<(), HostError>>>,
+    adoptions: Adoptions,
 }
 
 impl EmbeddedHost {
+    /// Makes the `terminal.create` with `operation` record the app's running session instead of
+    /// spawning one, so a shared workspace shows terminals opened before sharing. The operation
+    /// id is a fresh UUID only the app knows; the session must be live in the lent service.
+    pub fn adopt(
+        &self,
+        operation: lomi_remote_protocol::OperationId,
+        session: lomi_remote_protocol::TerminalSessionId,
+        epoch: lomi_remote_protocol::SessionEpoch,
+    ) {
+        if let Ok(mut map) = self.adoptions.lock() {
+            map.insert(operation, (session, epoch));
+        }
+    }
     /// The Host loop ended on its own (failure); `shutdown` reports why.
     pub fn is_finished(&self) -> bool {
         self.thread.as_ref().is_none_or(|t| t.is_finished())
@@ -2707,10 +2749,12 @@ impl Drop for EmbeddedHost {
 pub fn start_embedded(config: EmbeddedConfig) -> Result<EmbeddedHost, HostError> {
     let identity = initialize_profile_for(&config.profile, true)?;
     let stopping = Arc::new(AtomicBool::new(false));
+    let adoptions = Adoptions::default();
     let embedded = Embedded {
         terminals: config.terminals,
         chat: config.chat,
         stopping: stopping.clone(),
+        adoptions: adoptions.clone(),
     };
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let profile = config.profile;
@@ -2740,6 +2784,7 @@ pub fn start_embedded(config: EmbeddedConfig) -> Result<EmbeddedHost, HostError>
     let mut host = EmbeddedHost {
         stopping,
         thread: Some(thread),
+        adoptions,
     };
     match ready_rx.recv() {
         Ok(Ok(())) => Ok(host),

@@ -1486,7 +1486,13 @@ fn remove_pane(
         other => (Some(other), None),
     }
 }
-fn plan(call: &RpcCall, project: &ProjectRecord) -> Result<Plan, RemoteError> {
+/// `adopt` names a session the embedding desktop already runs: a create then records it instead
+/// of spawning a new one.
+fn plan(
+    call: &RpcCall,
+    project: &ProjectRecord,
+    adopt: Option<(TerminalSessionId, SessionEpoch)>,
+) -> Result<Plan, RemoteError> {
     let mut next = project.state.clone();
     next.domain_revision = DecimalU64(
         next.domain_revision
@@ -1498,7 +1504,11 @@ fn plan(call: &RpcCall, project: &ProjectRecord) -> Result<Plan, RemoteError> {
     let mut spawn = None;
     match call {
         RpcCall::TerminalCreate(params) => {
-            let target = context(project, fresh());
+            let mut target = context(project, fresh());
+            if let Some((session_id, session_epoch)) = adopt {
+                target.session_id = session_id;
+                target.session_epoch = session_epoch;
+            }
             next.tabs.0.push(TerminalTab {
                 tab_id: fresh(),
                 name: params.tab_name.clone(),
@@ -2454,7 +2464,11 @@ fn mutate(
             return Err(owner_fault(error));
         }
     };
-    let plan = match plan(&call, &project) {
+    let adopted = match &call {
+        RpcCall::TerminalCreate(p) => coordinator.take_adoption(p.mutation.operation_id),
+        _ => None,
+    };
+    let plan = match plan(&call, &project, adopted) {
         Ok(plan) => plan,
         Err(error) => {
             finish_external(
@@ -2578,14 +2592,25 @@ fn mutate(
         }
 
         let check = || Ok(());
-        let spawn_result = coordinator.terminals.spawn_with_checks_until(
-            target.session_id,
-            target.session_epoch,
-            profile.as_ref().expect("spawn profile"),
-            operation.deadline(),
-            || terminal_effect_current(operation),
-            check,
-        );
+        let spawn_result = if adopted.is_some() {
+            // Already running in the shared service: only a live session of that epoch counts.
+            match coordinator
+                .terminals
+                .state(target.session_id, target.session_epoch)
+            {
+                Ok(_) if coordinator.terminals.child_pid(target.session_id) != Ok(None) => Ok(()),
+                _ => Err(lomi_terminal::Error::SpawnFailed),
+            }
+        } else {
+            coordinator.terminals.spawn_with_checks_until(
+                target.session_id,
+                target.session_epoch,
+                profile.as_ref().expect("spawn profile"),
+                operation.deadline(),
+                || terminal_effect_current(operation),
+                check,
+            )
+        };
         if let Err(spawn_error) = spawn_result {
             let (state, effect) = if plan.stop.is_some()
                 || spawn_error == lomi_terminal::Error::SpawnOutcomeUnknown
