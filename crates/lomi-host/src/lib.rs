@@ -48,6 +48,18 @@ pub fn internal_native_entry() -> Option<i32> {
     if let Some(code) = lomi_native_custody::entry() {
         return Some(code);
     }
+    // The Host reads its macOS Keychain sign-in through this same executable; an embedding
+    // app must route it here or it would start its whole UI instead.
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--internal-keychain-helper"))
+    {
+        return Some(if std::env::args_os().nth(2).is_none() {
+            lomi_platform::unix::keychain::internal_helper()
+        } else {
+            2
+        });
+    }
     let mut arguments = std::env::args_os().skip(1);
     if arguments.next().as_deref() != Some(std::ffi::OsStr::new("--internal-native-git-plan")) {
         return None;
