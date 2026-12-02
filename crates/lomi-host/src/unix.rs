@@ -2718,6 +2718,11 @@ impl EmbeddedHost {
         epoch: lomi_remote_protocol::SessionEpoch,
     ) {
         if let Ok(mut map) = self.adoptions.lock() {
+            // An adoption whose terminal.create failed before planning is never taken; such
+            // leftovers name random operation ids nobody reuses, so dropping them is safe.
+            if map.len() >= 256 {
+                map.clear();
+            }
             map.insert(operation, (session, epoch));
         }
     }
