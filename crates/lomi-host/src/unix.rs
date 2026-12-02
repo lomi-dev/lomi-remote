@@ -1302,6 +1302,7 @@ pub(super) fn run_with_managed_callbacks(
         None,
         None,
         cfg!(windows),
+        None,
     )
 }
 
