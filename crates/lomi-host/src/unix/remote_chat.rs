@@ -4428,7 +4428,15 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
             .lines()
             .filter(|l| l.starts_with("--add-dir"))
             .collect();
-        assert_eq!(dirs, [format!("--add-dir={}", own.display())], "{argv}");
+        // The project root follows only so the CLI loads its instruction files (CLAUDE.md).
+        assert_eq!(
+            dirs,
+            [
+                format!("--add-dir={}", own.display()),
+                format!("--add-dir={}", fx.scope.root.display())
+            ],
+            "{argv}"
+        );
     }
 
     #[test]
