@@ -129,19 +129,12 @@ pub fn attach_prompt(text: &str, files: &[(String, String)]) -> String {
 
 /// Codex config override that drops every configured MCP server.
 const CODEX_NO_MCP: &str = "mcp_servers={}";
-/// Codex config override that skips `AGENTS.md` instruction files (owner decision, audit 2026-12 D3-2).
-const CODEX_NO_DOCS: &str = "project_doc_max_bytes=0";
 
 /// Arguments of the persistent `codex app-server` of a thread.
 pub fn codex_server_argv(permissions: Permissions) -> Vec<String> {
     let mut a = vec!["app-server".to_string()];
     if permissions == Permissions::ReadOnly {
-        a.extend([
-            "-c".into(),
-            CODEX_NO_MCP.into(),
-            "-c".into(),
-            CODEX_NO_DOCS.into(),
-        ]);
+        a.extend(["-c".into(), CODEX_NO_MCP.into()]);
     }
     a
 }
@@ -168,8 +161,6 @@ pub fn argv(i: &Invocation) -> (Vec<String>, Option<String>) {
                         "--disallowedTools",
                         "Bash,Edit,MultiEdit,Write,NotebookEdit",
                     ]);
-                    // No CLAUDE.md, skills, hooks or plugins of the user or the folder (audit 2026-12 D3-2).
-                    add(&["--safe-mode"]);
                     if i.restricted {
                         add(&["--restricted", "--strict-mcp-config"]);
                     } else {
@@ -224,7 +215,7 @@ pub fn argv(i: &Invocation) -> (Vec<String>, Option<String>) {
             }
             if i.permissions == Permissions::ReadOnly {
                 // The sandbox does not confine MCP servers and `never` hides their approvals.
-                add(&["-c", CODEX_NO_MCP, "-c", CODEX_NO_DOCS]);
+                add(&["-c", CODEX_NO_MCP]);
             }
             if let Some(e) = i.effort {
                 add(&["-c", &format!("model_reasoning_effort=\"{e}\"")]);
@@ -1781,28 +1772,8 @@ not json"#,
         }
         assert_eq!(
             codex_server_argv(Permissions::ReadOnly),
-            strs(&[
-                "app-server",
-                "-c",
-                "mcp_servers={}",
-                "-c",
-                "project_doc_max_bytes=0"
-            ])
+            strs(&["app-server", "-c", "mcp_servers={}"])
         );
-        // Read-only never loads instruction files (CLAUDE.md, AGENTS.md): audit 2026-12 D3-2.
-        for restricted in [false, true] {
-            for session in [None, Some("t1")] {
-                let r = |cli| {
-                    argv(&Invocation {
-                        restricted,
-                        ..inv(cli, session, "")
-                    })
-                    .0
-                };
-                assert!(r("claude").iter().any(|v| v == "--safe-mode"));
-                assert!(has(&r("codex"), &["-c", "project_doc_max_bytes=0"]));
-            }
-        }
         // Writable threads keep the user's MCP servers.
         assert_eq!(codex_server_argv(Permissions::Edit), strs(&["app-server"]));
         for p in [Permissions::Edit, Permissions::Full] {
@@ -1811,16 +1782,7 @@ not json"#,
                 ..inv("codex", None, "")
             })
             .0;
-            assert!(
-                !a.iter()
-                    .any(|v| v.contains("mcp_servers") || v.contains("project_doc"))
-            );
-            let c = argv(&Invocation {
-                permissions: p,
-                ..inv("claude", None, "")
-            })
-            .0;
-            assert!(!c.iter().any(|v| v == "--safe-mode"));
+            assert!(!a.iter().any(|v| v.contains("mcp_servers")));
         }
     }
 
@@ -1845,7 +1807,6 @@ not json"#,
                 "plan",
                 "--disallowedTools",
                 "Bash,Edit,MultiEdit,Write,NotebookEdit",
-                "--safe-mode",
                 "--strict-mcp-config",
                 "--setting-sources",
                 "user"
@@ -1862,7 +1823,6 @@ not json"#,
                 "plan",
                 "--disallowedTools",
                 "Bash,Edit,MultiEdit,Write,NotebookEdit",
-                "--safe-mode",
                 "--strict-mcp-config",
                 "--setting-sources",
                 "user",
@@ -1883,8 +1843,6 @@ not json"#,
                 "--cd=/w",
                 "-c",
                 "mcp_servers={}",
-                "-c",
-                "project_doc_max_bytes=0",
                 "-m",
                 "m1",
                 "-"
@@ -1904,8 +1862,6 @@ not json"#,
                 "sandbox_mode=\"read-only\"",
                 "-c",
                 "mcp_servers={}",
-                "-c",
-                "project_doc_max_bytes=0",
                 "-m",
                 "m1",
                 "-"
