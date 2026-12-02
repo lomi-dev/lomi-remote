@@ -5,11 +5,13 @@ use std::{
     os::fd::AsRawFd,
 };
 
+/// Only an ignored SIGCHLD or SA_NOCLDWAIT auto-reaps children. A handler is fine: the desktop's
+/// async runtime installs one for its chat CLIs and waits only for those children by PID.
 fn preserves_child_status() -> bool {
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     unsafe {
         libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut action) == 0
-            && action.sa_sigaction == libc::SIG_DFL
+            && action.sa_sigaction != libc::SIG_IGN
             && action.sa_flags & libc::SA_NOCLDWAIT == 0
     }
 }

@@ -22,8 +22,13 @@ pub fn require_child_ownership() -> io::Result<()> {
     if unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut action) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    if action.sa_sigaction != libc::SIG_DFL || action.sa_flags & libc::SA_NOCLDWAIT != 0 {
-        return Err(io::Error::other("Child retention requires default SIGCHLD"));
+    // Ignoring SIGCHLD or SA_NOCLDWAIT makes the kernel reap every child. A handler does not:
+    // an embedding app's runtime (tokio's process driver in the desktop) waits only for its
+    // own children by PID, never with waitpid(-1).
+    if action.sa_sigaction == libc::SIG_IGN || action.sa_flags & libc::SA_NOCLDWAIT != 0 {
+        return Err(io::Error::other(
+            "Child retention requires an unignored SIGCHLD",
+        ));
     }
     Ok(())
 }

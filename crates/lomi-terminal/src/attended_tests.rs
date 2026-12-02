@@ -212,3 +212,33 @@ fn non_attended_service_rejects_owner_calls() {
         Err(Error::InvalidArgument)
     ));
 }
+
+/// The desktop's async runtime installs a SIGCHLD handler once it spawns a chat CLI; terminals
+/// must still open (only an ignored SIGCHLD auto-reaps and breaks the process-group pin).
+#[test]
+fn a_sigchld_handler_does_not_block_new_terminals() {
+    extern "C" fn noop(_: libc::c_int) {}
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = noop as usize;
+    action.sa_flags = libc::SA_RESTART;
+    let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { libc::sigaction(libc::SIGCHLD, &action, &mut old) },
+        0
+    );
+    let service = TerminalService::attended();
+    let (id, epoch) = ids(9);
+    let spawned = service.spawn(id, epoch, &sh("sleep 5", 24, 80));
+    let pid = service.child_pid(id).ok().flatten();
+    let stopped = service.stop(id);
+    unsafe { libc::sigaction(libc::SIGCHLD, &old, std::ptr::null_mut()) };
+    spawned.unwrap();
+    stopped.unwrap();
+    // The group was still pinned, so stopping killed the shell.
+    let pid = pid.unwrap() as libc::pid_t;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
+}
