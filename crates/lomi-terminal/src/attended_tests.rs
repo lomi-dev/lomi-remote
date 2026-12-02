@@ -82,11 +82,16 @@ fn pump_pauses_without_acks_and_loses_nothing() {
     // Take without acking: the pump must stop near the high-water mark.
     let mut held = 0;
     let mut chunks = Vec::new();
-    let quiet = Instant::now() + Duration::from_millis(500);
-    while Instant::now() < quiet {
-        if let Some(OwnerEvent::Data(d)) = out.recv_timeout(Some(Duration::from_millis(50))) {
-            held += d.len();
-            chunks.push(d);
+    // Read until the pump has been quiet for 300 ms (slow under parallel test load).
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        match out.recv_timeout(Some(Duration::from_millis(300))) {
+            Some(OwnerEvent::Data(d)) => {
+                held += d.len();
+                chunks.push(d);
+            }
+            _ if held > OWNER_HIGH_WATER => break,
+            _ => {}
         }
     }
     assert!(held > OWNER_HIGH_WATER, "held {held}");
