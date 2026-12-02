@@ -153,6 +153,47 @@ fn owner_input_revokes_a_remote_lease() {
 }
 
 #[test]
+fn bounded_owner_input_stops_at_the_deadline_or_when_not_allowed() {
+    let service = TerminalService::attended();
+    let (id, epoch) = ids(7);
+    service
+        .spawn(
+            id,
+            epoch,
+            &sh("stty raw -echo; echo ready; sleep 20", 24, 80),
+        )
+        .unwrap();
+    let out = service.owner_output(id, epoch).unwrap();
+    read_until(&service, id, &out, |b| {
+        String::from_utf8_lossy(b).contains("ready")
+    });
+    let far = Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        service.owner_input_until(id, epoch, b"hi", far, &|| true),
+        Ok(2)
+    );
+    assert_eq!(
+        service.owner_input_until(id, epoch, b"hi", far, &|| false),
+        Ok(0)
+    );
+    // The child never reads and the line is raw, so the PTY buffer fills and the deadline ends the write.
+    let big = vec![b'x'; 4 * 1024 * 1024];
+    let started = Instant::now();
+    let written = service
+        .owner_input_until(
+            id,
+            epoch,
+            &big,
+            started + Duration::from_millis(300),
+            &|| true,
+        )
+        .unwrap();
+    assert!(written < big.len());
+    assert!(started.elapsed() < Duration::from_secs(3));
+    service.stop(id).unwrap();
+}
+
+#[test]
 fn non_attended_service_rejects_owner_calls() {
     let service = TerminalService::new();
     let (id, epoch) = ids(6);

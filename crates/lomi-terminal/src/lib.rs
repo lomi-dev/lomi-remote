@@ -1656,6 +1656,30 @@ impl TerminalService {
         epoch: SessionEpoch,
         bytes: &[u8],
     ) -> Result<()> {
+        self.owner_write(id, epoch, bytes, &|| false).map(|_| ())
+    }
+    /// Attended only. Like `owner_input`, but stops before `deadline` or as soon as
+    /// `allowed()` is false (checked before each attempt, without any terminal lock
+    /// held) and returns the bytes written; fewer than `bytes.len()` means it stopped.
+    pub fn owner_input_until(
+        &self,
+        id: TerminalSessionId,
+        epoch: SessionEpoch,
+        bytes: &[u8],
+        deadline: Instant,
+        allowed: &dyn Fn() -> bool,
+    ) -> Result<usize> {
+        self.owner_write(id, epoch, bytes, &|| {
+            Instant::now() >= deadline || !allowed()
+        })
+    }
+    fn owner_write(
+        &self,
+        id: TerminalSessionId,
+        epoch: SessionEpoch,
+        bytes: &[u8],
+        stop: &dyn Fn() -> bool,
+    ) -> Result<usize> {
         let session = self.attended_session(id)?;
         session
             .core
@@ -1664,7 +1688,7 @@ impl TerminalService {
             .check(epoch)
             .map(|()| ())?;
         let mut written = 0;
-        while written < bytes.len() {
+        while written < bytes.len() && !stop() {
             // Locked per attempt: the pump needs the lock to drain the child's output,
             // which a child blocked on a full terminal may be waiting for.
             let mut core = session.core.lock().map_err(|_| Error::StateFailed)?;
@@ -1687,7 +1711,7 @@ impl TerminalService {
             drop(core);
             thread::sleep(Duration::from_millis(1));
         }
-        Ok(())
+        Ok(written)
     }
     /// Attended only. Resizes without a lease (a remote lease is revoked); the model
     /// and subscribers see it as they see any resize.
