@@ -75,10 +75,11 @@ fn stale_backoff(streak: u32) -> Option<Duration> {
     let over = streak.checked_sub(8)?;
     Some(Duration::from_millis(5u64 << over.min(5)).min(Duration::from_millis(100)))
 }
-/// Fatal tail of a failed worker step. Only `StoreFailure` (a transient or
-/// uncertain local store failure, produced at explicit sites) and an uncertain
-/// secret-store commit are marked recoverable; any other error, including every
-/// other `Sealed`, keeps explicit retry.
+/// Fatal tail of a failed worker step. `StoreFailure` (a transient or uncertain
+/// local store failure, produced at explicit sites) and a secret store that is
+/// locked, unavailable (a macOS keychain while the screen is locked) or left an
+/// uncertain commit are marked recoverable, as they are when the worker opens;
+/// any other error, including every other `Sealed`, keeps explicit retry.
 fn fail_step(runtime: Runtime<'_>, error: StepError) {
     let (error, recover) = match error {
         StepError::StoreFailure => (lomi_host_auth::Error::Sealed, true),
@@ -86,7 +87,11 @@ fn fail_step(runtime: Runtime<'_>, error: StepError) {
             error,
             matches!(
                 error,
-                lomi_host_auth::Error::Storage(secrets::Error::CommitUncertain)
+                lomi_host_auth::Error::Storage(
+                    secrets::Error::Locked
+                        | secrets::Error::Unavailable
+                        | secrets::Error::CommitUncertain
+                )
             ),
         ),
         _ => (lomi_host_auth::Error::Sealed, false),
@@ -1987,11 +1992,21 @@ mod tests {
     #[test]
     fn fatal_step_marks_recovery_only_for_store_failures_and_keeps_the_gate_closed() {
         use lomi_host_auth::Error as E;
-        let cases: [(StepError, bool); 6] = [
+        let cases: [(StepError, bool); 9] = [
             (StepError::StoreFailure, true),
             (
                 StepError::Auth(E::Storage(secrets::Error::CommitUncertain)),
                 true,
+            ),
+            // A keychain locked with the screen must not keep the Host offline.
+            (StepError::Auth(E::Storage(secrets::Error::Locked)), true),
+            (
+                StepError::Auth(E::Storage(secrets::Error::Unavailable)),
+                true,
+            ),
+            (
+                StepError::Auth(E::Storage(secrets::Error::InvalidBundle)),
+                false,
             ),
             // Poisoned and other owner denials arrive as Sealed: no auto-recovery.
             (
