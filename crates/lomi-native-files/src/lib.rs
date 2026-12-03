@@ -579,9 +579,9 @@ fn read_error(error: LocalNativeFileError) -> NativeFileError {
         LocalNativeFileError::Changed => {
             NativeFileError::conflict("The file changed while reading. Try again.")
         }
-        LocalNativeFileError::Protected => {
-            NativeFileError::read_only("This file cannot be safely opened for editing.")
-        }
+        LocalNativeFileError::Protected => NativeFileError::read_only(
+            "This file cannot be opened for writing. It may be read-only, protected, or in use by another program.",
+        ),
         LocalNativeFileError::Exists => NativeFileError::conflict(
             "The file changed while saving. Your changes are still in the editor.",
         ),
@@ -614,7 +614,7 @@ fn publish_failure(error: LocalNativeFilePublishError<NativeFileError>) -> Nativ
                 )
             }
             LocalNativeFileError::Protected => NativeFileError::read_only(
-                "This file cannot be safely replaced. Your changes are still in the editor.",
+                "This file cannot be replaced: it is read-only, hard-linked, or in use by another program. Your changes are still in the editor.",
             ),
             LocalNativeFileError::Limit => NativeFileError::too_large(
                 "The edited file exceeds the 16 MiB save limit. Your changes are still in the editor.",

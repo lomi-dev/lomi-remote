@@ -38,10 +38,11 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_CREATE, FILE_DIRECTORY_FILE, FILE_DISPOSITION_DELETE,
     FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_INFORMATION,
     FILE_DISPOSITION_INFORMATION_EX, FILE_DISPOSITION_POSIX_SEMANTICS, FILE_NON_DIRECTORY_FILE,
-    FILE_OPEN, FILE_OPEN_NO_RECALL, FILE_OPEN_REPARSE_POINT, FILE_RENAME_REPLACE_IF_EXISTS,
-    FILE_SYNCHRONOUS_IO_NONALERT, FileDispositionInformation, FileDispositionInformationEx,
-    FileNamesInformation, FileRenameInformation, FileRenameInformationEx, NtCreateFile,
-    NtQueryDirectoryFile, NtQueryEaFile, NtSetEaFile, NtSetInformationFile,
+    FILE_OPEN, FILE_OPEN_NO_RECALL, FILE_OPEN_REPARSE_POINT, FILE_RENAME_POSIX_SEMANTICS,
+    FILE_RENAME_REPLACE_IF_EXISTS, FILE_SYNCHRONOUS_IO_NONALERT, FileDispositionInformation,
+    FileDispositionInformationEx, FileNamesInformation, FileRenameInformation,
+    FileRenameInformationEx, NtCreateFile, NtQueryDirectoryFile, NtQueryEaFile, NtSetEaFile,
+    NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_NO_TOKEN, ERROR_NOT_ALL_ASSIGNED, GetLastError,
@@ -1528,11 +1529,34 @@ fn rename_no_replace(source: RawHandle, target_dir: RawHandle, name: &[u16]) -> 
 
 /// Renames `source` over an existing target in one handle-relative operation.
 fn rename_replace(source: RawHandle, target_dir: RawHandle, name: &[u16]) -> Result<()> {
+    rename_replace_with(source, target_dir, name, FILE_RENAME_REPLACE_IF_EXISTS)
+}
+
+/// Editor publication only: POSIX semantics replace a target that another
+/// program (or our own verification) holds open with delete sharing, instead
+/// of failing with ACCESS_DENIED. Git paths keep the stricter rename above.
+fn rename_replace_posix(source: RawHandle, target_dir: RawHandle, name: &[u16]) -> Result<()> {
+    rename_replace_with(
+        source,
+        target_dir,
+        name,
+        FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS,
+    )
+}
+
+// The legacy FileRenameInformation fallback reads byte 0 of `flags` as its
+// ReplaceIfExists BOOLEAN, which stays non-zero for both flag sets.
+fn rename_replace_with(
+    source: RawHandle,
+    target_dir: RawHandle,
+    name: &[u16],
+    flags: u32,
+) -> Result<()> {
     let bytes = size_of::<RenameInfo>() - size_of::<u16>() + name.len() * 2;
     let mut buffer = vec![0u64; bytes.div_ceil(8)];
     let info = buffer.as_mut_ptr().cast::<RenameInfo>();
     unsafe {
-        (*info).flags = FILE_RENAME_REPLACE_IF_EXISTS;
+        (*info).flags = flags;
         (*info).root = target_dir;
         (*info).name_length = (name.len() * 2) as u32;
         std::ptr::copy_nonoverlapping(name.as_ptr(), (*info).name.as_mut_ptr(), name.len());
@@ -5623,16 +5647,20 @@ fn native_audit_sacl(
     if unsafe { GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) } == 0 {
         return Err(LocalNativeFileError::Unsupported);
     }
-    let bytes = if descriptor_sacl.is_null() {
+    let bytes = if present == 0 || descriptor_sacl.is_null() {
         None
     } else {
         let length = unsafe { (*descriptor_sacl).AclSize } as usize;
         if length < size_of::<ACL>() || length > 1024 * 1024 {
             return Err(LocalNativeFileError::Unsupported);
         }
-        Some(unsafe { std::slice::from_raw_parts(descriptor_sacl.cast::<u8>(), length).to_vec() })
+        (unsafe { (*descriptor_sacl).AceCount } != 0).then(|| {
+            unsafe { std::slice::from_raw_parts(descriptor_sacl.cast::<u8>(), length) }.to_vec()
+        })
     };
-    Ok((present != 0, bytes, control & SE_SACL_PROTECTED != 0))
+    // An absent, NULL or empty SACL all mean "no auditing"; Windows reports
+    // any of them after security writes, so compare them as equal.
+    Ok((bytes.is_some(), bytes, control & SE_SACL_PROTECTED != 0))
 }
 
 fn native_security_component(
@@ -5736,21 +5764,26 @@ fn native_apply_audit_sacl(
         audit_sacl.clone(),
         *audit_sacl_protected,
     );
-    if !*audit_sacl_present {
-        return if current == expected {
-            Ok(())
-        } else {
-            Err(LocalNativeFileError::Unsupported)
-        };
+    if current == expected {
+        return Ok(());
     }
     let protection = if *audit_sacl_protected {
         PROTECTED_SACL_SECURITY_INFORMATION
     } else {
         UNPROTECTED_SACL_SECURITY_INFORMATION
     };
+    // An empty ACL, unlike NULL, lets UNPROTECTED clear a stale protection
+    // bit; it reads back as no SACL.
+    let empty = ACL {
+        AclRevision: 2,
+        Sbz1: 0,
+        AclSize: size_of::<ACL>() as u16,
+        AceCount: 0,
+        Sbz2: 0,
+    };
     let sacl = audit_sacl
         .as_ref()
-        .map_or(null(), |bytes| bytes.as_ptr().cast::<ACL>());
+        .map_or(&empty as *const ACL, |bytes| bytes.as_ptr().cast::<ACL>());
     // Microsoft documents that SetSecurityInfo requires SeSecurityPrivilege
     // to set a SACL. The handle was opened with ACCESS_SYSTEM_SECURITY; enable
     // the already-assigned privilege only around this single syscall.
@@ -6728,6 +6761,16 @@ fn apply_git_file_security(
 }
 
 fn native_default_stream_only(handle: RawHandle) -> NativeResult<(), LocalNativeFileError> {
+    if native_has_extra_streams(handle)? {
+        return Err(LocalNativeFileError::Unsupported);
+    }
+    Ok(())
+}
+
+/// True when the file carries named data streams besides its content, such as
+/// the `Zone.Identifier` mark Windows adds to downloaded files.
+fn native_has_extra_streams(handle: RawHandle) -> NativeResult<bool, LocalNativeFileError> {
+    let mut extra = false;
     let mut buffer = vec![0u64; 8192];
     if unsafe {
         GetFileInformationByHandleEx(
@@ -6766,7 +6809,7 @@ fn native_default_stream_only(handle: RawHandle) -> NativeResult<(), LocalNative
         if name != ":$DATA".encode_utf16().collect::<Vec<_>>()
             && name != "::$DATA".encode_utf16().collect::<Vec<_>>()
         {
-            return Err(LocalNativeFileError::Unsupported);
+            extra = true;
         }
         if entry.NextEntryOffset == 0 {
             break;
@@ -6778,7 +6821,7 @@ fn native_default_stream_only(handle: RawHandle) -> NativeResult<(), LocalNative
             .checked_add(entry.NextEntryOffset as usize)
             .ok_or(LocalNativeFileError::Changed)?;
     }
-    Ok(())
+    Ok(extra)
 }
 
 fn native_apply_file_attributes(
@@ -7474,6 +7517,26 @@ impl LocalNativeFile {
             .ok_or(LocalNativeFileError::Invalid)?;
         let name = component(name_text.as_bytes()).map_err(local_native_error)?;
         let (parent, parent_info) = native_open_absolute_directory_no_follow(&parent_path)?;
+        // Publication flushes the parent, which needs write access. Reopen the
+        // pinned object itself (empty name, no path walk); keep read access if
+        // the caller may not add files there.
+        let parent = match open_relative(
+            parent.as_raw_handle(),
+            &[],
+            GIT_DIRECTORY_ACCESS,
+            FILE_OPEN,
+            DIRECTORY_OPTIONS,
+            0,
+            false,
+        ) {
+            Ok(writable)
+                if info_of(writable.as_raw_handle())
+                    .is_ok_and(|info| info.ident == parent_info.ident) =>
+            {
+                writable
+            }
+            _ => parent,
+        };
         let target = match native_open_file(parent.as_raw_handle(), &name) {
             Ok((_handle, info)) => Some(info),
             Err(LocalNativeFileError::NotFound) => None,
@@ -7523,8 +7586,7 @@ impl LocalNativeFile {
         if before.size > NATIVE_EDITOR_FILE_LIMIT {
             return Err(LocalNativeFileReadError::File(LocalNativeFileError::Limit));
         }
-        native_default_stream_only(handle.as_raw_handle())
-            .map_err(LocalNativeFileReadError::File)?;
+        native_has_extra_streams(handle.as_raw_handle()).map_err(LocalNativeFileReadError::File)?;
         let captured = capture_native_file_security(handle.as_raw_handle())
             .map_err(LocalNativeFileReadError::File)?;
         let security_before = captured.security.clone();
@@ -7563,8 +7625,7 @@ impl LocalNativeFile {
         } else {
             native_file_security(handle.as_raw_handle()).map_err(LocalNativeFileReadError::File)?
         };
-        native_default_stream_only(handle.as_raw_handle())
-            .map_err(LocalNativeFileReadError::File)?;
+        native_has_extra_streams(handle.as_raw_handle()).map_err(LocalNativeFileReadError::File)?;
         if !same_native_file_info(&before, &after)
             || !same_native_file_info(&before, &named)
             || security_before != security_after
@@ -7625,6 +7686,11 @@ impl LocalNativeFile {
         let Ok((handle, _)) = native_open_file(self.parent.as_raw_handle(), &self.name) else {
             return false;
         };
+        // A replacement file would drop named streams (Zone.Identifier and
+        // similar); writing in place keeps them with the file object.
+        if native_has_extra_streams(handle.as_raw_handle()).unwrap_or(false) {
+            return true;
+        }
         matches!(
             native_file_security(handle.as_raw_handle()),
             Err(LocalNativeFileError::Unsupported)
@@ -7656,7 +7722,7 @@ impl LocalNativeFile {
         if before.size > NATIVE_EDITOR_FILE_LIMIT {
             return Err(file_error(LocalNativeFileError::Limit));
         }
-        native_default_stream_only(handle.as_raw_handle()).map_err(file_error)?;
+        native_has_extra_streams(handle.as_raw_handle()).map_err(file_error)?;
         let file_handle = handle
             .try_clone()
             .map_err(|error| file_error(local_native_io(error)))?;
@@ -7709,6 +7775,7 @@ impl LocalNativeFile {
         expected_sha256: &str,
         bytes: &[u8],
         check: &mut impl FnMut(LocalNativeFileCheckPhase) -> NativeResult<(), E>,
+        effect_checked: bool,
     ) -> std::result::Result<String, LocalNativeFilePublishError<E>> {
         let before = |error| LocalNativeFilePublishError::Before(error);
         let file_error = |error| before(LocalNativeFileReadError::File(error));
@@ -7723,11 +7790,14 @@ impl LocalNativeFile {
         if snapshot.read_only || metadata.nlink != 1 {
             return Err(file_error(LocalNativeFileError::Protected));
         }
-        for phase in [
-            LocalNativeFileCheckPhase::BeforeEffect,
-            LocalNativeFileCheckPhase::Validation,
-        ] {
-            check(phase).map_err(|error| before(LocalNativeFileReadError::Check(error)))?;
+        // A rename fallback already passed these phases; never reserve twice.
+        if !effect_checked {
+            for phase in [
+                LocalNativeFileCheckPhase::BeforeEffect,
+                LocalNativeFileCheckPhase::Validation,
+            ] {
+                check(phase).map_err(|error| before(LocalNativeFileReadError::Check(error)))?;
+            }
         }
         let (_named_handle, named) = open_attributes(self.parent.as_raw_handle(), &self.name)
             .map_err(|error| file_error(local_native_error(error)))?;
@@ -7743,8 +7813,10 @@ impl LocalNativeFile {
             &self.parent_info,
         )
         .map_err(file_error)?;
-        check(LocalNativeFileCheckPhase::Publication)
-            .map_err(|error| before(LocalNativeFileReadError::Check(error)))?;
+        if !effect_checked {
+            check(LocalNativeFileCheckPhase::Publication)
+                .map_err(|error| before(LocalNativeFileReadError::Check(error)))?;
+        }
         file.seek(SeekFrom::Start(0))
             .map_err(|error| file_error(local_native_io(error)))?;
         file.write_all(bytes)
@@ -7779,7 +7851,7 @@ impl LocalNativeFile {
     ) -> std::result::Result<String, LocalNativeFilePublishError<E>> {
         let _broker_scope = BrokerOperationScope::enter();
         if self.audit_sacl_unreadable() {
-            return self.replace_in_place(expected_sha256, bytes, check);
+            return self.replace_in_place(expected_sha256, bytes, check, false);
         }
         let before = |error| LocalNativeFilePublishError::Before(error);
         if bytes.len() as u64 > NATIVE_EDITOR_FILE_LIMIT {
@@ -8022,12 +8094,35 @@ impl LocalNativeFile {
         .map_err(|error| before(LocalNativeFileReadError::File(error)))?;
         check(LocalNativeFileCheckPhase::Publication)
             .map_err(|error| before(LocalNativeFileReadError::Check(error)))?;
-        rename_replace(
+        // A stream added since the routing decision would be lost by a
+        // replacement file; keep it by writing in place instead.
+        if native_has_extra_streams(latest_target.as_raw_handle())
+            .map_err(|error| before(LocalNativeFileReadError::File(error)))?
+        {
+            drop(latest_target);
+            drop(temporary);
+            drop(broker_source.take());
+            return self.replace_in_place(expected_sha256, bytes, check, true);
+        }
+        match rename_replace_posix(
             temporary.rename_handle(),
             self.parent.as_raw_handle(),
             &self.name,
-        )
-        .map_err(|error| before(LocalNativeFileReadError::File(local_native_error(error))))?;
+        ) {
+            Ok(()) => {}
+            // Another program holds the file open without delete sharing, so
+            // it cannot be replaced; it may still allow writing in place.
+            Err(Error::Io(std::io::ErrorKind::PermissionDenied)) => {
+                drop(temporary);
+                drop(broker_source.take());
+                return self.replace_in_place(expected_sha256, bytes, check, true);
+            }
+            Err(error) => {
+                return Err(before(LocalNativeFileReadError::File(local_native_error(
+                    error,
+                ))));
+            }
+        }
         if temporary.detach_published().is_err() {
             temporary.linked = false;
             return Err(LocalNativeFilePublishError::Uncertain);
@@ -8046,6 +8141,54 @@ impl LocalNativeFile {
         sync_git_directory(self.parent.as_raw_handle())
             .map_err(|_| LocalNativeFilePublishError::Uncertain)?;
         Ok(published)
+    }
+
+    /// Exclusive create of the target itself. It inherits the parent's ACL;
+    /// a failed write removes the new entry again.
+    fn create_direct<E>(
+        &self,
+        bytes: &[u8],
+        check: &mut impl FnMut(LocalNativeFileCheckPhase) -> NativeResult<(), E>,
+    ) -> std::result::Result<String, LocalNativeFilePublishError<E>> {
+        let before = |error| LocalNativeFilePublishError::Before(error);
+        let file_error = |error| before(LocalNativeFileReadError::File(error));
+        native_check_parent(
+            &self.parent_path,
+            self.parent.as_raw_handle(),
+            &self.parent_info,
+        )
+        .map_err(file_error)?;
+        native_require_absent(self.parent.as_raw_handle(), &self.name).map_err(file_error)?;
+        for phase in [
+            LocalNativeFileCheckPhase::BeforeEffect,
+            LocalNativeFileCheckPhase::Validation,
+            LocalNativeFileCheckPhase::Publication,
+        ] {
+            check(phase).map_err(|error| before(LocalNativeFileReadError::Check(error)))?;
+        }
+        let handle = open_relative(
+            self.parent.as_raw_handle(),
+            &self.name,
+            DELETE | FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_CREATE,
+            FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | SYNC,
+            FILE_ATTRIBUTE_NORMAL,
+            false,
+        )
+        .map_err(|error| file_error(local_native_error(error)))?;
+        let written = handle.try_clone().and_then(|clone| {
+            let mut file = unsafe { File::from_raw_handle(clone.into_raw_handle()) };
+            file.write_all(bytes).and_then(|()| file.sync_all())
+        });
+        if written.is_err() {
+            return match delete_entry(handle.as_raw_handle()) {
+                Ok(()) => Err(file_error(LocalNativeFileError::Io)),
+                Err(_) => Err(LocalNativeFilePublishError::Uncertain),
+            };
+        }
+        sync_git_directory(self.parent.as_raw_handle())
+            .map_err(|_| LocalNativeFilePublishError::Uncertain)?;
+        Ok(format!("{:x}", Sha256::digest(bytes)))
     }
 
     pub fn create<E>(
@@ -8081,8 +8224,13 @@ impl LocalNativeFile {
                 LocalNativeFileError::Exists,
             )));
         }
-        let mut temporary = native_temp(&self.parent)
-            .map_err(|error| before(LocalNativeFileReadError::File(error)))?;
+        let mut temporary = match native_temp(&self.parent) {
+            Ok(temporary) => temporary,
+            // No SeSecurityPrivilege and no broker (a non-elevated desktop):
+            // create the file itself, like a regular editor would.
+            Err(LocalNativeFileError::NotFound) => return self.create_direct(bytes, check),
+            Err(error) => return Err(before(LocalNativeFileReadError::File(error))),
+        };
         let extended = native_owner_only_security_with_session(
             temporary.handle.as_raw_handle(),
             temporary.broker_session.as_ref(),
