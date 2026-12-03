@@ -2031,7 +2031,7 @@ fn rpc_terminal_create_runs_the_lifecycle_executor() {
 
 #[test]
 #[cfg_attr(not(target_os = "linux"), ignore = "requires Linux native PTY")]
-fn terminal_open_size_is_applied_with_the_first_claim() {
+fn a_claim_keeps_the_size_another_device_set() {
     let mut fx = Fx::new(true);
     let mut open = fx.terminal_open();
     open["cols"] = json!(100);
@@ -2046,9 +2046,10 @@ fn terminal_open_size_is_applied_with_the_first_claim() {
     else {
         panic!("{granted:?}")
     };
+    // OPEN's size is a placeholder: claiming (as a reconnect does) never resizes.
     let state = fx.coordinator.terminals.state(session, epoch).unwrap();
-    assert_eq!((state.cols, state.rows), (100, 30));
-    // the lease the device got is the renewed one: its first resize is accepted
+    assert_eq!((state.cols, state.rows), (80, 24));
+    // a device that wants its size sends it under the lease
     let resized = ctl.ask(
         s,
         TerminalClientMessage::Resize {

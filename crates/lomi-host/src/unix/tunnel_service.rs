@@ -1084,8 +1084,6 @@ struct Term {
     terminal: TerminalContext,
     attachment: Attachment,
     wake: Waker,
-    /// The size the device opened with, applied once with its first claim.
-    size: Option<(u32, u32)>,
     /// The encoded snapshot not yet produced: at open and after a resync.
     first: Option<Vec<u8>>,
     /// `None` until the snapshot has been handed over; control messages wait until then.
@@ -1450,7 +1448,6 @@ impl Hub {
             terminal,
             attachment,
             wake,
-            size: Some((p.cols.0, p.rows.0)),
             first: None,
             sent_through: None,
             lease: None,
@@ -2182,31 +2179,12 @@ impl Term {
         };
         Ok(match message {
             TerminalClientMessage::Claim => {
-                let mut lease = terminals
+                // A claim never resizes: the size OPEN carries is a placeholder (clients send
+                // 80x24 before they measure), and a reconnect would shrink a terminal another
+                // device sized. A device that wants its size sends a resize under the lease.
+                let lease = terminals
                     .claim_checked(session, epoch, principal, || true)
                     .map_err(terminal_error)?;
-                // The size the device opened with, once: resizing needs the lease. A refusal
-                // leaves the claim as it is.
-                if let Some((cols, rows)) = self.size.take()
-                    && let Ok(now) = terminals.state(session, epoch)
-                    && (now.cols as u32, now.rows as u32) != (cols, rows)
-                    && terminals
-                        .resize(
-                            session,
-                            epoch,
-                            principal,
-                            &lease,
-                            lease.next_resize_seq,
-                            rows as u16,
-                            cols as u16,
-                            || true,
-                        )
-                        .is_ok()
-                    && let Ok(renewed) =
-                        terminals.renew_checked(session, epoch, principal, &lease, || true)
-                {
-                    lease = renewed;
-                }
                 let message = reply(&lease);
                 self.lease = Some(lease);
                 message
