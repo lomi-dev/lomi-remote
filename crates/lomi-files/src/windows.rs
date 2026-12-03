@@ -7606,8 +7606,152 @@ impl LocalNativeFile {
         check: &mut impl FnMut(LocalNativeFileCheckPhase) -> NativeResult<(), E>,
     ) -> std::result::Result<LocalNativeFileSnapshot, LocalNativeFileReadError<E>> {
         let _broker_scope = BrokerOperationScope::enter();
+        if self.audit_sacl_unreadable() {
+            return self
+                .read_in_place(check)
+                .map(|(snapshot, _, _, _)| snapshot);
+        }
         self.snapshot_with_info(check)
             .map(|(snapshot, _, _, _)| snapshot)
+    }
+
+    /// True when neither this process (no SeSecurityPrivilege, e.g. any
+    /// non-elevated desktop) nor an installed security broker can read the
+    /// file's audit SACL, so rename publication could not preserve it.
+    fn audit_sacl_unreadable(&self) -> bool {
+        if self.target.is_none() {
+            return false;
+        }
+        let Ok((handle, _)) = native_open_file(self.parent.as_raw_handle(), &self.name) else {
+            return false;
+        };
+        matches!(
+            native_file_security(handle.as_raw_handle()),
+            Err(LocalNativeFileError::Unsupported)
+        ) && matches!(
+            operation_broker_session(),
+            Err(LocalNativeFileError::NotFound)
+        )
+    }
+
+    /// Reads the expected file through one handle and verifies that the name
+    /// still refers to it. Returns the handle as a `File` for in-place writes.
+    fn read_in_place<E>(
+        &self,
+        check: &mut impl FnMut(LocalNativeFileCheckPhase) -> NativeResult<(), E>,
+    ) -> std::result::Result<
+        (LocalNativeFileSnapshot, Info, File, OwnedHandle),
+        LocalNativeFileReadError<E>,
+    > {
+        let file_error = LocalNativeFileReadError::File;
+        check(LocalNativeFileCheckPhase::Progress).map_err(LocalNativeFileReadError::Check)?;
+        let expected = self
+            .target
+            .ok_or(file_error(LocalNativeFileError::NotFound))?;
+        let (handle, before) =
+            native_open_file(self.parent.as_raw_handle(), &self.name).map_err(file_error)?;
+        if before.ident != expected.ident || before.nlink == 0 {
+            return Err(file_error(LocalNativeFileError::Changed));
+        }
+        if before.size > NATIVE_EDITOR_FILE_LIMIT {
+            return Err(file_error(LocalNativeFileError::Limit));
+        }
+        native_default_stream_only(handle.as_raw_handle()).map_err(file_error)?;
+        let file_handle = handle
+            .try_clone()
+            .map_err(|error| file_error(local_native_io(error)))?;
+        let mut file = unsafe { File::from_raw_handle(file_handle.into_raw_handle()) };
+        let mut bytes = Vec::with_capacity(before.size as usize);
+        let mut chunk = [0u8; 65_536];
+        loop {
+            check(LocalNativeFileCheckPhase::Progress).map_err(LocalNativeFileReadError::Check)?;
+            let count = file
+                .read(&mut chunk)
+                .map_err(|error| file_error(local_native_io(error)))?;
+            if count == 0 {
+                break;
+            }
+            if bytes.len() as u64 + count as u64 > NATIVE_EDITOR_FILE_LIMIT {
+                return Err(file_error(LocalNativeFileError::Limit));
+            }
+            bytes.extend_from_slice(&chunk[..count]);
+        }
+        let after = info_of(handle.as_raw_handle())
+            .map_err(local_native_error)
+            .map_err(file_error)?;
+        let (_named_handle, named) = open_attributes(self.parent.as_raw_handle(), &self.name)
+            .map_err(local_native_error)
+            .map_err(file_error)?;
+        if !same_native_file_info(&before, &after)
+            || !same_native_file_info(&before, &named)
+            || bytes.len() as u64 != before.size
+        {
+            return Err(file_error(LocalNativeFileError::Changed));
+        }
+        Ok((
+            LocalNativeFileSnapshot {
+                sha256: format!("{:x}", Sha256::digest(&bytes)),
+                bytes,
+                read_only: before.attributes & FILE_ATTRIBUTE_READONLY != 0,
+            },
+            before,
+            file,
+            handle,
+        ))
+    }
+
+    /// Fallback for an unreadable audit SACL: overwrite the verified file
+    /// object instead of renaming a replacement over it, so owner, DACL, SACL,
+    /// label and attributes stay untouched. A failure mid-write can leave
+    /// partial content, which is reported as an uncertain outcome.
+    fn replace_in_place<E>(
+        &self,
+        expected_sha256: &str,
+        bytes: &[u8],
+        check: &mut impl FnMut(LocalNativeFileCheckPhase) -> NativeResult<(), E>,
+    ) -> std::result::Result<String, LocalNativeFilePublishError<E>> {
+        let before = |error| LocalNativeFilePublishError::Before(error);
+        let file_error = |error| before(LocalNativeFileReadError::File(error));
+        if bytes.len() as u64 > NATIVE_EDITOR_FILE_LIMIT {
+            return Err(file_error(LocalNativeFileError::Limit));
+        }
+        let (snapshot, metadata, mut file, handle) =
+            self.read_in_place(&mut *check).map_err(before)?;
+        if snapshot.sha256 != expected_sha256 {
+            return Err(file_error(LocalNativeFileError::Changed));
+        }
+        if snapshot.read_only || metadata.nlink != 1 {
+            return Err(file_error(LocalNativeFileError::Protected));
+        }
+        for phase in [
+            LocalNativeFileCheckPhase::BeforeEffect,
+            LocalNativeFileCheckPhase::Validation,
+        ] {
+            check(phase).map_err(|error| before(LocalNativeFileReadError::Check(error)))?;
+        }
+        let (_named_handle, named) = open_attributes(self.parent.as_raw_handle(), &self.name)
+            .map_err(|error| file_error(local_native_error(error)))?;
+        let current = info_of(handle.as_raw_handle())
+            .map_err(|error| file_error(local_native_error(error)))?;
+        if !same_native_file_info(&metadata, &named) || !same_native_file_info(&metadata, &current)
+        {
+            return Err(file_error(LocalNativeFileError::Changed));
+        }
+        native_check_parent(
+            &self.parent_path,
+            self.parent.as_raw_handle(),
+            &self.parent_info,
+        )
+        .map_err(file_error)?;
+        check(LocalNativeFileCheckPhase::Publication)
+            .map_err(|error| before(LocalNativeFileReadError::Check(error)))?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| file_error(local_native_io(error)))?;
+        file.write_all(bytes)
+            .and_then(|()| file.set_len(bytes.len() as u64))
+            .and_then(|()| file.sync_all())
+            .map_err(|_| LocalNativeFilePublishError::Uncertain)?;
+        Ok(format!("{:x}", Sha256::digest(bytes)))
     }
 
     pub fn replace<E>(
@@ -7634,6 +7778,9 @@ impl LocalNativeFile {
         check: &mut impl FnMut(LocalNativeFileCheckPhase) -> NativeResult<(), E>,
     ) -> std::result::Result<String, LocalNativeFilePublishError<E>> {
         let _broker_scope = BrokerOperationScope::enter();
+        if self.audit_sacl_unreadable() {
+            return self.replace_in_place(expected_sha256, bytes, check);
+        }
         let before = |error| LocalNativeFilePublishError::Before(error);
         if bytes.len() as u64 > NATIVE_EDITOR_FILE_LIMIT {
             return Err(before(LocalNativeFileReadError::File(
