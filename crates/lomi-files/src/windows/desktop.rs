@@ -563,12 +563,25 @@ impl PinnedRoot {
         if !matches!(components.next(), Some(Component::RootDir)) {
             return Err(DesktopFileErrorCode::Invalid);
         }
-        let (mut handle, root_info) = open_volume_root(prefix.as_os_str(), directory_access)?;
+        let mut components = components.peekable();
+        // Only the root itself needs write access; a non-elevated caller
+        // cannot write to ancestors such as the volume root or C:\Users.
+        let ancestor_access = |last: bool| {
+            if last {
+                directory_access
+            } else {
+                DIRECTORY_ACCESS
+            }
+        };
+        let (mut handle, root_info) = open_volume_root(
+            prefix.as_os_str(),
+            ancestor_access(components.peek().is_none()),
+        )?;
         let mut nodes = vec![PathNode {
             name: Vec::new(),
             ident: Some(root_info.ident),
         }];
-        for part in components {
+        while let Some(part) = components.next() {
             let Component::Normal(name) = part else {
                 return Err(DesktopFileErrorCode::Invalid);
             };
@@ -576,7 +589,7 @@ impl PinnedRoot {
             let next = open_relative(
                 handle.as_raw_handle(),
                 &component(&name).map_err(desktop_error)?,
-                directory_access,
+                ancestor_access(components.peek().is_none()),
                 FILE_OPEN,
                 DIRECTORY_OPTIONS,
                 0,
@@ -979,7 +992,8 @@ fn create_stage_directory(
             | SYNCHRONIZE,
         FILE_CREATE,
         DIRECTORY_OPTIONS,
-        FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_TEMPORARY,
+        // NtCreateFile rejects FILE_ATTRIBUTE_TEMPORARY for directories.
+        FILE_ATTRIBUTE_HIDDEN,
         false,
         security.descriptor.0,
     )
@@ -1052,6 +1066,26 @@ impl StageGuard {
         self.cleanup_bytes += cost;
     }
 
+    /// A rename into this stage opens it as the target directory without
+    /// FILE_SHARE_DELETE, so no handle with DELETE access may stay open on it.
+    fn drop_delete_access(&mut self) -> DResult<()> {
+        let handle = open_relative(
+            self.parent.as_raw_handle(),
+            &self.name,
+            GIT_DIRECTORY_ACCESS | SYNCHRONIZE,
+            FILE_OPEN,
+            DIRECTORY_OPTIONS,
+            0,
+            false,
+        )
+        .map_err(desktop_error)?;
+        if info(handle.as_raw_handle())?.ident != self.info.ident {
+            return Err(DesktopFileErrorCode::Changed);
+        }
+        self.handle = handle;
+        Ok(())
+    }
+
     fn mark_published(&mut self) {
         self.published = true;
     }
@@ -1117,7 +1151,8 @@ impl StageGuard {
                 return Err(DesktopFileErrorCode::Changed);
             }
         }
-        delete_entry(self.handle.as_raw_handle()).map_err(desktop_error)?;
+        let (stage, _) = open_for_change(self.parent.as_raw_handle(), &self.name, self.info.ident)?;
+        delete_entry(stage.as_raw_handle()).map_err(desktop_error)?;
         drop(named);
         self.cleaned = true;
         Ok(())
@@ -1154,7 +1189,10 @@ fn set_copy_attributes(handle: RawHandle, source: &Info, staged: bool) -> DResul
     }
     basic.FileAttributes = source.attributes & (FILE_ATTRIBUTE_COPY_MASK & !FILE_ATTRIBUTE_NORMAL);
     if staged {
-        basic.FileAttributes |= FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_TEMPORARY;
+        basic.FileAttributes |= FILE_ATTRIBUTE_HIDDEN;
+        if source.attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            basic.FileAttributes |= FILE_ATTRIBUTE_TEMPORARY;
+        }
     }
     if basic.FileAttributes == 0 {
         basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
@@ -1242,7 +1280,8 @@ fn create_child_dir(
             | SYNCHRONIZE,
         FILE_CREATE,
         DIRECTORY_OPTIONS,
-        FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_TEMPORARY,
+        // NtCreateFile rejects FILE_ATTRIBUTE_TEMPORARY for directories.
+        FILE_ATTRIBUTE_HIDDEN,
         false,
         security.descriptor.0,
     )
@@ -2476,6 +2515,7 @@ fn apply_trash(
             return Err(DesktopFileErrorCode::Changed);
         }
         let ticket = make_ticket(request, root, entry, &stage)?;
+        stage.drop_delete_access()?;
         check_phase(check, LocalNativeFileCheckPhase::Publication)?;
         rename_no_replace(change.as_raw_handle(), stage.handle.as_raw_handle(), &name)
             .map_err(desktop_error)?;
