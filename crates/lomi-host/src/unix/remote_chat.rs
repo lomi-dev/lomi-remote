@@ -5715,6 +5715,18 @@ esac; done
             );
             wait_state(&sub, ChatRunState::Waiting);
         };
+        // The reply is stored right after the turn stops streaming: under load, read until it is there.
+        let reply_with = |text: &str| {
+            let start = Instant::now();
+            loop {
+                fx.wait_idle();
+                let reply = fx.reply(&t);
+                if reply.content.as_str() == text || start.elapsed() > Duration::from_secs(15) {
+                    return reply;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
         ask("R1");
         // A grant that may only send to read-only threads cannot approve in an edit thread.
         assert_eq!(
@@ -5731,8 +5743,7 @@ esac; done
             respond(&fx.grant, "R1", "deny").unwrap_err().code(),
             ErrorCode::ResourceNotFound
         );
-        fx.wait_idle();
-        let reply = fx.reply(&t);
+        let reply = reply_with("allowed");
         assert_eq!(reply.content.as_str(), "allowed");
         assert_eq!(
             reply.activity.0[0].approval.as_ref().unwrap().state,
@@ -5740,8 +5751,7 @@ esac; done
         );
         ask("R2");
         respond(&fx.grant, "R2", "deny").unwrap();
-        fx.wait_idle();
-        let reply = fx.reply(&t);
+        let reply = reply_with("denied");
         assert_eq!(reply.content.as_str(), "denied");
         assert_eq!(
             reply.activity.0[0].approval.as_ref().unwrap().state,
