@@ -96,6 +96,49 @@ pub(crate) fn matches(
             matches!(result, R::NativeEditorDisposition(disposition)
             if disposition.operation_id == read.intent_id)
         }
+        C::ChatLevelSet(p) => {
+            matches!(result, R::ChatLevel(s) if p.workspace_id == s.workspace_id && p.level == s.level)
+        }
+        C::ChatThreads(p) => matches!(result, R::ChatThreads(threads)
+            if threads.0.iter().all(|t| t.workspace_id == p.workspace_id)),
+        C::ChatStop(p) => matches!(result, R::ChatThread(t) if p.thread_id == t.thread_id),
+        C::ChatDelete(_) => matches!(result, R::ChatDeleted {}),
+        C::ChatAudit(_) => matches!(result, R::ChatAudit(_)),
+        C::DevicesList {} | C::DevicesApprove(_) | C::DevicesDeny(_) | C::DevicesRevoke(_) => {
+            matches!(result, R::Devices(_))
+        }
+        C::DevicesModeGet {} => matches!(result, R::DeviceMode(_)),
+        C::DevicesModeSet(p) => matches!(result, R::DeviceMode(s) if p == s),
+        C::DevicesNotices {} => matches!(result, R::DeviceNotices(_)),
+        C::DirectStatus {} => matches!(result, R::Direct(_)),
+        C::DirectSet(p) => matches!(result, R::Direct(s) if p.enabled == s.enabled),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression: these answers were matched only by the Unix client, so on Windows every
+    /// device call failed as an invalid frame. Both clients now take them from here.
+    #[test]
+    fn device_chat_and_direct_answers_are_matched_for_both_platforms() {
+        let host = HostId::try_from("c25f73d4-4a06-478a-aef0-85586eaae01f".to_owned()).unwrap();
+        let runtime =
+            RuntimeId::try_from("664f9f98-8a5c-4ae5-80c1-82c6a5b3d45e".to_owned()).unwrap();
+        let notices =
+            LocalResult::DeviceNotices(lomi_remote_protocol::rpc::BoundedList(Vec::new()));
+        assert_eq!(
+            matches(&LocalCall::DevicesNotices {}, &notices, host, runtime),
+            Some(true)
+        );
+        for call in [
+            LocalCall::DevicesList {},
+            LocalCall::DevicesModeGet {},
+            LocalCall::DirectStatus {},
+        ] {
+            assert_eq!(matches(&call, &notices, host, runtime), Some(false));
+        }
+    }
 }
