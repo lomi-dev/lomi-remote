@@ -3175,6 +3175,7 @@ fn run_with_apis_inner(
         }
     };
     let mut verified_generation = None;
+    let mut last_http_error = None;
     let mut stale_streak = 0u32;
     let mut cloud = cloud::Worker::default();
     let initial_runtime = runtime;
@@ -3810,7 +3811,11 @@ fn run_with_apis_inner(
                     }
                 }
             }
-            Err(StepError::Http(_)) => {
+            Err(StepError::Http(error)) => {
+                // Retried every second; a cause is logged once, as its safe code.
+                if last_http_error.replace(error) != Some(error) {
+                    eprintln!("lomi-host: sign-in request failed ({error}); retrying");
+                }
                 network(state, LocalAuthNetwork::Unavailable);
                 // Network outage keeps local terminals and durable operation intact.
                 for _ in 0..4 {

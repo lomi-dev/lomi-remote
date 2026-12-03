@@ -1146,6 +1146,10 @@ impl LocalClient {
     pub fn discovery(&self) -> &LocalDiscovery {
         &self.discovery
     }
+    /// A failed request poisons the connection; every later call fails without being sent.
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
     pub fn request(&mut self, call: LocalCall) -> Result<LocalResponse> {
         if self.poisoned {
             return Err(Error::InvalidFrame);
