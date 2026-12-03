@@ -360,7 +360,11 @@ impl SecurityBrokerClient {
             if raw != INVALID_HANDLE_VALUE {
                 break unsafe { OwnedHandle::from_raw_handle(raw) };
             }
-            if Instant::now() >= deadline {
+            // Only a busy broker is worth waiting for; a missing pipe means no
+            // broker is installed or running, and callers fall back at once.
+            if unsafe { GetLastError() } != windows_sys::Win32::Foundation::ERROR_PIPE_BUSY
+                || Instant::now() >= deadline
+            {
                 return Err(last_io_error());
             }
             unsafe { WaitNamedPipeW(pipe_name.as_ptr(), 250) };
