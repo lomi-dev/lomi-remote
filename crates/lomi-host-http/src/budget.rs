@@ -340,13 +340,14 @@ pub(crate) fn connect_socket(
         Some(socket2::Protocol::TCP),
     )?;
     socket.set_nonblocking(true)?;
-    match socket.connect(&address.into()) {
+    let address = address.into();
+    match socket.connect(&address) {
         Ok(()) => {}
         Err(error) if pending_connect(&error) => await_connected(state, deadline, &socket, || {
             if let Some(error) = socket.take_error()? {
                 return Err(error);
             }
-            Ok(socket.peer_addr().is_ok())
+            connect_done(&socket, &address)
         })?,
         Err(error) => return Err(error.into()),
     }
@@ -356,6 +357,25 @@ pub(crate) fn connect_socket(
     stream.set_nodelay(true)?;
     state.io_check(deadline)?;
     Ok(stream)
+}
+/// Unix: a pending connect has a peer once it completes.
+#[cfg(unix)]
+fn connect_done(socket: &socket2::Socket, _: &socket2::SockAddr) -> io::Result<bool> {
+    Ok(socket.peer_addr().is_ok())
+}
+/// Windows names the peer while the connect is still in progress, so the connect is
+/// repeated instead: WSAEISCONN once it completed, WSAEINVAL, WSAEWOULDBLOCK or
+/// WSAEALREADY while pending. A failed connect was already reported by `take_error`.
+#[cfg(windows)]
+fn connect_done(socket: &socket2::Socket, address: &socket2::SockAddr) -> io::Result<bool> {
+    match socket.connect(address) {
+        Ok(()) => Ok(true),
+        Err(error) => match error.raw_os_error() {
+            Some(10056) => Ok(true),
+            Some(10022 | 10035 | 10037) => Ok(false),
+            _ => Err(error),
+        },
+    }
 }
 fn await_connected(
     state: &State,
@@ -584,6 +604,26 @@ mod tests {
             server.write_all(b"x").unwrap();
             std::thread::sleep(Duration::from_millis(50));
             assert!(!tcp.is_open(), "stray bytes must refuse reuse");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_completed_connect_is_usable_at_once() {
+        // Regression (Windows): a connect still in progress was taken as done, and the next
+        // call on the socket failed with WSAEINVAL. A connected stream accepts nodelay and data.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let far = Instant::now() + Duration::from_secs(5);
+        run(far, &|| Ok(()), |state| {
+            let mut stream = connect_socket(address, &state, far).unwrap();
+            let (mut server, _) = listener.accept().unwrap();
+            stream.set_nonblocking(false).unwrap();
+            stream.write_all(b"ok").unwrap();
+            let mut seen = [0; 2];
+            server.read_exact(&mut seen).unwrap();
+            assert_eq!(&seen, b"ok");
             Ok(())
         })
         .unwrap();
