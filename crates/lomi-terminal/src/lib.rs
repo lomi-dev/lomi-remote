@@ -11,9 +11,9 @@ use lomi_terminal_state::{Limits, TerminalState};
 use std::thread;
 use std::{
     collections::{HashMap, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
@@ -724,7 +724,8 @@ pub struct TerminalService {
     worker_executable: Option<PathBuf>,
     #[cfg(target_os = "macos")]
     worker_profile: Option<PathBuf>,
-    shell_bundle_root: Option<PathBuf>,
+    /// Set once: by the Host's own service, or by a Host embedded in an app over the app's service.
+    shell_bundle_root: OnceLock<PathBuf>,
 }
 impl TerminalService {
     pub fn new() -> Self {
@@ -758,7 +759,7 @@ impl TerminalService {
             worker_executable: Some(executable),
             #[cfg(target_os = "macos")]
             worker_profile: None,
-            shell_bundle_root: None,
+            shell_bundle_root: OnceLock::new(),
         }
     }
     /// Bind macOS workers to the selected account's privileged custody service.
@@ -766,7 +767,7 @@ impl TerminalService {
     /// a missing service never selects an uncontained fallback.
     pub fn with_worker_in_profile(executable: PathBuf, profile_dir: PathBuf) -> Self {
         let mut service = Self::with_worker(executable);
-        service.shell_bundle_root = Some(shell::bundle_path(&profile_dir));
+        service.shell_bundle_root = OnceLock::from(shell::bundle_path(&profile_dir));
         #[cfg(target_os = "macos")]
         {
             service.worker_profile = Some(profile_dir);
@@ -777,6 +778,12 @@ impl TerminalService {
             let _ = profile_dir;
             service
         }
+    }
+    /// Lets this service spawn Host terminals with shell integration from the bundle that
+    /// `shell::prepare` wrote into `profile_dir`: a Host embedded in an app shares the app's
+    /// attended service, which has no bundle of its own. A later call keeps the first one.
+    pub fn use_shell_bundle_in(&self, profile_dir: &Path) {
+        let _ = self.shell_bundle_root.set(shell::bundle_path(profile_dir));
     }
     // Tests pause only after a concrete Arc/snapshot has been captured. Clone
     // the hook before invoking it so a barrier never holds the hook mutex.
@@ -936,7 +943,8 @@ impl TerminalService {
             let materialized = if preparation.profile.shell_integration.is_some() {
                 let bundle = self
                     .shell_bundle_root
-                    .as_deref()
+                    .get()
+                    .map(PathBuf::as_path)
                     .ok_or(Error::InvalidArgument)?;
                 Some(shell::build_spawn_profile(
                     &preparation.profile,

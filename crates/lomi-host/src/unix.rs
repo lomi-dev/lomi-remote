@@ -2294,7 +2294,12 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
     let executable = std::env::current_exe().map_err(|_| HostError::Unavailable)?;
     let auth_configuration = store.auth_configuration().map_err(|_| HostError::Storage)?;
     let terminals = match &embedded {
-        Some(e) => e.terminals.clone(),
+        Some(e) => {
+            // The app's own service has no shell bundle: without it every Host-made terminal
+            // (a new terminal from a remote device) failed to spawn.
+            e.terminals.use_shell_bundle_in(profile);
+            e.terminals.clone()
+        }
         None => Arc::new(TerminalService::with_worker_in_profile(
             executable,
             profile.to_path_buf(),

@@ -73,6 +73,8 @@ fn an_embedded_host_serves_ipc_and_leaves_the_desktop_sessions_running() {
     assert!(create(&mut client, &host, workspace, Some((id, epoch))).is_ok());
     let dead = TerminalSessionId::from_bytes([5; 16]).unwrap();
     assert!(create(&mut client, &host, workspace, Some((dead, epoch))).is_err());
+    // A new terminal from a remote device is spawned in the app's service.
+    assert_eq!(create(&mut client, &host, workspace, None), Ok(()));
     let state = inspect(&mut client, workspace);
     let sessions: Vec<_> = state
         .tabs
@@ -83,7 +85,7 @@ fn an_embedded_host_serves_ipc_and_leaves_the_desktop_sessions_running() {
             _ => None,
         })
         .collect();
-    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions.len(), 2);
     assert_eq!(
         (sessions[0].session_id, sessions[0].session_epoch),
         (id, epoch)
@@ -102,6 +104,7 @@ fn an_embedded_host_serves_ipc_and_leaves_the_desktop_sessions_running() {
     .unwrap();
     drop(again);
     terminals.stop(id).unwrap();
+    terminals.stop(sessions[1].session_id).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
