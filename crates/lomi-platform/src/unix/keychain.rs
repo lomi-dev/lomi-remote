@@ -409,9 +409,39 @@ fn reject_plaintext(profile: &PrivateProfile) -> Result<(), Error> {
         _ => Err(Error::InvalidStorage),
     }
 }
+/// macOS ships `/Applications` as root:admin 0775. An admin can already replace any app
+/// there, so that exact directory does not weaken the pin; anything else stays strict.
+fn executable_directory(directory: &File) -> Result<(), Error> {
+    let metadata = directory.metadata().map_err(|_| Error::Unavailable)?;
+    if admin_applications_directory(
+        metadata.is_dir(),
+        metadata.uid(),
+        metadata.gid(),
+        metadata.mode(),
+    ) {
+        return super::reject_acl_grants(directory).map_err(|_| Error::Unavailable);
+    }
+    super::trusted_directory(directory, false).map_err(|_| Error::Unavailable)
+}
+fn admin_applications_directory(is_dir: bool, uid: u32, gid: u32, mode: u32) -> bool {
+    const ADMIN_GID: u32 = 80;
+    is_dir && uid == 0 && gid == ADMIN_GID && mode & 0o7777 == 0o775
+}
+#[cfg(test)]
+mod executable_directory_tests {
+    use super::admin_applications_directory as admin;
+    #[test]
+    fn accepts_only_the_stock_applications_directory() {
+        assert!(admin(true, 0, 80, 0o40775));
+        assert!(!admin(true, 0, 80, 0o40777), "world-writable");
+        assert!(!admin(true, 0, 20, 0o40775), "staff-writable");
+        assert!(!admin(true, 501, 80, 0o40775), "user-owned");
+        assert!(!admin(false, 0, 80, 0o100775), "not a directory");
+    }
+}
 fn validate_executable(path: &Path, pinned: &File) -> Result<(), Error> {
     let mut directory = File::open("/").map_err(|_| Error::Unavailable)?;
-    super::trusted_directory(&directory, false).map_err(|_| Error::Unavailable)?;
+    executable_directory(&directory)?;
     let parent = path.parent().ok_or(Error::Unavailable)?;
     for component in parent.components().skip(1) {
         let std::path::Component::Normal(name) = component else {
@@ -430,7 +460,7 @@ fn validate_executable(path: &Path, pinned: &File) -> Result<(), Error> {
             return Err(Error::Unavailable);
         }
         directory = unsafe { File::from_raw_fd(fd) };
-        super::trusted_directory(&directory, false).map_err(|_| Error::Unavailable)?;
+        executable_directory(&directory)?;
     }
     let name = std::ffi::CString::new(
         path.file_name()
