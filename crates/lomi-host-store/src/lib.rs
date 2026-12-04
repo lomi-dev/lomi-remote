@@ -7061,6 +7061,16 @@ mod schema_16_migration_tests {
             .collect()
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn secret_service_pins_the_current_profile_schema() {
+        // A stale pin made every btrfs Linux Host report its sign-in as Unavailable.
+        assert_eq!(
+            PROFILE_SCHEMA_VERSION,
+            u64::from(lomi_platform::unix::secret_service::HOST_SCHEMA_VERSION)
+        );
+    }
+
     #[test]
     fn schema_15_to_16_preserves_all_tables_rows_and_identity() {
         // Schemas 17 and 18 only add projects.chat_level and device_grants; this

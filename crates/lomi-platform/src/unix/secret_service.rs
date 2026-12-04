@@ -45,8 +45,9 @@ const MARKER: &CStr = c"host-secrets.secret-service";
 const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_XDG_SCHEMA_BYTES: usize = 255;
 const APPLICATION_ATTRIBUTE: &str = "dev.lomi.remote.host-secrets.v1";
-// Schema 17 (projects.chat_level) is the current Linux Host profile schema.
-const HOST_SCHEMA_VERSION: u32 = 17;
+/// The current Host profile schema (lomi-host-store `PROFILE_SCHEMA_VERSION`; a test there
+/// keeps them equal, since that crate depends on this one).
+pub const HOST_SCHEMA_VERSION: u32 = 18;
 const MAX_UNMARKED_BTRFS_ITEMS: usize = 128;
 const MAX_UNMARKED_BTRFS_ITEM_ATTRIBUTES: usize = 5;
 const MAX_UNMARKED_BTRFS_ATTRIBUTE_KEY_BYTES: usize = 64;
@@ -229,7 +230,7 @@ impl<'a> SecretService<'a> {
         let (output, session): (OwnedValue, OwnedObjectPath) = service
             .call("OpenSession", &("plain", Value::from("")))
             .map_err(read_error)?;
-        if String::try_from(output).ok().as_deref() != Some("")
+        if !plain_session_output(&output)
             || session.as_str() == "/"
             || session.as_str().len() > 1024
         {
@@ -1230,6 +1231,14 @@ impl Drop for OperationDeadline {
         }
     }
 }
+/// The "plain" algorithm has no output: GNOME Keyring sends `s ""`, KWallet's ksecretd `ay []`.
+fn plain_session_output(output: &Value<'_>) -> bool {
+    match output {
+        Value::Str(text) => text.is_empty(),
+        Value::Array(bytes) => bytes.is_empty() && bytes.element_signature() == "y",
+        _ => false,
+    }
+}
 fn connect_bus(uid: u32) -> Result<(Connection, UnixStream), Error> {
     let directory = format!("/run/user/{uid}");
     let metadata = std::fs::symlink_metadata(&directory).map_err(|_| Error::Unavailable)?;
@@ -1325,6 +1334,17 @@ fn supported_content_type(content_type: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plain_session_accepts_the_empty_output_of_both_services() {
+        use super::plain_session_output as plain;
+        use zbus::zvariant::Value;
+        assert!(plain(&Value::from("")), "GNOME Keyring");
+        assert!(plain(&Value::from(Vec::<u8>::new())), "KWallet ksecretd");
+        assert!(!plain(&Value::from("x")));
+        assert!(!plain(&Value::from(vec![1u8])));
+        assert!(!plain(&Value::from(Vec::<u32>::new())));
+        assert!(!plain(&Value::from(0u8)));
+    }
     use super::super::Object;
     use super::super::{PrivateProfile, object, secrets::ProtectedFile};
     use super::{
