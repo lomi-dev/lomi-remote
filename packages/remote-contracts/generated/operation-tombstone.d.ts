@@ -75,6 +75,10 @@ export type Method =
   | "chat.steer"
   | "chat.answer"
   | "chat.respond"
+  | "chat.tabs.list"
+  | "chat.tab.open"
+  | "chat.tab.bind"
+  | "chat.tab.close"
   | "cli.usage"
   | "operation.status"
   | "operation.cancel";

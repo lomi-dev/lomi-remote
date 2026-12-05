@@ -2713,8 +2713,8 @@ pub struct EmbeddedHost {
 }
 
 impl EmbeddedHost {
-    /// Makes the `terminal.create` with `operation` record the app's running session instead of
-    /// spawning one, so a shared workspace shows terminals opened before sharing. The operation
+    /// Makes the `terminal.create` or `terminal.split` with `operation` record the app's running
+    /// session instead of spawning one, so a shared workspace shows terminals opened before sharing. The operation
     /// id is a fresh UUID only the app knows; the session must be live in the lent service.
     pub fn adopt(
         &self,

@@ -32,22 +32,25 @@ fn an_embedded_host_serves_ipc_and_leaves_the_desktop_sessions_running() {
         TerminalSessionId::from_bytes([3; 16]).unwrap(),
         SessionEpoch::from_bytes([4; 16]).unwrap(),
     );
-    terminals
-        .spawn(
-            id,
-            epoch,
-            &SpawnProfile {
-                executable: "/bin/sh".into(),
-                args: vec![],
-                cwd: dir.clone(),
-                environment: vec![("PATH".into(), "/usr/bin:/bin".into())],
-                shell_integration: None,
-                rows: 24,
-                cols: 80,
-                history: 0,
-            },
-        )
-        .unwrap();
+    let split_id = TerminalSessionId::from_bytes([6; 16]).unwrap();
+    for session in [id, split_id] {
+        terminals
+            .spawn(
+                session,
+                epoch,
+                &SpawnProfile {
+                    executable: "/bin/sh".into(),
+                    args: vec![],
+                    cwd: dir.clone(),
+                    environment: vec![("PATH".into(), "/usr/bin:/bin".into())],
+                    shell_integration: None,
+                    rows: 24,
+                    cols: 80,
+                    history: 0,
+                },
+            )
+            .unwrap();
+    }
 
     let host = start_embedded(EmbeddedConfig {
         profile: profile.clone(),
@@ -70,11 +73,38 @@ fn an_embedded_host_serves_ipc_and_leaves_the_desktop_sessions_running() {
         other => panic!("{other:?}"),
     };
     // The desktop's running terminal is recorded, not respawned; a dead one is refused.
-    assert!(create(&mut client, &host, workspace, Some((id, epoch))).is_ok());
+    assert!(create(&mut client, &host, workspace, Some((id, epoch)), None).is_ok());
     let dead = TerminalSessionId::from_bytes([5; 16]).unwrap();
-    assert!(create(&mut client, &host, workspace, Some((dead, epoch))).is_err());
+    assert!(create(&mut client, &host, workspace, Some((dead, epoch)), None).is_err());
+    // A desktop terminal split beside it joins the same tab, keeping its session.
+    let state = inspect(&mut client, workspace);
+    let first = &state.tabs.0[0];
+    let TerminalLayout::Pane { pane } = &first.layout else {
+        panic!("{:?}", first.layout)
+    };
+    let split = Some((first.tab_id, pane.pane_id));
+    assert!(
+        create(
+            &mut client,
+            &host,
+            workspace,
+            Some((split_id, epoch)),
+            split
+        )
+        .is_ok()
+    );
+    let state = inspect(&mut client, workspace);
+    assert_eq!(state.tabs.0.len(), 1);
+    match &state.tabs.0[0].layout {
+        TerminalLayout::Split { axis, second, .. } => {
+            assert_eq!(*axis, SplitAxis::Vertical);
+            assert!(matches!(&**second, TerminalLayout::Pane { pane }
+                if pane.session.as_ref().is_some_and(|s| s.session_id == split_id)));
+        }
+        other => panic!("{other:?}"),
+    }
     // A new terminal from a remote device is spawned in the app's service.
-    assert_eq!(create(&mut client, &host, workspace, None), Ok(()));
+    assert_eq!(create(&mut client, &host, workspace, None, None), Ok(()));
     let state = inspect(&mut client, workspace);
     let sessions: Vec<_> = state
         .tabs
@@ -85,11 +115,8 @@ fn an_embedded_host_serves_ipc_and_leaves_the_desktop_sessions_running() {
             _ => None,
         })
         .collect();
-    assert_eq!(sessions.len(), 2);
-    assert_eq!(
-        (sessions[0].session_id, sessions[0].session_epoch),
-        (id, epoch)
-    );
+    assert_eq!(sessions.len(), 1);
+    assert_ne!(sessions[0].session_id, id);
     drop(client);
     host.shutdown().unwrap();
 
@@ -104,7 +131,8 @@ fn an_embedded_host_serves_ipc_and_leaves_the_desktop_sessions_running() {
     .unwrap();
     drop(again);
     terminals.stop(id).unwrap();
-    terminals.stop(sessions[1].session_id).unwrap();
+    terminals.stop(split_id).unwrap();
+    terminals.stop(sessions[0].session_id).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -121,27 +149,40 @@ fn inspect(client: &mut LocalClient, workspace: WorkspaceId) -> WorkspaceState {
     }
 }
 
-/// `terminal.create` over owner IPC, adopting `session` when given.
+/// `terminal.create` (or `terminal.split` of `split`) over owner IPC, adopting `session` when
+/// given.
 fn create(
     client: &mut LocalClient,
     host: &EmbeddedHost,
     workspace: WorkspaceId,
     session: Option<(TerminalSessionId, SessionEpoch)>,
+    split: Option<(TabId, PaneId)>,
 ) -> Result<(), String> {
     let state = inspect(client, workspace);
     let operation_id = OperationId::from_bytes(*uuid::Uuid::new_v4().as_bytes()).unwrap();
     if let Some((id, epoch)) = session {
         host.adopt(operation_id, id, epoch);
     }
-    let call = RpcCall::TerminalCreate(TerminalCreateParams {
-        mutation: MutationContext {
-            operation_id,
-            context: state.context.clone(),
-            expected_revision: state.domain_revision,
-        },
-        tab_name: DisplayText::try_from("Terminal".to_owned()).unwrap(),
-        profile_id: HostProfileId::try_from("default".to_owned()).unwrap(),
-    });
+    let mutation = MutationContext {
+        operation_id,
+        context: state.context.clone(),
+        expected_revision: state.domain_revision,
+    };
+    let profile_id = HostProfileId::try_from("default".to_owned()).unwrap();
+    let call = match split {
+        Some((tab_id, pane_id)) => RpcCall::TerminalSplit(TerminalSplitParams {
+            mutation,
+            tab_id,
+            pane_id,
+            axis: SplitAxis::Vertical,
+            profile_id,
+        }),
+        None => RpcCall::TerminalCreate(TerminalCreateParams {
+            mutation,
+            tab_name: DisplayText::try_from("Terminal".to_owned()).unwrap(),
+            profile_id,
+        }),
+    };
     let response = client
         .request(LocalCall::Rpc(Box::new(RpcRequest {
             v: ApplicationMajor,
@@ -152,6 +193,7 @@ fn create(
                 .try_into()
                 .unwrap(),
             timeout_ms: TimeoutMs::new(10000).unwrap(),
+            workspace_id: None,
             call,
         })))
         .map_err(|e| format!("{e:?}"))?;

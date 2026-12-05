@@ -13,8 +13,8 @@
   },
   "sourceInputMode": "live workspace guarded by equal pre-build and post-bindgen source digests",
   "sourceSha256": {
-    "Cargo.lock": "3e5ef2790a6d1549eca4ebfff81448614b13f02c451ccdbc2f824336bc8c2874",
-    "Cargo.toml": "23c48fa93a2f312f1ac567d60d18b317718dc7e182df973b32966c22c9c8bba8",
+    "Cargo.lock": "24ad8471ea6045377209bcd8533b079e1c5bc2e6dc33e9651308a4eb551cdb2c",
+    "Cargo.toml": "fa4aef197e875e90cbd9e3c62574d2e0a5b119d0864fc288af5b0f865dfc0af4",
     "crates/lomi-remote-core/Cargo.toml": "0a0bed1e6ff68d8f70be3f0943f98fb4c2c67876a24be73bb37d1a6b32089176",
     "crates/lomi-remote-core/src/bridge.rs": "2de477e92d996447a8d8506507252f839815e80c9201c4d512122b2eeacaae1e",
     "crates/lomi-remote-core/src/direct.rs": "7c8130b03d65543bbe11e606994130a97f22783fbb3e09cd5f2e60bae29da849",
@@ -35,11 +35,11 @@
     "packages/remote-core-wasm/src/index.mjs": "23cdfdfef3761e46c1b5e78a4c6a091b59372f66ef6b3e59e3d676a25e62438c",
     "rust-toolchain.toml": "c910997cb152c6dc8ed13b1fdf9fa28a4ed30d6776123e27dd6170e5c66067a0"
   },
-  "inputWasmSha256": "7a39b9d43903db39285414cb120b3c1790c786f14609ce8aa1a83a8690c01939",
+  "inputWasmSha256": "8e5a4f3f3ef79ff3cc7b21e84608cff63a3b9851df2dfc3496b2a3f53baacc66",
   "generatedSha256": {
     "remote_core.d.ts": "da12c1d8df8bfe993ef9d0e562202a157f53dd7b116608d457a15569cf473aa6",
     "remote_core.js": "6692e1632c052cd74839af5dffd6085ca45a5b3d0d3cb52c9e2cee1a7bd37aa5",
-    "remote_core_bg.wasm": "e304e5794095f0856bbee9ad105bcdd25a9c80db8b0273dff01ecb1bb9577731",
+    "remote_core_bg.wasm": "03ffa2bca44cfe60f0a45a05867995ea2f0ca96460acbe8571542e9c391c525a",
     "remote_core_bg.wasm.d.ts": "af3b384f6d97e08d9a15dfeeb1622562139ebedf4bc8ad110f673fe08f14f222"
   },
   "scope": "Sans-I/O client core: relay link frames, link state machine, session request/response and the sealed directory. No sockets, clocks, randomness or key storage; the platform supplies time, seed, keys and nonces.",

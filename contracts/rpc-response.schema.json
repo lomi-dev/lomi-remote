@@ -146,16 +146,16 @@
     },
     "BoundedList28": {
       "items": {
-        "$ref": "#/$defs/CliUsageReport"
+        "$ref": "#/$defs/ChatTab"
       },
-      "maxItems": 64,
+      "maxItems": 32,
       "type": "array"
     },
     "BoundedList29": {
       "items": {
-        "$ref": "#/$defs/CliUsageWindow"
+        "$ref": "#/$defs/CliUsageReport"
       },
-      "maxItems": 32,
+      "maxItems": 64,
       "type": "array"
     },
     "BoundedList3": {
@@ -163,6 +163,13 @@
         "$ref": "#/$defs/FileMetadata"
       },
       "maxItems": 200,
+      "type": "array"
+    },
+    "BoundedList30": {
+      "items": {
+        "$ref": "#/$defs/CliUsageWindow"
+      },
+      "maxItems": 32,
       "type": "array"
     },
     "BoundedList4": {
@@ -1006,6 +1013,40 @@
       ],
       "type": "object"
     },
+    "ChatTab": {
+      "additionalProperties": false,
+      "properties": {
+        "tabId": {
+          "$ref": "#/$defs/TabId"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "tabId"
+      ],
+      "type": "object"
+    },
+    "ChatTabsResult": {
+      "additionalProperties": false,
+      "properties": {
+        "tabs": {
+          "$ref": "#/$defs/BoundedList28"
+        }
+      },
+      "required": [
+        "tabs"
+      ],
+      "type": "object"
+    },
     "ChatThread": {
       "additionalProperties": false,
       "properties": {
@@ -1383,7 +1424,7 @@
           ]
         },
         "windows": {
-          "$ref": "#/$defs/BoundedList29"
+          "$ref": "#/$defs/BoundedList30"
         }
       },
       "required": [
@@ -1397,7 +1438,7 @@
       "additionalProperties": false,
       "properties": {
         "reports": {
-          "$ref": "#/$defs/BoundedList28"
+          "$ref": "#/$defs/BoundedList29"
         }
       },
       "required": [
@@ -2231,6 +2272,10 @@
         "chat.steer",
         "chat.answer",
         "chat.respond",
+        "chat.tabs.list",
+        "chat.tab.open",
+        "chat.tab.bind",
+        "chat.tab.close",
         "cli.usage",
         "operation.status",
         "operation.cancel"
@@ -3505,6 +3550,74 @@
             },
             "params": {
               "$ref": "#/$defs/ChatAck"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.tabs.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTabsResult"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.tab.open",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTabsResult"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.tab.bind",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTabsResult"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.tab.close",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTabsResult"
             }
           },
           "required": [

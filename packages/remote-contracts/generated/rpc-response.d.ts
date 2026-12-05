@@ -241,6 +241,22 @@ export type RpcResult =
       params: ChatAck;
     }
   | {
+      method: "chat.tabs.list";
+      params: ChatTabsResult;
+    }
+  | {
+      method: "chat.tab.open";
+      params: ChatTabsResult;
+    }
+  | {
+      method: "chat.tab.bind";
+      params: ChatTabsResult;
+    }
+  | {
+      method: "chat.tab.close";
+      params: ChatTabsResult;
+    }
+  | {
       method: "cli.usage";
       params: CliUsageResult;
     }
@@ -366,6 +382,10 @@ export type Method =
   | "chat.steer"
   | "chat.answer"
   | "chat.respond"
+  | "chat.tabs.list"
+  | "chat.tab.open"
+  | "chat.tab.bind"
+  | "chat.tab.close"
   | "cli.usage"
   | "operation.status"
   | "operation.cancel";
@@ -559,6 +579,10 @@ export type BoundedList26 = ChatCommand[];
  * @maxItems 20000
  */
 export type BoundedList27 = ChatPath[];
+/**
+ * @maxItems 32
+ */
+export type BoundedList28 = ChatTab[];
 export type UsageAccountKey = string;
 /**
  * A CLI agent the Host can recognize in a terminal or run for a chat.
@@ -586,11 +610,11 @@ export type UsagePermille = number;
 /**
  * @maxItems 32
  */
-export type BoundedList29 = CliUsageWindow[];
+export type BoundedList30 = CliUsageWindow[];
 /**
  * @maxItems 64
  */
-export type BoundedList28 = CliUsageReport[];
+export type BoundedList29 = CliUsageReport[];
 export type ApplicationMajor = 2;
 export type ErrorCode =
   | "INVALID_ARGUMENT"
@@ -1014,8 +1038,15 @@ export interface ChatThreadFilesResult {
   truncated: boolean;
 }
 export interface ChatAck {}
+export interface ChatTabsResult {
+  tabs: BoundedList28;
+}
+export interface ChatTab {
+  tabId: TabId;
+  threadId?: ChatThreadId | null;
+}
 export interface CliUsageResult {
-  reports: BoundedList28;
+  reports: BoundedList29;
 }
 export interface CliUsageReport {
   accountKey?: UsageAccountKey | null;
@@ -1025,7 +1056,7 @@ export interface CliUsageReport {
   retryAtMs?: DecimalU64 | null;
   status: CliUsageStatus;
   updatedMs?: DecimalU64 | null;
-  windows: BoundedList29;
+  windows: BoundedList30;
 }
 export interface CliUsageWindow {
   label: DisplayText;

@@ -86,6 +86,7 @@ pub fn request(call: RpcCall) -> RpcRequest {
             .try_into()
             .expect("generated request ID"),
         timeout_ms: TimeoutMs::new(10000).expect("fixed budget"),
+        workspace_id: None,
         call,
     }
 }
@@ -225,6 +226,7 @@ fn build(state: &WorkspaceState, action: &str, args: &ArgMatches) -> Result<RpcC
                 } else {
                     MovePlacement::After
                 },
+                axis: None,
             })
         }
         "close" => {

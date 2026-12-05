@@ -262,14 +262,54 @@ dto!(TerminalRenameParams {
     tab_id: TabId,
     name: DisplayText
 });
-dto!(TerminalMoveParams {
-    mutation: MutationContext,
-    pane_id: PaneId,
-    source_tab_id: TabId,
-    target_tab_id: TabId,
-    target_pane_id: PaneId,
-    placement: MovePlacement
-});
+/// `axis` (absent: horizontal) is sent only for vertical moves, so older Hosts keep accepting
+/// every move they could already perform. `newTab` ignores `target_pane_id` and `axis`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerminalMoveParams {
+    pub mutation: MutationContext,
+    pub pane_id: PaneId,
+    pub source_tab_id: TabId,
+    pub target_tab_id: TabId,
+    pub target_pane_id: PaneId,
+    pub placement: MovePlacement,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<SplitAxis>,
+}
+impl<'de> Deserialize<'de> for TerminalMoveParams {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Wire {
+            mutation: MutationContext,
+            pane_id: PaneId,
+            source_tab_id: TabId,
+            target_tab_id: TabId,
+            target_pane_id: PaneId,
+            placement: MovePlacement,
+            #[serde(default)]
+            axis: Option<SplitAxis>,
+        }
+        let Wire {
+            mutation,
+            pane_id,
+            source_tab_id,
+            target_tab_id,
+            target_pane_id,
+            placement,
+            axis,
+        } = crate::rpc::deserialize_object(deserializer)?;
+        Ok(Self {
+            mutation,
+            pane_id,
+            source_tab_id,
+            target_tab_id,
+            target_pane_id,
+            placement,
+            axis,
+        })
+    }
+}
 // Descriptor CAS supports stopped/lost panes without inventing live session IDs.
 // None requires the persistent descriptor to have no current session.
 dto!(TerminalCloseParams {
@@ -632,6 +672,8 @@ pub enum SplitAxis {
 pub enum MovePlacement {
     Before,
     After,
+    /// Into a new tab after the target tab.
+    NewTab,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -809,6 +851,14 @@ pub enum RpcCall {
     ChatAnswer(ChatAnswerParams),
     #[serde(rename = "chat.respond")]
     ChatRespond(ChatRespondParams),
+    #[serde(rename = "chat.tabs.list")]
+    ChatTabsList(ChatTabsListParams),
+    #[serde(rename = "chat.tab.open")]
+    ChatTabOpen(ChatTabOpenParams),
+    #[serde(rename = "chat.tab.bind")]
+    ChatTabBind(ChatTabBindParams),
+    #[serde(rename = "chat.tab.close")]
+    ChatTabClose(ChatTabCloseParams),
     #[serde(rename = "cli.usage")]
     CliUsage(crate::CliUsageParams),
     #[serde(rename = "operation.status")]
@@ -931,6 +981,14 @@ pub enum RpcResult {
     ChatAnswer(ChatAck),
     #[serde(rename = "chat.respond")]
     ChatRespond(ChatAck),
+    #[serde(rename = "chat.tabs.list")]
+    ChatTabsList(ChatTabsResult),
+    #[serde(rename = "chat.tab.open")]
+    ChatTabOpen(ChatTabsResult),
+    #[serde(rename = "chat.tab.bind")]
+    ChatTabBind(ChatTabsResult),
+    #[serde(rename = "chat.tab.close")]
+    ChatTabClose(ChatTabsResult),
     #[serde(rename = "cli.usage")]
     CliUsage(crate::CliUsageResult),
     #[serde(rename = "operation.status")]
@@ -949,6 +1007,8 @@ dto!(RpcRequest {
     r#type: RequestKind,
     request_id: RequestId,
     timeout_ms: TimeoutMs,
+    // Only for calls that carry no workspace of their own (the chat tab calls over local IPC).
+    workspace_id: Option<WorkspaceId>,
     #[serde(deserialize_with = "crate::rpc::deserialize_object")]
     call: RpcCall
 });
@@ -1029,6 +1089,10 @@ impl RpcCall {
             Self::ChatSteer(_) => Method::ChatSteer,
             Self::ChatAnswer(_) => Method::ChatAnswer,
             Self::ChatRespond(_) => Method::ChatRespond,
+            Self::ChatTabsList(_) => Method::ChatTabsList,
+            Self::ChatTabOpen(_) => Method::ChatTabOpen,
+            Self::ChatTabBind(_) => Method::ChatTabBind,
+            Self::ChatTabClose(_) => Method::ChatTabClose,
             Self::CliUsage(_) => Method::CliUsage,
             Self::OperationStatus(_) => Method::OperationStatus,
             Self::OperationCancel(_) => Method::OperationCancel,
@@ -1154,6 +1218,10 @@ impl RpcResult {
             Self::ChatSteer(_) => Method::ChatSteer,
             Self::ChatAnswer(_) => Method::ChatAnswer,
             Self::ChatRespond(_) => Method::ChatRespond,
+            Self::ChatTabsList(_) => Method::ChatTabsList,
+            Self::ChatTabOpen(_) => Method::ChatTabOpen,
+            Self::ChatTabBind(_) => Method::ChatTabBind,
+            Self::ChatTabClose(_) => Method::ChatTabClose,
             Self::CliUsage(_) => Method::CliUsage,
             Self::OperationStatus(_) => Method::OperationStatus,
             Self::OperationCancel(_) => Method::OperationCancel,
@@ -1192,6 +1260,9 @@ impl RpcCall {
             Self::ChatThreadSetPermissions(p) => Some(p.operation_id),
             Self::ChatThreadDelete(p) => Some(p.operation_id),
             Self::ChatSend(p) => Some(p.operation_id),
+            Self::ChatTabOpen(p) => Some(p.operation_id),
+            Self::ChatTabBind(p) => Some(p.operation_id),
+            Self::ChatTabClose(p) => Some(p.operation_id),
             _ => None,
         }
     }

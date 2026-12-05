@@ -317,6 +317,10 @@ methods! {
     ChatSteer => "chat.steer",
     ChatAnswer => "chat.answer",
     ChatRespond => "chat.respond",
+    ChatTabsList => "chat.tabs.list",
+    ChatTabOpen => "chat.tab.open",
+    ChatTabBind => "chat.tab.bind",
+    ChatTabClose => "chat.tab.close",
     CliUsage => "cli.usage",
     OperationStatus => "operation.status",
     OperationCancel => "operation.cancel",
@@ -381,7 +385,8 @@ impl Method {
             | Method::ChatThreadGet
             | Method::ChatSubscribe
             | Method::ChatTurnDiff
-            | Method::ChatThreadCommands => &[WorkspaceRead, ChatRead],
+            | Method::ChatThreadCommands
+            | Method::ChatTabsList => &[WorkspaceRead, ChatRead],
             // Mode-specific chat.permissions.* rights are checked by the Host at runtime.
             Method::ChatThreadCreate
             | Method::ChatThreadUpdate
@@ -395,7 +400,10 @@ impl Method {
             | Method::ChatThreadFiles
             | Method::ChatSteer
             | Method::ChatAnswer
-            | Method::ChatRespond => &[WorkspaceRead, ChatRead, ChatSend],
+            | Method::ChatRespond
+            | Method::ChatTabOpen
+            | Method::ChatTabBind
+            | Method::ChatTabClose => &[WorkspaceRead, ChatRead, ChatSend],
             Method::OperationStatus | Method::OperationCancel => {
                 return MethodRights::StoredOperationRights;
             }

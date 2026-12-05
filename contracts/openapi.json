@@ -4429,6 +4429,10 @@
               "chat.steer",
               "chat.answer",
               "chat.respond",
+              "chat.tabs.list",
+              "chat.tab.open",
+              "chat.tab.bind",
+              "chat.tab.close",
               "cli.usage",
               "operation.status",
               "operation.cancel"
@@ -7063,6 +7067,72 @@
                 ]
               }
             },
+            "type": "object"
+          },
+          "ChatTabBindParams": {
+            "additionalProperties": false,
+            "properties": {
+              "operationId": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/OperationId"
+              },
+              "tabId": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/TabId"
+              },
+              "threadId": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/ChatThreadId"
+              }
+            },
+            "required": [
+              "operationId",
+              "tabId",
+              "threadId"
+            ],
+            "type": "object"
+          },
+          "ChatTabCloseParams": {
+            "additionalProperties": false,
+            "properties": {
+              "operationId": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/OperationId"
+              },
+              "tabId": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/TabId"
+              }
+            },
+            "required": [
+              "operationId",
+              "tabId"
+            ],
+            "type": "object"
+          },
+          "ChatTabOpenParams": {
+            "additionalProperties": false,
+            "properties": {
+              "operationId": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/OperationId"
+              },
+              "tabId": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/TabId"
+              },
+              "threadId": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/LocalRequest/$defs/ChatThreadId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "operationId",
+              "tabId"
+            ],
+            "type": "object"
+          },
+          "ChatTabsListParams": {
+            "additionalProperties": false,
             "type": "object"
           },
           "ChatText": {
@@ -10457,11 +10527,20 @@
             "type": "object"
           },
           "MovePlacement": {
-            "enum": [
-              "before",
-              "after"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "before",
+                  "after"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "newTab",
+                "description": "Into a new tab after the target tab.",
+                "type": "string"
+              }
+            ]
           },
           "MutationContext": {
             "additionalProperties": false,
@@ -11652,6 +11731,74 @@
                 "additionalProperties": false,
                 "properties": {
                   "method": {
+                    "const": "chat.tabs.list",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/LocalRequest/$defs/ChatTabsListParams"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.open",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/LocalRequest/$defs/ChatTabOpenParams"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.bind",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/LocalRequest/$defs/ChatTabBindParams"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.close",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/LocalRequest/$defs/ChatTabCloseParams"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
                     "const": "cli.usage",
                     "type": "string"
                   },
@@ -11718,6 +11865,16 @@
               },
               "v": {
                 "$ref": "#/components/schemas/LocalRequest/$defs/ApplicationMajor"
+              },
+              "workspaceId": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/LocalRequest/$defs/WorkspaceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
@@ -11947,7 +12104,18 @@
           },
           "TerminalMoveParams": {
             "additionalProperties": false,
+            "description": "`axis` (absent: horizontal) is sent only for vertical moves, so older Hosts keep accepting\nevery move they could already perform. `newTab` ignores `target_pane_id` and `axis`.",
             "properties": {
+              "axis": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/LocalRequest/$defs/SplitAxis"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "mutation": {
                 "$ref": "#/components/schemas/LocalRequest/$defs/MutationContext"
               },
@@ -12489,9 +12657,9 @@
           },
           "BoundedList39": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/CliUsageReport"
+              "$ref": "#/components/schemas/LocalResponse/$defs/ChatTab"
             },
-            "maxItems": 64,
+            "maxItems": 32,
             "type": "array"
           },
           "BoundedList4": {
@@ -12502,6 +12670,13 @@
             "type": "array"
           },
           "BoundedList40": {
+            "items": {
+              "$ref": "#/components/schemas/LocalResponse/$defs/CliUsageReport"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "BoundedList41": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/CliUsageWindow"
             },
@@ -13352,6 +13527,40 @@
             ],
             "type": "object"
           },
+          "ChatTab": {
+            "additionalProperties": false,
+            "properties": {
+              "tabId": {
+                "$ref": "#/components/schemas/LocalResponse/$defs/TabId"
+              },
+              "threadId": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/LocalResponse/$defs/ChatThreadId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "tabId"
+            ],
+            "type": "object"
+          },
+          "ChatTabsResult": {
+            "additionalProperties": false,
+            "properties": {
+              "tabs": {
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList39"
+              }
+            },
+            "required": [
+              "tabs"
+            ],
+            "type": "object"
+          },
           "ChatThread": {
             "additionalProperties": false,
             "properties": {
@@ -13729,7 +13938,7 @@
                 ]
               },
               "windows": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList40"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList41"
               }
             },
             "required": [
@@ -13743,7 +13952,7 @@
             "additionalProperties": false,
             "properties": {
               "reports": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList39"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList40"
               }
             },
             "required": [
@@ -16430,6 +16639,10 @@
               "chat.steer",
               "chat.answer",
               "chat.respond",
+              "chat.tabs.list",
+              "chat.tab.open",
+              "chat.tab.bind",
+              "chat.tab.close",
               "cli.usage",
               "operation.status",
               "operation.cancel"
@@ -17868,6 +18081,74 @@
                 "additionalProperties": false,
                 "properties": {
                   "method": {
+                    "const": "chat.tabs.list",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/LocalResponse/$defs/ChatTabsResult"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.open",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/LocalResponse/$defs/ChatTabsResult"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.bind",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/LocalResponse/$defs/ChatTabsResult"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.close",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/LocalResponse/$defs/ChatTabsResult"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
                     "const": "cli.usage",
                     "type": "string"
                   },
@@ -18930,6 +19211,10 @@
               "chat.steer",
               "chat.answer",
               "chat.respond",
+              "chat.tabs.list",
+              "chat.tab.open",
+              "chat.tab.bind",
+              "chat.tab.close",
               "cli.usage",
               "operation.status",
               "operation.cancel"
@@ -20728,6 +21013,10 @@
               "chat.steer",
               "chat.answer",
               "chat.respond",
+              "chat.tabs.list",
+              "chat.tab.open",
+              "chat.tab.bind",
+              "chat.tab.close",
               "cli.usage",
               "operation.status",
               "operation.cancel"
@@ -21049,6 +21338,10 @@
               "chat.steer",
               "chat.answer",
               "chat.respond",
+              "chat.tabs.list",
+              "chat.tab.open",
+              "chat.tab.bind",
+              "chat.tab.close",
               "cli.usage",
               "operation.status",
               "operation.cancel"
@@ -21885,6 +22178,72 @@
                 ]
               }
             },
+            "type": "object"
+          },
+          "ChatTabBindParams": {
+            "additionalProperties": false,
+            "properties": {
+              "operationId": {
+                "$ref": "#/components/schemas/RpcEnvelope/$defs/OperationId"
+              },
+              "tabId": {
+                "$ref": "#/components/schemas/RpcEnvelope/$defs/TabId"
+              },
+              "threadId": {
+                "$ref": "#/components/schemas/RpcEnvelope/$defs/ChatThreadId"
+              }
+            },
+            "required": [
+              "operationId",
+              "tabId",
+              "threadId"
+            ],
+            "type": "object"
+          },
+          "ChatTabCloseParams": {
+            "additionalProperties": false,
+            "properties": {
+              "operationId": {
+                "$ref": "#/components/schemas/RpcEnvelope/$defs/OperationId"
+              },
+              "tabId": {
+                "$ref": "#/components/schemas/RpcEnvelope/$defs/TabId"
+              }
+            },
+            "required": [
+              "operationId",
+              "tabId"
+            ],
+            "type": "object"
+          },
+          "ChatTabOpenParams": {
+            "additionalProperties": false,
+            "properties": {
+              "operationId": {
+                "$ref": "#/components/schemas/RpcEnvelope/$defs/OperationId"
+              },
+              "tabId": {
+                "$ref": "#/components/schemas/RpcEnvelope/$defs/TabId"
+              },
+              "threadId": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RpcEnvelope/$defs/ChatThreadId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "operationId",
+              "tabId"
+            ],
+            "type": "object"
+          },
+          "ChatTabsListParams": {
+            "additionalProperties": false,
             "type": "object"
           },
           "ChatText": {
@@ -23009,11 +23368,20 @@
             "x-lomi-maxUtf8Bytes": 256
           },
           "MovePlacement": {
-            "enum": [
-              "before",
-              "after"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "before",
+                  "after"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "newTab",
+                "description": "Into a new tab after the target tab.",
+                "type": "string"
+              }
+            ]
           },
           "MutationContext": {
             "additionalProperties": false,
@@ -24116,6 +24484,74 @@
                 "additionalProperties": false,
                 "properties": {
                   "method": {
+                    "const": "chat.tabs.list",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcEnvelope/$defs/ChatTabsListParams"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.open",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcEnvelope/$defs/ChatTabOpenParams"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.bind",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcEnvelope/$defs/ChatTabBindParams"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.close",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcEnvelope/$defs/ChatTabCloseParams"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
                     "const": "cli.usage",
                     "type": "string"
                   },
@@ -24383,7 +24819,18 @@
           },
           "TerminalMoveParams": {
             "additionalProperties": false,
+            "description": "`axis` (absent: horizontal) is sent only for vertical moves, so older Hosts keep accepting\nevery move they could already perform. `newTab` ignores `target_pane_id` and `axis`.",
             "properties": {
+              "axis": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RpcEnvelope/$defs/SplitAxis"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "mutation": {
                 "$ref": "#/components/schemas/RpcEnvelope/$defs/MutationContext"
               },
@@ -25031,6 +25478,72 @@
                 ]
               }
             },
+            "type": "object"
+          },
+          "ChatTabBindParams": {
+            "additionalProperties": false,
+            "properties": {
+              "operationId": {
+                "$ref": "#/components/schemas/RpcRequest/$defs/OperationId"
+              },
+              "tabId": {
+                "$ref": "#/components/schemas/RpcRequest/$defs/TabId"
+              },
+              "threadId": {
+                "$ref": "#/components/schemas/RpcRequest/$defs/ChatThreadId"
+              }
+            },
+            "required": [
+              "operationId",
+              "tabId",
+              "threadId"
+            ],
+            "type": "object"
+          },
+          "ChatTabCloseParams": {
+            "additionalProperties": false,
+            "properties": {
+              "operationId": {
+                "$ref": "#/components/schemas/RpcRequest/$defs/OperationId"
+              },
+              "tabId": {
+                "$ref": "#/components/schemas/RpcRequest/$defs/TabId"
+              }
+            },
+            "required": [
+              "operationId",
+              "tabId"
+            ],
+            "type": "object"
+          },
+          "ChatTabOpenParams": {
+            "additionalProperties": false,
+            "properties": {
+              "operationId": {
+                "$ref": "#/components/schemas/RpcRequest/$defs/OperationId"
+              },
+              "tabId": {
+                "$ref": "#/components/schemas/RpcRequest/$defs/TabId"
+              },
+              "threadId": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RpcRequest/$defs/ChatThreadId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "operationId",
+              "tabId"
+            ],
+            "type": "object"
+          },
+          "ChatTabsListParams": {
+            "additionalProperties": false,
             "type": "object"
           },
           "ChatText": {
@@ -26155,11 +26668,20 @@
             "x-lomi-maxUtf8Bytes": 256
           },
           "MovePlacement": {
-            "enum": [
-              "before",
-              "after"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "before",
+                  "after"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "newTab",
+                "description": "Into a new tab after the target tab.",
+                "type": "string"
+              }
+            ]
           },
           "MutationContext": {
             "additionalProperties": false,
@@ -27268,6 +27790,74 @@
                 "additionalProperties": false,
                 "properties": {
                   "method": {
+                    "const": "chat.tabs.list",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcRequest/$defs/ChatTabsListParams"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.open",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcRequest/$defs/ChatTabOpenParams"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.bind",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcRequest/$defs/ChatTabBindParams"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.close",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcRequest/$defs/ChatTabCloseParams"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
                     "const": "cli.usage",
                     "type": "string"
                   },
@@ -27535,7 +28125,18 @@
           },
           "TerminalMoveParams": {
             "additionalProperties": false,
+            "description": "`axis` (absent: horizontal) is sent only for vertical moves, so older Hosts keep accepting\nevery move they could already perform. `newTab` ignores `target_pane_id` and `axis`.",
             "properties": {
+              "axis": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RpcRequest/$defs/SplitAxis"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "mutation": {
                 "$ref": "#/components/schemas/RpcRequest/$defs/MutationContext"
               },
@@ -27805,6 +28406,16 @@
           },
           "v": {
             "$ref": "#/components/schemas/RpcRequest/$defs/ApplicationMajor"
+          },
+          "workspaceId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RpcRequest/$defs/WorkspaceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -27965,16 +28576,16 @@
           },
           "BoundedList28": {
             "items": {
-              "$ref": "#/components/schemas/RpcResponse/$defs/CliUsageReport"
+              "$ref": "#/components/schemas/RpcResponse/$defs/ChatTab"
             },
-            "maxItems": 64,
+            "maxItems": 32,
             "type": "array"
           },
           "BoundedList29": {
             "items": {
-              "$ref": "#/components/schemas/RpcResponse/$defs/CliUsageWindow"
+              "$ref": "#/components/schemas/RpcResponse/$defs/CliUsageReport"
             },
-            "maxItems": 32,
+            "maxItems": 64,
             "type": "array"
           },
           "BoundedList3": {
@@ -27982,6 +28593,13 @@
               "$ref": "#/components/schemas/RpcResponse/$defs/FileMetadata"
             },
             "maxItems": 200,
+            "type": "array"
+          },
+          "BoundedList30": {
+            "items": {
+              "$ref": "#/components/schemas/RpcResponse/$defs/CliUsageWindow"
+            },
+            "maxItems": 32,
             "type": "array"
           },
           "BoundedList4": {
@@ -28825,6 +29443,40 @@
             ],
             "type": "object"
           },
+          "ChatTab": {
+            "additionalProperties": false,
+            "properties": {
+              "tabId": {
+                "$ref": "#/components/schemas/RpcResponse/$defs/TabId"
+              },
+              "threadId": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RpcResponse/$defs/ChatThreadId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "tabId"
+            ],
+            "type": "object"
+          },
+          "ChatTabsResult": {
+            "additionalProperties": false,
+            "properties": {
+              "tabs": {
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList28"
+              }
+            },
+            "required": [
+              "tabs"
+            ],
+            "type": "object"
+          },
           "ChatThread": {
             "additionalProperties": false,
             "properties": {
@@ -29202,7 +29854,7 @@
                 ]
               },
               "windows": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList29"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList30"
               }
             },
             "required": [
@@ -29216,7 +29868,7 @@
             "additionalProperties": false,
             "properties": {
               "reports": {
-                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList28"
+                "$ref": "#/components/schemas/RpcResponse/$defs/BoundedList29"
               }
             },
             "required": [
@@ -30050,6 +30702,10 @@
               "chat.steer",
               "chat.answer",
               "chat.respond",
+              "chat.tabs.list",
+              "chat.tab.open",
+              "chat.tab.bind",
+              "chat.tab.close",
               "cli.usage",
               "operation.status",
               "operation.cancel"
@@ -31336,6 +31992,74 @@
                 "additionalProperties": false,
                 "properties": {
                   "method": {
+                    "const": "chat.tabs.list",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcResponse/$defs/ChatTabsResult"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.open",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcResponse/$defs/ChatTabsResult"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.bind",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcResponse/$defs/ChatTabsResult"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.close",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcResponse/$defs/ChatTabsResult"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
                     "const": "cli.usage",
                     "type": "string"
                   },
@@ -32079,16 +32803,16 @@
           },
           "BoundedList28": {
             "items": {
-              "$ref": "#/components/schemas/RpcTransferResponse/$defs/CliUsageReport"
+              "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatTab"
             },
-            "maxItems": 64,
+            "maxItems": 32,
             "type": "array"
           },
           "BoundedList29": {
             "items": {
-              "$ref": "#/components/schemas/RpcTransferResponse/$defs/CliUsageWindow"
+              "$ref": "#/components/schemas/RpcTransferResponse/$defs/CliUsageReport"
             },
-            "maxItems": 32,
+            "maxItems": 64,
             "type": "array"
           },
           "BoundedList3": {
@@ -32096,6 +32820,13 @@
               "$ref": "#/components/schemas/RpcTransferResponse/$defs/FileMetadata"
             },
             "maxItems": 200,
+            "type": "array"
+          },
+          "BoundedList30": {
+            "items": {
+              "$ref": "#/components/schemas/RpcTransferResponse/$defs/CliUsageWindow"
+            },
+            "maxItems": 32,
             "type": "array"
           },
           "BoundedList4": {
@@ -32939,6 +33670,40 @@
             ],
             "type": "object"
           },
+          "ChatTab": {
+            "additionalProperties": false,
+            "properties": {
+              "tabId": {
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/TabId"
+              },
+              "threadId": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatThreadId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "tabId"
+            ],
+            "type": "object"
+          },
+          "ChatTabsResult": {
+            "additionalProperties": false,
+            "properties": {
+              "tabs": {
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList28"
+              }
+            },
+            "required": [
+              "tabs"
+            ],
+            "type": "object"
+          },
           "ChatThread": {
             "additionalProperties": false,
             "properties": {
@@ -33316,7 +34081,7 @@
                 ]
               },
               "windows": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList29"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList30"
               }
             },
             "required": [
@@ -33330,7 +34095,7 @@
             "additionalProperties": false,
             "properties": {
               "reports": {
-                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList28"
+                "$ref": "#/components/schemas/RpcTransferResponse/$defs/BoundedList29"
               }
             },
             "required": [
@@ -34116,6 +34881,10 @@
               "chat.steer",
               "chat.answer",
               "chat.respond",
+              "chat.tabs.list",
+              "chat.tab.open",
+              "chat.tab.bind",
+              "chat.tab.close",
               "cli.usage",
               "operation.status",
               "operation.cancel"
@@ -35319,6 +36088,74 @@
                   },
                   "params": {
                     "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatAck"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tabs.list",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatTabsResult"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.open",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatTabsResult"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.bind",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatTabsResult"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "const": "chat.tab.close",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/RpcTransferResponse/$defs/ChatTabsResult"
                   }
                 },
                 "required": [
@@ -38137,6 +38974,10 @@
               "chat.steer",
               "chat.answer",
               "chat.respond",
+              "chat.tabs.list",
+              "chat.tab.open",
+              "chat.tab.bind",
+              "chat.tab.close",
               "cli.usage",
               "operation.status",
               "operation.cancel"

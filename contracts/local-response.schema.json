@@ -230,9 +230,9 @@
     },
     "BoundedList39": {
       "items": {
-        "$ref": "#/$defs/CliUsageReport"
+        "$ref": "#/$defs/ChatTab"
       },
-      "maxItems": 64,
+      "maxItems": 32,
       "type": "array"
     },
     "BoundedList4": {
@@ -243,6 +243,13 @@
       "type": "array"
     },
     "BoundedList40": {
+      "items": {
+        "$ref": "#/$defs/CliUsageReport"
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
+    "BoundedList41": {
       "items": {
         "$ref": "#/$defs/CliUsageWindow"
       },
@@ -1093,6 +1100,40 @@
       ],
       "type": "object"
     },
+    "ChatTab": {
+      "additionalProperties": false,
+      "properties": {
+        "tabId": {
+          "$ref": "#/$defs/TabId"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "tabId"
+      ],
+      "type": "object"
+    },
+    "ChatTabsResult": {
+      "additionalProperties": false,
+      "properties": {
+        "tabs": {
+          "$ref": "#/$defs/BoundedList39"
+        }
+      },
+      "required": [
+        "tabs"
+      ],
+      "type": "object"
+    },
     "ChatThread": {
       "additionalProperties": false,
       "properties": {
@@ -1470,7 +1511,7 @@
           ]
         },
         "windows": {
-          "$ref": "#/$defs/BoundedList40"
+          "$ref": "#/$defs/BoundedList41"
         }
       },
       "required": [
@@ -1484,7 +1525,7 @@
       "additionalProperties": false,
       "properties": {
         "reports": {
-          "$ref": "#/$defs/BoundedList39"
+          "$ref": "#/$defs/BoundedList40"
         }
       },
       "required": [
@@ -4171,6 +4212,10 @@
         "chat.steer",
         "chat.answer",
         "chat.respond",
+        "chat.tabs.list",
+        "chat.tab.open",
+        "chat.tab.bind",
+        "chat.tab.close",
         "cli.usage",
         "operation.status",
         "operation.cancel"
@@ -5597,6 +5642,74 @@
             },
             "params": {
               "$ref": "#/$defs/ChatAck"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.tabs.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTabsResult"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.tab.open",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTabsResult"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.tab.bind",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTabsResult"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.tab.close",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTabsResult"
             }
           },
           "required": [

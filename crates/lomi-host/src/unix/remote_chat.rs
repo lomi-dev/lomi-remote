@@ -23,9 +23,9 @@ use lomi_remote_protocol::{
     ChatMessageContent, ChatMessageId, ChatMessageState, ChatModel, ChatModelId, ChatName,
     ChatPath, ChatPermissions, ChatProvider, ChatProviderId, ChatQuestion, ChatQuestionItem,
     ChatQuestionOption, ChatQuestionState, ChatRewindContext, ChatRole, ChatRunState,
-    ChatSnapshotPart, ChatStopReason, ChatStreamFrame, ChatStreamText, ChatThread, ChatThreadId,
-    ChatTitle, ChatTurnChanges, ChatUsage, ChatWorkspaceMode, DecimalU64, Effect, ErrorCode,
-    ErrorDetails, MAX_FRAGMENT_PAYLOAD_LEN, RemoteError, WorkspaceId,
+    ChatSnapshotPart, ChatStopReason, ChatStreamFrame, ChatStreamText, ChatTab, ChatTabsResult,
+    ChatThread, ChatThreadId, ChatTitle, ChatTurnChanges, ChatUsage, ChatWorkspaceMode, DecimalU64,
+    Effect, ErrorCode, ErrorDetails, MAX_FRAGMENT_PAYLOAD_LEN, RemoteError, WorkspaceId,
     ipc::ChatLevel,
     rpc::{BoundedList, DisplayText, RpcCall, RpcResult, SubscriptionId},
     streams::ResyncReason,
@@ -70,7 +70,7 @@ pub(super) struct Grant {
 }
 impl Grant {
     /// The local owner (CLI/IPC): all chat rights, recorded as `local`.
-    fn local() -> Self {
+    pub(super) fn local() -> Self {
         let caps = ChatLevel::Full.ceiling().expect("full level has a ceiling");
         Self {
             capabilities: caps,
@@ -1171,6 +1171,9 @@ struct Ctx {
     /// Level floor per workspace, set synchronously by `enforce` before any kill
     /// snapshot, so a send racing a disable or lowering cannot outlive it.
     floors: Arc<Mutex<HashMap<String, (ChatLevel, u64)>>>,
+    /// Chat tabs open per workspace, in order.
+    // shortcut: chat tabs are in memory and lost on Host restart; the desktop owner re-opens its tabs on resume. Persist in the chat store if a standalone Host needs them.
+    tabs: Arc<Mutex<HashMap<String, Vec<ChatTab>>>>,
     /// Test override for the global authorization lock.
     #[cfg(test)]
     lock_override: Arc<std::sync::atomic::AtomicBool>,
@@ -1235,6 +1238,23 @@ impl Ctx {
             return true;
         }
         self.probe && lomi_host_store::authorization_locked()
+    }
+
+    /// Edits the workspace's tabs and answers with the list after the edit.
+    fn edit_tabs(
+        &self,
+        ws: &str,
+        edit: impl FnOnce(&mut Vec<ChatTab>) -> Result<(), RemoteError>,
+    ) -> Result<ChatTabsResult, RemoteError> {
+        let mut all = self
+            .tabs
+            .lock()
+            .map_err(|_| error(ErrorCode::ServiceUnavailable))?;
+        let tabs = all.entry(ws.to_owned()).or_default();
+        edit(tabs)?;
+        Ok(ChatTabsResult {
+            tabs: BoundedList(tabs.clone()),
+        })
     }
 
     fn deny(&self, grant: &Grant, workspace: &str, op: &str, why: &str) -> RemoteError {
@@ -1554,6 +1574,7 @@ fn serve(
         resolve,
         probe,
         floors: Arc::default(),
+        tabs: Arc::default(),
         #[cfg(test)]
         lock_override: Arc::default(),
         refresh: Arc::default(),
@@ -2127,6 +2148,13 @@ async fn delete_thread(
         Ok(()) => {
             audit("ok");
             ctx.engine.forget_session(&id);
+            if let Ok(mut all) = ctx.tabs.lock() {
+                for t in all.entry(ws.to_owned()).or_default() {
+                    if t.thread_id.is_some_and(|x| String::from(x) == id) {
+                        t.thread_id = None;
+                    }
+                }
+            }
             ctx.router.thread_deleted(Some(ws), &id);
             Ok(())
         }
@@ -2223,6 +2251,18 @@ async fn finish_upload(
     Ok(dto)
 }
 
+fn push_tab(
+    tabs: &mut Vec<ChatTab>,
+    tab_id: lomi_remote_protocol::TabId,
+    thread_id: Option<ChatThreadId>,
+) -> Result<(), RemoteError> {
+    if tabs.len() >= 32 {
+        return Err(error(ErrorCode::ResourceExhausted));
+    }
+    tabs.push(ChatTab { tab_id, thread_id });
+    Ok(())
+}
+
 async fn run_call(
     ctx: &Ctx,
     grant: &Grant,
@@ -2236,6 +2276,26 @@ async fn run_call(
     }
     let ok = |r| Ok(Reply::Result(r));
     match call {
+        RpcCall::ChatTabsList(_) => ok(RpcResult::ChatTabsList(ctx.edit_tabs(&ws, |_| Ok(()))?)),
+        RpcCall::ChatTabOpen(p) => ok(RpcResult::ChatTabOpen(ctx.edit_tabs(&ws, |tabs| {
+            if tabs.iter().any(|t| t.tab_id == p.tab_id) {
+                return Ok(());
+            }
+            push_tab(tabs, p.tab_id, p.thread_id)
+        })?)),
+        RpcCall::ChatTabBind(p) => ok(RpcResult::ChatTabBind(ctx.edit_tabs(&ws, |tabs| {
+            match tabs.iter_mut().find(|t| t.tab_id == p.tab_id) {
+                Some(t) => {
+                    t.thread_id = Some(p.thread_id);
+                    Ok(())
+                }
+                None => push_tab(tabs, p.tab_id, Some(p.thread_id)),
+            }
+        })?)),
+        RpcCall::ChatTabClose(p) => ok(RpcResult::ChatTabClose(ctx.edit_tabs(&ws, |tabs| {
+            tabs.retain(|t| t.tab_id != p.tab_id);
+            Ok(())
+        })?)),
         RpcCall::ChatProviders(_) => {
             let stale = ctx
                 .providers
@@ -5869,5 +5929,100 @@ esac; done
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(fx.warm(), [tid(&low)]);
+    }
+
+    fn tabs(r: Result<RpcResult, RemoteError>) -> Vec<(String, Option<String>)> {
+        let (R::ChatTabsList(t) | R::ChatTabOpen(t) | R::ChatTabBind(t) | R::ChatTabClose(t)) =
+            r.unwrap()
+        else {
+            panic!("not a tab result")
+        };
+        t.tabs
+            .0
+            .into_iter()
+            .map(|t| (String::from(t.tab_id), t.thread_id.map(String::from)))
+            .collect()
+    }
+
+    #[test]
+    fn chat_tabs_open_bind_close_and_list_in_order() {
+        let fx = fx("", ChatLevel::Edit);
+        let (a, b) = (op(), op());
+        let thread = "0b3e8a1c2d4f4a6b9c7d1e2f3a4b5c6d";
+        let open = |tab: &str, thread: Option<&str>| {
+            fx.run(rpc(
+                "chat.tab.open",
+                json!({"operationId":op(),"tabId":tab,"threadId":thread}),
+            ))
+        };
+        assert!(tabs(fx.run(rpc("chat.tabs.list", json!({})))).is_empty());
+        assert_eq!(tabs(open(&a, None)), [(a.clone(), None)]);
+        // Opening again is a no-op, even with a thread.
+        open(&a, None).unwrap();
+        assert_eq!(tabs(open(&b, Some(thread))).len(), 2);
+        assert_eq!(tabs(open(&a, Some(thread))).len(), 2);
+        let listed = tabs(fx.run(rpc("chat.tabs.list", json!({}))));
+        assert_eq!(
+            listed,
+            [(a.clone(), None), (b.clone(), Some(thread.to_owned()))]
+        );
+        // Bind sets the thread of an existing tab; an absent tab is added bound.
+        let bind = |tab: &str| {
+            fx.run(rpc(
+                "chat.tab.bind",
+                json!({"operationId":op(),"tabId":tab,"threadId":thread}),
+            ))
+        };
+        assert_eq!(
+            bind(&a)
+                .map(|r| tabs(Ok(r))[0].clone())
+                .unwrap()
+                .1
+                .as_deref(),
+            Some(thread)
+        );
+        let c = op();
+        assert_eq!(
+            tabs(bind(&c)).last().unwrap(),
+            &(c.clone(), Some(thread.to_owned()))
+        );
+        // Close removes; closing an absent tab is a no-op.
+        let close = |tab: &str| {
+            fx.run(rpc(
+                "chat.tab.close",
+                json!({"operationId":op(),"tabId":tab}),
+            ))
+        };
+        let left: Vec<_> = tabs(close(&b)).into_iter().map(|t| t.0).collect();
+        assert_eq!(left, [a, c]);
+        assert_eq!(tabs(close(&b)).len(), 2);
+    }
+
+    #[test]
+    fn chat_tabs_are_limited_to_32_and_follow_the_level() {
+        let fx = fx("", ChatLevel::Edit);
+        for _ in 0..32 {
+            fx.run(rpc(
+                "chat.tab.open",
+                json!({"operationId":op(),"tabId":op(),"threadId":null}),
+            ))
+            .unwrap();
+        }
+        let over = fx
+            .run(rpc(
+                "chat.tab.open",
+                json!({"operationId":op(),"tabId":op(),"threadId":null}),
+            ))
+            .unwrap_err();
+        assert_eq!(over.code(), ErrorCode::ResourceExhausted);
+        assert_eq!(tabs(fx.run(rpc("chat.tabs.list", json!({})))).len(), 32);
+        let off = Scope {
+            level: ChatLevel::Off,
+            ..fx.scope.clone()
+        };
+        let denied = fx
+            .run_as(&fx.grant, &off, rpc("chat.tabs.list", json!({})), &mut None)
+            .unwrap_err();
+        assert_eq!(denied.code(), ErrorCode::ScopeDenied);
     }
 }

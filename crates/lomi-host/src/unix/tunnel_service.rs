@@ -643,6 +643,10 @@ fn is_chat(call: &RpcCall) -> bool {
             | ChatSteer(_)
             | ChatAnswer(_)
             | ChatRespond(_)
+            | ChatTabsList(_)
+            | ChatTabOpen(_)
+            | ChatTabBind(_)
+            | ChatTabClose(_)
     )
 }
 fn files_context(call: &RpcCall) -> Option<&WorkspaceContext> {
@@ -1012,6 +1016,7 @@ fn rpc_call(ctx: &Ctx, envelope: &RpcEnvelope, bulk: &mut Option<Vec<u8>>) -> Ou
                 r#type: RequestKind::Request,
                 request_id: envelope.request_id.clone(),
                 timeout_ms: envelope.timeout_ms,
+                workspace_id: None,
                 call: call.clone(),
             };
             return Ok(Err(dispatch(

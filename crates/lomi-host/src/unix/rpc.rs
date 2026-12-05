@@ -667,7 +667,16 @@ pub(super) fn dispatch(
 ) -> RpcResponse {
     let operation_id = request.call.operation_binding().map(|b| b.operation_id);
     let request_id = request.request_id;
-    match execute(coordinator, connection, request.call, operation) {
+    let result = match request.call {
+        call @ (RpcCall::ChatTabsList(_)
+        | RpcCall::ChatTabOpen(_)
+        | RpcCall::ChatTabBind(_)
+        | RpcCall::ChatTabClose(_)) => {
+            chat_tabs(coordinator, request.workspace_id, call, operation)
+        }
+        call => execute(coordinator, connection, call, operation),
+    };
+    match result {
         Ok(result) => RpcResponse::Result {
             v: ApplicationMajor,
             request_id,
@@ -684,6 +693,33 @@ pub(super) fn dispatch(
             error,
         },
     }
+}
+/// The four chat tab calls of the embedding desktop (local IPC), with the owner's full chat
+/// rights. Every other chat call stays off this path. The workspace comes from the request's
+/// `workspaceId` and must exist; the chat level does not gate the owner (it is a remote grant).
+fn chat_tabs(
+    coordinator: &Coordinator,
+    workspace_id: Option<WorkspaceId>,
+    call: RpcCall,
+    operation: &Operation<'_>,
+) -> Result<RpcResult, RemoteError> {
+    before_deadline(operation)?;
+    let id = workspace_id.ok_or_else(|| fault(ErrorCode::InvalidArgument))?;
+    let project = owner_call(operation, || coordinator.owner.workspace(operation, id))
+        .map_err(owner_fault)?;
+    let scope = super::remote_chat::Scope {
+        workspace: id,
+        root: project.local_root,
+        level: ipc::ChatLevel::Full,
+        fence: project.fence,
+    };
+    coordinator.chat.execute(
+        &call,
+        &super::remote_chat::Grant::local(),
+        &scope,
+        operation.deadline(),
+        &mut None,
+    )
 }
 fn lease_result(context: TerminalContext, lease: &ControlLease) -> TerminalLeaseResult {
     TerminalLeaseResult {
@@ -1523,7 +1559,11 @@ fn plan(
             spawn = Some((target, params.profile_id.clone()));
         }
         RpcCall::TerminalSplit(params) => {
-            let target = context(project, fresh());
+            let mut target = context(project, fresh());
+            if let Some((session_id, session_epoch)) = adopt {
+                target.session_id = session_id;
+                target.session_epoch = session_epoch;
+            }
             let tab = next
                 .tabs
                 .0
@@ -2466,6 +2506,7 @@ fn mutate(
     };
     let adopted = match &call {
         RpcCall::TerminalCreate(p) => coordinator.take_adoption(p.mutation.operation_id),
+        RpcCall::TerminalSplit(p) => coordinator.take_adoption(p.mutation.operation_id),
         _ => None,
     };
     let plan = match plan(&call, &project, adopted) {

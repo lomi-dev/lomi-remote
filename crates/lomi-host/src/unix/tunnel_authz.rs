@@ -234,6 +234,7 @@ pub(super) fn needs_control(method: Method) -> bool {
         | Method::ChatSubscribe
         | Method::ChatTurnDiff
         | Method::ChatThreadCommands
+        | Method::ChatTabsList
         | Method::CliUsage
         | Method::OperationStatus => false,
         Method::TerminalCreate
@@ -271,6 +272,9 @@ pub(super) fn needs_control(method: Method) -> bool {
         | Method::ChatSteer
         | Method::ChatAnswer
         | Method::ChatRespond
+        | Method::ChatTabOpen
+        | Method::ChatTabBind
+        | Method::ChatTabClose
         | Method::OperationCancel => true,
     }
 }
@@ -331,7 +335,11 @@ pub(super) fn call_workspace(call: &RpcCall) -> Option<&WorkspaceId> {
         | ChatThreadFiles(_)
         | ChatSteer(_)
         | ChatAnswer(_)
-        | ChatRespond(_) => return None,
+        | ChatRespond(_)
+        | ChatTabsList(_)
+        | ChatTabOpen(_)
+        | ChatTabBind(_)
+        | ChatTabClose(_) => return None,
     })
 }
 

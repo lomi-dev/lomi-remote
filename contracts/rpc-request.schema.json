@@ -364,6 +364,72 @@
       },
       "type": "object"
     },
+    "ChatTabBindParams": {
+      "additionalProperties": false,
+      "properties": {
+        "operationId": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "tabId": {
+          "$ref": "#/$defs/TabId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ChatThreadId"
+        }
+      },
+      "required": [
+        "operationId",
+        "tabId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ChatTabCloseParams": {
+      "additionalProperties": false,
+      "properties": {
+        "operationId": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "tabId": {
+          "$ref": "#/$defs/TabId"
+        }
+      },
+      "required": [
+        "operationId",
+        "tabId"
+      ],
+      "type": "object"
+    },
+    "ChatTabOpenParams": {
+      "additionalProperties": false,
+      "properties": {
+        "operationId": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "tabId": {
+          "$ref": "#/$defs/TabId"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "operationId",
+        "tabId"
+      ],
+      "type": "object"
+    },
+    "ChatTabsListParams": {
+      "additionalProperties": false,
+      "type": "object"
+    },
     "ChatText": {
       "maxLength": 65536,
       "minLength": 1,
@@ -1486,11 +1552,20 @@
       "x-lomi-maxUtf8Bytes": 256
     },
     "MovePlacement": {
-      "enum": [
-        "before",
-        "after"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "before",
+            "after"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "newTab",
+          "description": "Into a new tab after the target tab.",
+          "type": "string"
+        }
+      ]
     },
     "MutationContext": {
       "additionalProperties": false,
@@ -2599,6 +2674,74 @@
           "additionalProperties": false,
           "properties": {
             "method": {
+              "const": "chat.tabs.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTabsListParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.tab.open",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTabOpenParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.tab.bind",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTabBindParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "chat.tab.close",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ChatTabCloseParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
               "const": "cli.usage",
               "type": "string"
             },
@@ -2866,7 +3009,18 @@
     },
     "TerminalMoveParams": {
       "additionalProperties": false,
+      "description": "`axis` (absent: horizontal) is sent only for vertical moves, so older Hosts keep accepting\nevery move they could already perform. `newTab` ignores `target_pane_id` and `axis`.",
       "properties": {
+        "axis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SplitAxis"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "mutation": {
           "$ref": "#/$defs/MutationContext"
         },
@@ -3136,6 +3290,16 @@
     },
     "v": {
       "$ref": "#/$defs/ApplicationMajor"
+    },
+    "workspaceId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WorkspaceId"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [

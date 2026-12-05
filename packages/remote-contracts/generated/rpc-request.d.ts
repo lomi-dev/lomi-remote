@@ -226,6 +226,22 @@ export type RpcCall =
       params: ChatRespondParams;
     }
   | {
+      method: "chat.tabs.list";
+      params: ChatTabsListParams;
+    }
+  | {
+      method: "chat.tab.open";
+      params: ChatTabOpenParams;
+    }
+  | {
+      method: "chat.tab.bind";
+      params: ChatTabBindParams;
+    }
+  | {
+      method: "chat.tab.close";
+      params: ChatTabCloseParams;
+    }
+  | {
       method: "cli.usage";
       params: CliUsageParams;
     }
@@ -248,7 +264,7 @@ export type DisplayText = string;
 export type SplitAxis = "horizontal" | "vertical";
 export type PaneId = string;
 export type TabId = string;
-export type MovePlacement = "before" | "after";
+export type MovePlacement = ("before" | "after") | "newTab";
 export type TerminalProfile = "lomi-rust-grid-v1-experimental";
 export type SessionEpoch = string;
 export type TerminalSessionId = string;
@@ -354,6 +370,7 @@ export interface RpcRequest {
   timeoutMs: TimeoutMs;
   type: RequestKind;
   v: ApplicationMajor;
+  workspaceId?: WorkspaceId | null;
 }
 export interface WorkspaceReadParams {
   context: WorkspaceContext;
@@ -392,7 +409,12 @@ export interface TerminalRenameParams {
   name: DisplayText;
   tabId: TabId;
 }
+/**
+ * `axis` (absent: horizontal) is sent only for vertical moves, so older Hosts keep accepting
+ * every move they could already perform. `newTab` ignores `target_pane_id` and `axis`.
+ */
 export interface TerminalMoveParams {
+  axis?: SplitAxis | null;
   mutation: MutationContext;
   paneId: PaneId;
   placement: MovePlacement;
@@ -698,6 +720,21 @@ export interface ChatRespondParams {
   decision: ChatDecision;
   requestId: ChatActivityId;
   threadId: ChatThreadId;
+}
+export interface ChatTabsListParams {}
+export interface ChatTabOpenParams {
+  operationId: OperationId;
+  tabId: TabId;
+  threadId?: ChatThreadId | null;
+}
+export interface ChatTabBindParams {
+  operationId: OperationId;
+  tabId: TabId;
+  threadId: ChatThreadId;
+}
+export interface ChatTabCloseParams {
+  operationId: OperationId;
+  tabId: TabId;
 }
 export interface CliUsageParams {
   clis: BoundedList8;

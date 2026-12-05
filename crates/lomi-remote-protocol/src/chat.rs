@@ -6,7 +6,7 @@
 //! response; the schema cannot bound the total, so the Host trims pages to fit.
 use crate::rpc::{BoundedList, DisplayText, PageLimit, SubscriptionId, dto, text_type};
 use crate::streams::ResyncReason;
-use crate::{DecimalU64, Method, OperationId};
+use crate::{DecimalU64, Method, OperationId, TabId};
 use crate::{MAX_FRAGMENT_PAYLOAD_LEN, MAX_MESSAGE_LEN};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
@@ -578,6 +578,30 @@ dto!(ChatRespondParams {
 });
 dto!(ChatAck {});
 
+// A chat tab open in the workspace; `threadId: null` is a "New chat" tab with no thread yet.
+dto!(ChatTab {
+    tab_id: TabId,
+    thread_id: Option<ChatThreadId>
+});
+dto!(ChatTabsListParams {});
+dto!(ChatTabsResult {
+    tabs: BoundedList<ChatTab, 32>
+});
+dto!(ChatTabOpenParams {
+    operation_id: OperationId,
+    tab_id: TabId,
+    thread_id: Option<ChatThreadId>
+});
+dto!(ChatTabBindParams {
+    operation_id: OperationId,
+    tab_id: TabId,
+    thread_id: ChatThreadId
+});
+dto!(ChatTabCloseParams {
+    operation_id: OperationId,
+    tab_id: TabId
+});
+
 dto!(ChatTurnDiffParams {
     thread_id: ChatThreadId,
     message_id: ChatMessageId,
@@ -641,6 +665,9 @@ pub fn is_chat_mutation(method: Method) -> bool {
             | Method::ChatThreadSetPermissions
             | Method::ChatThreadDelete
             | Method::ChatSend
+            | Method::ChatTabOpen
+            | Method::ChatTabBind
+            | Method::ChatTabClose
     )
 }
 
@@ -892,6 +919,16 @@ mod tests {
                 json!({"threadId":null,"providerId":"claude"}),
             ),
             ("chat.thread.files", json!({"threadId":TID})),
+            ("chat.tabs.list", json!({})),
+            (
+                "chat.tab.open",
+                json!({"operationId":OP,"tabId":OP,"threadId":null}),
+            ),
+            (
+                "chat.tab.bind",
+                json!({"operationId":OP,"tabId":OP,"threadId":TID}),
+            ),
+            ("chat.tab.close", json!({"operationId":OP,"tabId":OP})),
             (
                 "chat.thread.update",
                 json!({"operationId":OP,"threadId":TID,"expectedRevision":"1","providerId":"codex","model":"m"}),
