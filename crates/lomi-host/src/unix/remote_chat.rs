@@ -1805,10 +1805,25 @@ impl Chat {
         }
     }
 
-    /// Stops generations of `workspace` whose mode exceeds `level` (`Off` stops all).
+    /// Stops generations of `workspace` whose mode exceeds `level` (`Off` stops all) and keeps
+    /// that floor for requests gated before `fence` (unshare, remove).
     pub(super) fn enforce_level(&self, workspace: WorkspaceId, level: ChatLevel, fence: u64) {
         if let Some(h) = self.running() {
             h.enforce(String::from(workspace), level, fence);
+        }
+    }
+    /// Stops generations and warm processes of `workspace` whose mode exceeds `level` (`Off`
+    /// stops all; a shared desktop engine keeps the owner's own). No floor is kept: the level
+    /// follows the pairing access, which can rise again, and every later request is gated on
+    /// the live access anyway.
+    pub(super) fn stop_above(&self, workspace: WorkspaceId, level: ChatLevel) {
+        if let Some(h) = self.running() {
+            let workspace = String::from(workspace);
+            h.kill(move |t, _| {
+                t.workspace_id.as_deref() == Some(&workspace)
+                    && (level == ChatLevel::Off
+                        || permission_level(thread_permission(t.permissions)) > level)
+            });
         }
     }
     /// Host logout/revoke: every generation stops.
@@ -1965,16 +1980,6 @@ impl Chat {
     pub(super) fn audit_tail(&self, limit: usize) -> Result<Vec<String>, RemoteError> {
         let h = self.handle()?;
         Ok(h.ctx.audit.tail(limit))
-    }
-    /// Records an owner-side level change (`chat enable/disable/ceiling`).
-    pub(super) fn audit_level(&self, workspace: WorkspaceId, level: ChatLevel) {
-        if let Ok(h) = self.handle() {
-            h.ctx.audit(
-                &Grant::local(),
-                &String::from(workspace),
-                serde_json::json!({"op": "level", "outcome": level.as_str()}),
-            );
-        }
     }
 }
 
@@ -3800,8 +3805,7 @@ esac; done
         std::thread::sleep(Duration::from_millis(300));
         assert!(fx.threads().iter().all(|t| t.streaming));
         // Lowering to edit stops the full thread only.
-        fx.chat
-            .enforce_level(fx.scope.workspace, ChatLevel::Edit, 5);
+        fx.chat.stop_above(fx.scope.workspace, ChatLevel::Edit);
         let start = Instant::now();
         while fx.threads().iter().filter(|t| t.streaming).count() != 1 {
             assert!(start.elapsed() < Duration::from_secs(10));
@@ -3810,10 +3814,24 @@ esac; done
         let still = fx.threads().into_iter().find(|t| t.streaming).unwrap();
         assert_eq!(still.thread_id, String::from(read_only.thread_id));
         // Disabling stops everything of the workspace.
-        fx.chat.enforce_level(fx.scope.workspace, ChatLevel::Off, 5);
+        fx.chat.stop_above(fx.scope.workspace, ChatLevel::Off);
         fx.wait_idle();
         let audit = fx.audit();
         assert_eq!(audit.matches("\"op\":\"kill\"").count(), 2, "{audit}");
+    }
+
+    /// Access off then back on (view → work, unpair → pair again): chat works again at once.
+    #[test]
+    fn stopping_for_an_access_change_leaves_no_floor() {
+        let fx = fx(&BUSY, ChatLevel::Full);
+        let full = fx.create("full").unwrap();
+        fx.chat.stop_above(fx.scope.workspace, ChatLevel::Off);
+        fx.send_with(&full, full.revision.0, &op()).unwrap();
+        let start = Instant::now();
+        while !fx.threads().iter().any(|t| t.streaming) {
+            assert!(start.elapsed() < Duration::from_secs(10), "never started");
+            std::thread::sleep(Duration::from_millis(30));
+        }
     }
 
     #[test]
@@ -4084,11 +4102,14 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
         fx.wait_idle();
     }
 
-    /// Audit G1-2: a device's generation ends when its grant is revoked or expires.
+    /// Audit G1-2: a device's generation ends when its pairing access is turned off or the pair
+    /// is removed.
     #[test]
-    fn a_revoked_or_expired_device_loses_its_running_generation() {
-        use crate::unix::tunnel_consent::{DeviceConsent, Mode};
-        use lomi_host_store::{DeviceGrant, HostStore, Limits};
+    fn a_device_without_pairing_access_loses_its_running_generation() {
+        use lomi_host_store::{HostStore, Limits, PairState};
+        use lomi_remote_protocol::{
+            AccessPreset, DeviceDisplayName, PairAccess, PairId, PairMemberKind, PairPeer, PairSlot,
+        };
         use std::os::unix::fs::PermissionsExt;
         let hex_of = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
         let fx = fx(&BUSY, ChatLevel::Full);
@@ -4098,30 +4119,32 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
         let store = Arc::new(Mutex::new(
             HostStore::open(&dir.join("host.sqlite3"), Limits::default()).unwrap(),
         ));
-        let now = Arc::new(std::sync::atomic::AtomicU64::new(10_000_000_000));
-        let clock = now.clone();
-        let consent = DeviceConsent::with_clock(store.clone(), [1; 16], Mode::Auto, move || {
-            clock.load(std::sync::atomic::Ordering::SeqCst)
-        });
-        let clock = now.clone();
         fx.chat
-            .set_device_gate(crate::unix::tunnel_service::device_gate(
-                store.clone(),
-                move || clock.load(std::sync::atomic::Ordering::SeqCst),
-            ));
-        let device = |n: u8| DeviceGrant {
-            device_key: [n; 32],
-            account_id: [1; 16],
-            device_id: [n; 16],
-            device_name: "phone".into(),
-            device_kind: "phone".into(),
-            ceiling: lomi_remote_crypto::Permissions::Control,
-            granted_at: 10_000_000_000,
-            authorization_expires_at: 10_000_000_000 + 3_600_000,
-            authorization_epoch: 5,
-            server_confirmed_at: 10_000_000_000,
-            control_confirmed_at: None,
+            .set_device_gate(crate::unix::tunnel_service::device_gate(store.clone()));
+        let peer = |slot, kind, name: &str| PairPeer {
+            slot,
+            kind,
+            name: DeviceDisplayName::try_from(name.to_owned()).unwrap(),
+            last_seen_at: None,
         };
+        let pair = |partner: u8, outgoing: Option<PairAccess>| PairState {
+            pair_id: PairId::from_bytes([0x61; 16]).unwrap(),
+            account_id: [1; 16],
+            epoch: 1,
+            created_at: 1,
+            me: peer(PairSlot::CREATOR, PairMemberKind::Desktop, "mac"),
+            partner: peer(PairSlot::REDEEMER, PairMemberKind::Mobile, "phone"),
+            partner_device_id: None,
+            partner_device_fingerprint: Some([partner; 32]),
+            partner_host_fingerprint: None,
+            own_device_fingerprint: None,
+            check: None,
+            outgoing,
+            incoming: None,
+            version: 1,
+            mirror_pending: false,
+        };
+        let work = || PairAccess::preset(AccessPreset::Work);
         let start_as = |n: u8| {
             let g = Grant {
                 consumer: hex_of(&[n; 16]),
@@ -4140,22 +4163,29 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
                 std::thread::sleep(Duration::from_millis(30));
             }
         };
-        for n in [7u8, 8] {
-            store.lock().unwrap().upsert_grant(&device(n)).unwrap();
-        }
+        let save = |p: &PairState| store.lock().unwrap().save_pair_state(p).unwrap();
+        save(&pair(7, work()));
         start_as(7);
-        start_as(8);
+        start_as(7);
         fx.chat.sweep_devices();
         std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(streaming(), 2, "valid grants keep their generations");
-        // Owner revokes device 7: only its generation stops.
-        assert!(consent.revoke(&[7; 32]));
-        settle(1);
-        // Device 8 expires (authorization deadline passes).
-        now.store(
-            10_000_000_000 + 3_600_001,
-            std::sync::atomic::Ordering::SeqCst,
+        assert_eq!(
+            streaming(),
+            2,
+            "the partner with access keeps its generations"
         );
+        // The owner turns the access off: both stop.
+        save(&pair(7, None));
+        settle(0);
+        // Access back on, then the pair is removed.
+        save(&pair(7, work()));
+        start_as(7);
+        settle(1);
+        store.lock().unwrap().clear_pair_state().unwrap();
+        settle(0);
+        // A device that is not the partner has no generation to keep.
+        save(&pair(9, work()));
+        start_as(7);
         settle(0);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5921,8 +5951,7 @@ esac; done
             fx.wait_idle();
         }
         assert_eq!(fx.warm().len(), 2);
-        fx.chat
-            .enforce_level(fx.scope.workspace, ChatLevel::Send, 6);
+        fx.chat.stop_above(fx.scope.workspace, ChatLevel::Send);
         let start = Instant::now();
         while fx.warm().len() != 1 {
             assert!(start.elapsed() < Duration::from_secs(5), "{:?}", fx.warm());

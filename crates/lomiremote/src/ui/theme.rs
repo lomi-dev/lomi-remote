@@ -203,35 +203,6 @@ fn line_width_fits(key: &str, label: &str, width: u16) -> bool {
     hint_line(&[(key, label)]).width() <= usize::from(width)
 }
 
-fn shortcut_line(text: &str) -> Line<'static> {
-    let mut spans = Vec::new();
-    let mut remaining = text;
-    while let Some(start) = remaining.find('[') {
-        let Some(end) = remaining[start..].find(']') else {
-            break;
-        };
-        spans.push(Span::styled(
-            remaining[..start].to_owned(),
-            Style::default().fg(MUTED),
-        ));
-        let end = start + end + 1;
-        spans.push(Span::styled(
-            format!(" {} ", &remaining[start + 1..end - 1]),
-            Style::default().fg(TEXT).bg(KEYCAP),
-        ));
-        remaining = &remaining[end..];
-    }
-    spans.push(Span::styled(
-        remaining.to_owned(),
-        Style::default().fg(MUTED),
-    ));
-    Line::from(spans)
-}
-
-pub(crate) fn shortcuts(text: &str) -> Text<'static> {
-    Text::from(text.split('\n').map(shortcut_line).collect::<Vec<_>>())
-}
-
 fn value_color(value: &str) -> Color {
     match value {
         "Ready" | "Running" | "Available" | "Enabled" | "Shared" | "Healthy" => SUCCESS,

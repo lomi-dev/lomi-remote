@@ -11,7 +11,10 @@
 //!
 //! The relay contract hash is a build-time pin (`LOMI_HOST_RELAY_CONTRACT_HASH`, required by
 //! release builds); debug builds may override it with `LOMI_REMOTE_UPLINK=<64 lowercase hex>`.
-use crate::{BudgetStop, DataFailure, Error, RelayConnection, RelayTransport, Result, budget};
+use crate::{
+    BudgetStop, DataFailure, DataTransport, Error, RelayConnection, RelayTransport,
+    RemoteApiOrigin, Result, budget,
+};
 use lomi_remote_core::{
     frame::{
         Direction, Frame, MAX_FRAME_BYTES, ReadyErrorCode, Role, RuntimeClaim, decode_frame,
@@ -97,6 +100,8 @@ struct Desired {
     binding: Binding,
     token: Zeroizing<String>,
     offered_at: Instant,
+    /// The actor's pinned Remote API origin, set by its heartbeat call.
+    origin: Option<String>,
 }
 struct Live {
     binding: Binding,
@@ -343,6 +348,24 @@ pub fn offer_token(host: HostId, token: &HostAccessCredential) {
         offer_token_on(sh, host, token);
     }
 }
+/// A transport to the actor's pinned Remote API origin and its latest offered host access token,
+/// only while the actor keeps offering (`OFFER_TTL`): for the pairing calls of the Host's pairing
+/// worker (docs/specs/pairing.md section 7), which runs outside the actor.
+pub fn pairing_transport() -> Option<(DataTransport, HostAccessCredential)> {
+    pairing_transport_on(shared()?)
+}
+fn pairing_transport_on(sh: &Shared) -> Option<(DataTransport, HostAccessCredential)> {
+    let st = lock(&sh.state);
+    let d = st
+        .desired
+        .as_ref()
+        .filter(|d| d.offered_at.elapsed() < OFFER_TTL)?;
+    let origin = RemoteApiOrigin(d.origin.clone()?);
+    Some((
+        DataTransport::new(origin).ok()?,
+        HostAccessCredential::try_from(d.token.as_str().to_owned()).ok()?,
+    ))
+}
 fn offer_token_on(sh: &Shared, host: HostId, token: &HostAccessCredential) {
     let mut st = lock(&sh.state);
     if let Some(d) = st.desired.as_mut()
@@ -376,6 +399,7 @@ fn offer(
                 binding,
                 token: Zeroizing::new(token.expose_wire().to_owned()),
                 offered_at: Instant::now(),
+                origin: None,
             });
             if let (true, Some(live)) = (token_changed, st.live.as_mut()) {
                 live.token_current = false; // the thread sends token.update and clears this on the ack
@@ -410,8 +434,14 @@ pub(crate) fn heartbeat(
     host: HostId,
     runtime: &RuntimeBinding,
     access: &HostAccessCredential,
+    origin: &str,
 ) -> Option<HeartbeatResult> {
-    heartbeat_on(shared()?, host, runtime, access)
+    let sh = shared()?;
+    let result = heartbeat_on(sh, host, runtime, access);
+    if let Some(d) = lock(&sh.state).desired.as_mut() {
+        d.origin = Some(origin.to_owned());
+    }
+    result
 }
 fn heartbeat_on(
     sh: &'static Shared,
@@ -984,10 +1014,13 @@ impl Session {
                     Some(e) => vec![Effect::Device(e)],
                     None => vec![Effect::Close],
                 },
-                "devices.changed" => tunnels::DeviceEvent::from_event(&name, &data)
-                    .map(Effect::Device)
-                    .into_iter()
-                    .collect(),
+                // A malformed pair event is dropped, not a link close.
+                "devices.changed" | "pair.created" | "pair.revoked" | "pair.access.changed" => {
+                    tunnels::DeviceEvent::from_event(&name, &data)
+                        .map(Effect::Device)
+                        .into_iter()
+                        .collect()
+                }
                 // circuit.* never gets here (see `drive`).
                 _ => vec![],
             },

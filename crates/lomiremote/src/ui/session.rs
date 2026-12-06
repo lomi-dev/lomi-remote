@@ -329,11 +329,13 @@ mod tests {
         );
         backend.calls.clear();
         session.poll(&mut backend);
-        // Device notices are polled with the login status; nothing reloads.
-        assert!(backend.calls.iter().all(|call| matches!(
-            call,
-            LocalCall::LoginStatus {} | LocalCall::DevicesNotices {}
-        )));
+        // Only the login status is polled while the connect screen is closed; nothing reloads.
+        assert!(
+            backend
+                .calls
+                .iter()
+                .all(|call| matches!(call, LocalCall::LoginStatus {}))
+        );
     }
 
     #[test]
@@ -385,7 +387,7 @@ impl Session {
         let ready = self.sign_in.ready();
         if ready == self.authenticated {
             return if ready {
-                self.dashboard.poll_devices(backend)
+                self.dashboard.poll_connect(backend)
             } else {
                 changed
             };

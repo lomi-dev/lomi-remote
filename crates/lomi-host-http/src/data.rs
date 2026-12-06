@@ -204,7 +204,9 @@ impl DataTransport {
     ) -> Result<HeartbeatResult> {
         crate::push::offer(host, access, &self.origin.0);
         // Uplink on and admitted for this exact runtime: no request (P2.14).
-        if let Some(result) = crate::uplink::heartbeat(host, &request.runtime, access) {
+        if let Some(result) =
+            crate::uplink::heartbeat(host, &request.runtime, access, &self.origin.0)
+        {
             return Ok(result);
         }
         let started = std::time::Instant::now();
@@ -246,6 +248,83 @@ impl DataTransport {
             RESPONSE_LIMIT,
         )?;
         Ok(())
+    }
+    pub fn pair_code_create(
+        &self,
+        request: &PairCodeCreateParams,
+        access: &HostAccessCredential,
+    ) -> Result<PairCodeCreateResult> {
+        self.pair_call("POST", "/remote/pair/codes", Some(request), access)
+    }
+    pub fn pair_code_cancel(&self, access: &HostAccessCredential) -> Result<PairCodeCancelResult> {
+        self.pair_call::<(), _>("DELETE", "/remote/pair/codes", None, access)
+    }
+    pub fn pair_get(&self, access: &HostAccessCredential) -> Result<PairGetResult> {
+        self.pair_call::<(), _>("GET", "/remote/pair", None, access)
+    }
+    pub fn pair_access_put(
+        &self,
+        request: &PairAccessPutParams,
+        access: &HostAccessCredential,
+    ) -> Result<PairAccessPutResult> {
+        self.pair_call("PUT", "/remote/pair/access", Some(request), access)
+    }
+    pub fn pair_delete(&self, access: &HostAccessCredential) -> Result<PairDeleteResult> {
+        self.pair_call::<(), _>("DELETE", "/remote/pair", None, access)
+    }
+    /// Pairing routes (spec section 7): one send, no retry; failures keep their `ErrorCode`.
+    fn pair_call<T: Serialize, R: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        request: Option<&T>,
+        access: &HostAccessCredential,
+    ) -> Result<R> {
+        let bearer = Zeroizing::new(format!("Bearer {}", access.expose_wire()));
+        let url = format!("{}{path}", self.origin.0);
+        let body = request.map(|r| encode_bounded(r, LARGE)).transpose()?;
+        let remaining = budget::remaining(self.budget.as_deref())?;
+        let timeout = Some(remaining);
+        let response = match (method, &body) {
+            ("GET", _) => self
+                .agent
+                .get(url)
+                .header("accept", "application/json")
+                .header("authorization", bearer.as_str())
+                .config()
+                .timeout_global(timeout)
+                .build()
+                .call()
+                .map_err(network_error)?,
+            (_, None) => self
+                .agent
+                .delete(url)
+                .header("accept", "application/json")
+                .header("authorization", bearer.as_str())
+                .config()
+                .timeout_global(timeout)
+                .build()
+                .call()
+                .map_err(data_mutation_network_error)?,
+            (m, Some(body)) => {
+                let builder = if m == "PUT" {
+                    self.agent.put(url)
+                } else {
+                    self.agent.post(url)
+                };
+                builder
+                    .header("accept", "application/json")
+                    .header("content-type", "application/json")
+                    .header("authorization", bearer.as_str())
+                    .config()
+                    .timeout_global(timeout)
+                    .build()
+                    .send(body.as_slice())
+                    .map_err(data_mutation_network_error)?
+            }
+        };
+        diagnostics::response_received();
+        data_response_with(response, RESPONSE_LIMIT, pair_failure)
     }
     fn data_get<R: DeserializeOwned>(
         &self,
@@ -320,8 +399,15 @@ fn data_mutation_network_error(error: ureq::Error) -> Error {
     }
 }
 fn data_response<R: DeserializeOwned>(
+    response: ureq::http::Response<ureq::Body>,
+    limit: usize,
+) -> Result<R> {
+    data_response_with(response, limit, data_failure)
+}
+fn data_response_with<R: DeserializeOwned>(
     mut response: ureq::http::Response<ureq::Body>,
     limit: usize,
+    failure: fn(u16, &[u8]) -> Error,
 ) -> Result<R> {
     let status = response.status().as_u16();
     if (300..400).contains(&status) {
@@ -333,7 +419,7 @@ fn data_response<R: DeserializeOwned>(
     }
     let bytes = read_response_bounded(&mut response, limit)?;
     if status != 200 {
-        return Err(data_failure(status, &bytes));
+        return Err(failure(status, &bytes));
     }
     decode_data(&bytes)
 }
@@ -389,9 +475,47 @@ pub(super) fn data_failure(status: u16, bytes: &[u8]) -> Error {
     Error::DataRemote(failure)
 }
 
+/// A canonical `RemoteError` whose status matches its code, kept as the code alone.
+pub(super) fn pair_failure(status: u16, bytes: &[u8]) -> Error {
+    if !object_json(bytes, true) {
+        return Error::HttpStatus;
+    }
+    match serde_json::from_slice::<RemoteError>(bytes) {
+        Ok(e) if e.http_status() == status => Error::PairRemote(e.code()),
+        _ => Error::HttpStatus,
+    }
+}
+
 #[cfg(test)]
 mod loopback_origin_tests {
-    use super::validate_remote_origin;
+    use super::{pair_failure, validate_remote_origin};
+    use crate::{Error, ErrorCode};
+
+    #[test]
+    fn pair_failures_keep_the_code_and_check_the_status() {
+        let body = |code: &str, msg: &str| {
+            format!(
+                r#"{{"code":"{code}","message":"{msg}","retryable":false,"effect":"none","details":{{}}}}"#
+            )
+        };
+        let exists = body("PAIR_EXISTS", "Account already has a device pair.");
+        assert_eq!(
+            pair_failure(409, exists.as_bytes()),
+            Error::PairRemote(ErrorCode::PairExists)
+        );
+        assert_eq!(pair_failure(400, exists.as_bytes()), Error::HttpStatus);
+        let denied = body("SCOPE_DENIED", "Access denied.");
+        assert_eq!(
+            pair_failure(403, denied.as_bytes()),
+            Error::PairRemote(ErrorCode::ScopeDenied)
+        );
+        assert_eq!(pair_failure(403, b"{}"), Error::HttpStatus);
+        let conflict = r#"{"code":"REVISION_CONFLICT","message":"Workspace state changed.","retryable":false,"effect":"none","details":{"expectedRevision":"5","actualRevision":"4"}}"#;
+        assert_eq!(
+            pair_failure(409, conflict.as_bytes()),
+            Error::PairRemote(ErrorCode::RevisionConflict)
+        );
+    }
 
     #[test]
     fn loopback_origins_with_explicit_ports_are_canonical() {

@@ -47,7 +47,7 @@ const MAX_XDG_SCHEMA_BYTES: usize = 255;
 const APPLICATION_ATTRIBUTE: &str = "dev.lomi.remote.host-secrets.v1";
 /// The current Host profile schema (lomi-host-store `PROFILE_SCHEMA_VERSION`; a test there
 /// keeps them equal, since that crate depends on this one).
-pub const HOST_SCHEMA_VERSION: u32 = 18;
+pub const HOST_SCHEMA_VERSION: u32 = 19;
 const MAX_UNMARKED_BTRFS_ITEMS: usize = 128;
 const MAX_UNMARKED_BTRFS_ITEM_ATTRIBUTES: usize = 5;
 const MAX_UNMARKED_BTRFS_ATTRIBUTE_KEY_BYTES: usize = 64;

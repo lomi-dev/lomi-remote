@@ -4,7 +4,7 @@
 use super::{
     Backend, Dashboard,
     interaction::{Action, Controls},
-    safe_label, sharing, theme,
+    safe_label, theme,
 };
 use crate::diagnostics::{
     DiagnosticReport, DiagnosticReportBuilder, DiagnosticRunMode, HostAvailability,
@@ -14,8 +14,8 @@ use lomi_remote_protocol::{
     DecimalU64, MutationContext, OperationId, TerminalContext, WorkspaceId,
     ipc::{
         LocalCall, LocalLoginStatus, LocalProcessArgument, LocalProjectName, LocalResult,
-        LocalRootPath, LocalSharing, LocalShellEnvironment, LocalShellProfileRegister,
-        LocalWorkspaceDetails, LocalWorkspaceRead, LocalWorkspaceRename, LocalWorkspaceTarget,
+        LocalRootPath, LocalShellEnvironment, LocalShellProfileRegister, LocalWorkspaceDetails,
+        LocalWorkspaceRead, LocalWorkspaceRename, LocalWorkspaceTarget,
     },
     rpc::{
         BoundedList, DisplayText, HostProfile, PaneState, RpcCall, RpcResponse, RpcResult,
@@ -165,10 +165,6 @@ enum Confirmation {
     RenameWorkspace(LocalWorkspaceRename),
     StopTerminal(PaneRow),
     RemoveWorkspace(WorkspaceId),
-    ChangeSharing {
-        workspace_id: WorkspaceId,
-        share: bool,
-    },
     Service(ServiceAction),
     Logout,
 }
@@ -325,7 +321,7 @@ impl Operations {
             match self.page {
                 Some(Page::WorkspaceDetails) => self.draw_workspace_details(dashboard),
                 Some(Page::ShellProfiles) => self.draw_shell_profiles(),
-                Some(Page::Access) => self.draw_access(dashboard),
+                Some(Page::Access) => self.draw_access(),
                 Some(Page::Service) => self.draw_service(),
                 Some(Page::Doctor) => self.draw_doctor(),
                 Some(Page::Logs) => self.draw_logs(),
@@ -424,12 +420,7 @@ impl Operations {
                     &[("r", "Refresh"), ("Esc", "Back")],
                 ),
                 Some(Page::Access) => (
-                    &[
-                        ("↑/↓", "Scroll"),
-                        ("s", "Share"),
-                        ("u", "Unshare"),
-                        ("x", "Log out"),
-                    ],
+                    &[("↑/↓", "Scroll"), ("x", "Log out")],
                     &[("r", "Refresh"), ("Esc", "Back")],
                 ),
                 Some(Page::Service) => (
@@ -698,14 +689,6 @@ impl Operations {
             }
             KeyCode::Char('x') if self.page == Some(Page::Access) => {
                 self.confirmation = Some(Confirmation::Logout);
-                true
-            }
-            KeyCode::Char('s') if self.page == Some(Page::Access) => {
-                self.set_sharing_confirmation(dashboard, true);
-                true
-            }
-            KeyCode::Char('u') if self.page == Some(Page::Access) => {
-                self.set_sharing_confirmation(dashboard, false);
                 true
             }
             KeyCode::Char('i') if self.page == Some(Page::Service) => {
@@ -1413,31 +1396,6 @@ impl Operations {
         rows
     }
 
-    fn set_sharing_confirmation(&mut self, dashboard: &Dashboard, share: bool) {
-        let Some(workspace) = dashboard
-            .workspaces
-            .iter()
-            .find(|workspace| Some(workspace.workspace_id) == self.workspace_id)
-        else {
-            self.message = Some("Select a workspace first.");
-            return;
-        };
-        if (share && workspace.sharing == LocalSharing::Enabled)
-            || (!share && workspace.sharing == LocalSharing::Disabled)
-        {
-            self.message = Some(if share {
-                "This workspace is already shared."
-            } else {
-                "This workspace is already local-only."
-            });
-            return;
-        }
-        self.confirmation = Some(Confirmation::ChangeSharing {
-            workspace_id: workspace.workspace_id,
-            share,
-        });
-    }
-
     fn confirm(&mut self, backend: &mut impl Backend, dashboard: &mut Dashboard) {
         let Some(confirmation) = self.confirmation.take() else {
             return;
@@ -1492,36 +1450,6 @@ impl Operations {
                             },
                         );
                         self.refresh_removal_status(backend);
-                    }
-                }
-            }
-            Confirmation::ChangeSharing {
-                workspace_id,
-                share,
-            } => {
-                let target = LocalWorkspaceTarget {
-                    workspace_id,
-                    operator_intent: lomi_remote_protocol::rpc::Confirmed::Confirmed,
-                };
-                let call = if share {
-                    LocalCall::Share(target)
-                } else {
-                    LocalCall::Unshare(target)
-                };
-                match backend.request(call) {
-                    Ok(LocalResult::Workspace(_)) => {
-                        dashboard.refresh(backend);
-                        self.workspace_id = Some(workspace_id);
-                        self.refresh_workspace(backend);
-                        self.message = Some(if share {
-                            "Workspace sharing was enabled for the owner account."
-                        } else {
-                            "Sharing was revoked. Local workspace and terminal sessions were preserved."
-                        });
-                    }
-                    _ => {
-                        self.message =
-                            Some("Access change failed. Refresh to verify the current policy.")
                     }
                 }
             }
@@ -1872,17 +1800,7 @@ impl Operations {
         output
     }
 
-    fn draw_access(&self, dashboard: &Dashboard) -> String {
-        let sharing_state = self
-            .workspace_id
-            .map_or("No workspace selected", |workspace_id| {
-                dashboard
-                    .workspaces
-                    .iter()
-                    .find(|workspace| workspace.workspace_id == workspace_id)
-                    .map(|workspace| sharing(workspace.sharing))
-                    .unwrap_or("Unknown")
-            });
+    fn draw_access(&self) -> String {
         let current = self.access.as_ref().map_or_else(
             || "Current account access: unavailable; no access is inferred.".to_owned(),
             |snapshot| {
@@ -1898,8 +1816,7 @@ impl Operations {
             },
         );
         format!(
-            "Workspace access\n\nCurrent policy: {}\n\n{}\n\n[s] Share with the signed-in owner account\n[u] Revoke workspace sharing; local workspace and sessions remain\n[x] Log out this Host\n\nNo per-device approval is required in this owner-account mode. Revoke an individual consumer session in the account management UI. Account tokens and pairing material are never displayed.\n\n{}",
-            sharing_state,
+            "Host access\n\n{}\n\n[x] Log out this Host\n\nTo connect a phone, browser or desktop, press [i] on the dashboard (Connect a device). Account tokens and pairing codes are never displayed here.\n\n{}",
             current,
             self.message.unwrap_or("")
         )
@@ -2064,12 +1981,6 @@ impl Operations {
                     "Remove workspace registration for {}?\n\nIts terminal sessions end; project files on disk remain untouched.\n[y] Remove registration  [n/Esc] Cancel.",
                     safe_label(name)
                 )
-            }
-            Some(Confirmation::ChangeSharing { share: true, .. }) => {
-                "Share this workspace with the signed-in owner account?\n\nApproved windows can view, control, create, resize, and close shared terminals; read and edit project files; and use the workspace Git tools. Editor buffers, chat, browser panes, plugins, and AI-controlled terminals stay private. Sharing does not start a shell.\n[y] Share  [n/Esc] Keep local-only.".to_owned()
-            }
-            Some(Confirmation::ChangeSharing { share: false, .. }) => {
-                "Revoke workspace sharing?\n\nRemote access is cut off; local workspace files and sessions are preserved.\n[y] Revoke  [n/Esc] Keep shared.".to_owned()
             }
             Some(Confirmation::Service(action)) => format!(
                 "Confirm service action: {:?}\n\nThe service adapter will report its actual state after the action.\n[y] Confirm  [n/Esc] Cancel.",

@@ -465,58 +465,6 @@ fn footer_actions_open_add_search_help_and_quit_without_requests() {
 }
 
 #[test]
-fn share_footer_tracks_selected_action_and_modal_cancel_blocks_outside_clicks() {
-    let workspaces = vec![
-        workspace(1, "Local", LocalSharing::Disabled),
-        workspace(2, "Shared", LocalSharing::Enabled),
-    ];
-    for (selected, label, share) in [(0, "Share", true), (1, "Unshare", false)] {
-        let mut dashboard = Dashboard {
-            workspaces: workspaces.clone(),
-            selected,
-            ..Dashboard::default()
-        };
-        let mut backend = FakeBackend::with_workspaces(workspaces.clone());
-        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-        terminal.draw(|frame| dashboard.draw(frame)).unwrap();
-        assert!(click_text(
-            &mut dashboard,
-            &mut backend,
-            &terminal,
-            label,
-            true,
-        ));
-        let confirmation = dashboard.sharing_confirmation.as_ref().unwrap();
-        assert_eq!(confirmation.workspace_id, workspace_id(selected as u8 + 1));
-        assert_eq!(confirmation.share, share);
-
-        terminal.draw(|frame| dashboard.draw(frame)).unwrap();
-        let sidebar = dashboard.sidebar_area.get();
-        assert!(dashboard.handle_mouse(
-            mouse(
-                MouseEventKind::Down(MouseButton::Left),
-                sidebar.x.saturating_add(1),
-                sidebar.y.saturating_add(1),
-            ),
-            &mut backend,
-        ));
-        assert_eq!(dashboard.selected, selected);
-        assert!(dashboard.sharing_confirmation.is_some());
-        assert!(backend.calls.is_empty());
-        assert!(click_text(
-            &mut dashboard,
-            &mut backend,
-            &terminal,
-            "Cancel",
-            true,
-        ));
-        assert!(dashboard.sharing_confirmation.is_none());
-        assert_eq!(dashboard.selected, selected);
-        assert!(backend.calls.is_empty());
-    }
-}
-
-#[test]
 fn help_service_shortcut_works_by_click_and_keyboard_but_letters_stay_blocked() {
     let mut clicked = Dashboard::default();
     let mut click_backend = FakeBackend::default();

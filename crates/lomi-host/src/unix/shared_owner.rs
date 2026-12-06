@@ -397,15 +397,6 @@ impl SharedOwner {
         self.begin_workspace_write(operation, WorkspaceChange::UnshareAuthorized(authorization))
     }
 
-    pub(super) fn begin_chat_level<'d, 'o>(
-        &'d self,
-        operation: &'o Operation<'o>,
-        id: WorkspaceId,
-        level: lomi_remote_protocol::ipc::ChatLevel,
-    ) -> Result<WorkspaceWrite<'d, 'o>, Error> {
-        self.begin_workspace_write(operation, WorkspaceChange::ChatLevel(id, level))
-    }
-
     pub(super) fn begin_rename_project<'d, 'o>(
         &'d self,
         operation: &'o Operation<'o>,
@@ -454,7 +445,6 @@ enum WorkspaceChange {
     ShareAuthorized(LocalWorkspaceConsentAuthorized, u64),
     Unshare(WorkspaceId),
     UnshareAuthorized(LocalWorkspaceConsentAuthorized),
-    ChatLevel(WorkspaceId, lomi_remote_protocol::ipc::ChatLevel),
     Remove(WorkspaceId),
 }
 
@@ -558,6 +548,10 @@ fn current_publication_workspaces(
     };
     use lomi_remote_protocol::rpc::{PaneState, TerminalLayout};
 
+    // Every shared workspace carries the pairing access (spec §6); none without access.
+    let capabilities = super::pairing::live(store.pair_state()?)
+        .and_then(|pair| pair.outgoing)
+        .map(|access| access.capabilities().clone());
     let mut workspaces = Vec::new();
     for project in store
         .list_projects()?
@@ -621,7 +615,7 @@ fn current_publication_workspaces(
             workspace_id: project.state.context.workspace_id,
             workspace_epoch: project.state.context.workspace_epoch,
             terminals,
-            capabilities: project.chat_level.ceiling(),
+            capabilities: capabilities.clone(),
         });
     }
     Ok(PublicationWorkspaces::try_from(workspaces).ok())
@@ -681,7 +675,6 @@ impl WorkspaceWrite<'_, '_> {
                     WorkspaceChange::UnshareAuthorized(authorization) => {
                         store.unshare_if_authorized(&authorization)
                     }
-                    WorkspaceChange::ChatLevel(id, level) => store.set_chat_level(id, level),
                     WorkspaceChange::Remove(id) => store.remove_project(id),
                 };
                 if let Err(error) = result

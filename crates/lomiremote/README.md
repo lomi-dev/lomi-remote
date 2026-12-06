@@ -27,7 +27,7 @@ workspace view. The right panel has Open tabs, Logs and Settings sections.
 Open tabs describes the shared terminal projection and its pane states; private
 desktop editor, browser and chat panels are not part of that projection.
 Diagnostic logs are explicitly labeled Host-wide. Workspace settings reuse the
-existing rename, sharing and removal confirmation flows.
+existing rename and removal confirmation flows.
 The dashboard supports selection, refresh, keyboard help and q/Ctrl-C.
 `?` opens a modal shortcut reference over the current view. Close it with
 `Esc` or `?`; scrolling and resize stay inside the dialog without changing
@@ -59,15 +59,14 @@ Lomi does not change terminal or multiplexer configuration. Non-terminal
 output and Screen never receive pointer sequences. No terminal
 queries or input probes are sent.
 
-The footer shows `a Add workspace`, `s Share` for an Offline workspace and
-`s Unshare` for a shared workspace. The other workspace actions are listed
+The footer shows `a Add workspace`. The other workspace actions are listed
 in `? Shortcuts`. Adding opens a centered name field and a Select directory
 button. The directory picker supports mouse and keyboard navigation, reads
 directory entries only, and preserves the form when cancelled. Creating a
-workspace registers the existing directory without creating or moving files;
-sharing still requires separate confirmation.
-Changing sharing opens a confirmation dialog with Cancel selected. Use Tab
-or Left/Right to choose, Enter to accept the selection, or Esc to cancel.
+workspace registers the existing directory without creating or moving files.
+`i` opens Connect a device: the pairing status, `c` shows a one-time code with
+a QR code and countdown (choose view, work or full), `a` changes the access,
+`u` disconnects after a confirmation.
 Closing the dashboard restores mouse capture, raw mode, alternate screen and
 cursor state independently; it never sends a host stop command.
 Untrusted labels have control characters
@@ -94,9 +93,20 @@ Use the normal page shortcuts and press `q` or `Ctrl-C` to close the preview.
 does not install or start an OS service, enroll an account, or share a workspace;
 those actions remain unavailable. Unsupported commands return an error instead
 of reporting success.
-Workspace removal and sharing changes require `--confirm` and pass through local
+Workspace removal and `unpair` require `--confirm` and pass through local
 IPC admission. Removing a registration never requests deletion of project files.
 
+
+Device pairing connects one phone, browser or desktop to this computer:
+
+```sh
+lomiremote pair [--access view|work|full]   # code XXXX-XXXX, link and QR; waits for the other device
+lomiremote access                           # who is paired and what each side may do
+lomiremote access set view|work|full|off    # change what the paired device may do
+lomiremote unpair --confirm                 # disconnect it
+```
+
+The other device types or scans the code; the CLI has no command to enter one.
 
 Terminal commands inspect the current workspace context and domain revision
 before each explicit mutation. The configured `default` profile starts the

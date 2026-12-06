@@ -14,16 +14,16 @@ use ratatui::{
 const POPUP_MAX_WIDTH: u16 = 76;
 const POPUP_MAX_HEIGHT: u16 = 20;
 
-const WORKSPACE_SHORTCUTS: [(&str, &str); 6] = [
+const WORKSPACE_SHORTCUTS: [(&str, &str); 5] = [
     ("↑↓", "Select workspace"),
     ("/", "Search workspaces"),
     ("a", "Add workspace"),
-    ("s", "Share / unshare"),
     ("p", "Shell profiles"),
     ("r", "Refresh"),
 ];
 
-const HOST_SHORTCUTS: [(&str, &str); 6] = [
+const HOST_SHORTCUTS: [(&str, &str); 7] = [
+    ("i", "Connect a device"),
     ("o", "Service"),
     ("v", "Access"),
     ("l", "Login"),
@@ -523,7 +523,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(36, 24)).unwrap();
         terminal
             .draw(|frame| {
-                let max_scroll = draw(frame, 5, &controls);
+                let max_scroll = draw(frame, 4, &controls);
                 assert_eq!(max_scroll, 5);
             })
             .unwrap();

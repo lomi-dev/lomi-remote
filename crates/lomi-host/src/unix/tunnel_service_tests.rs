@@ -2,16 +2,17 @@
 //! real device core. The test plays the uplink thread: it feeds the engine, applies what the
 //! service workers pushed through the `Handle`, and relays bytes to the device core.
 use super::*;
-use lomi_host_http::uplink::tunnels::{
-    DeviceEntry, DeviceEvent, Engine, Out, Policy, testing::Scripted,
-};
-use lomi_host_store::{DeviceGrant, HostStore, Limits, OperationBinding, ProjectRecord};
+use lomi_host_http::uplink::tunnels::{DeviceEvent, Engine, Out, Policy, testing::Scripted};
+use lomi_host_store::{HostStore, Limits, OperationBinding, PairState, ProjectRecord};
 use lomi_remote_core::{
     bridge,
     frame::{Direction, Frame, MAX_FRAME_BYTES, decode_frame, encode_frame},
     tunnel::{hex, unhex},
 };
-use lomi_remote_crypto::{Identity, Permissions, Role};
+use lomi_remote_crypto::{
+    Identity, Role,
+    pairing::{NONE, PairKey},
+};
 use lomi_remote_protocol::{
     ipc::{ChatLevel, LocalAuthConfiguration, LocalAuthProvider, LocalFileAcknowledgement},
     rpc::{PaneState, TerminalLayout, TerminalPane, TerminalTab},
@@ -32,6 +33,9 @@ const WALL0: u64 = 1_794_999_000_000;
 const ACCOUNT: [u8; 16] = [0xa1; 16];
 const HOST_ID: [u8; 16] = [0xb2; 16];
 const WAIT: Duration = Duration::from_secs(120);
+const PAIR_ID: [u8; 16] = [0x61; 16];
+/// The partner device's id; its key is the fixture's `partner`.
+const DEVICE_ID: [u8; 16] = [0xc4; 16];
 
 struct TestDirectory(PathBuf);
 impl TestDirectory {
@@ -118,9 +122,12 @@ fn vector(name: &str) -> Vec<u8> {
 /// One device with its own tunnel and engine; engines share the coordinator.
 struct Rig {
     link: u32,
+    directory: u32,
     tunnel: u32,
     device: Identity,
     device_id: [u8; 16],
+    /// The pair the relay attests for this device's circuits.
+    pair: Option<[u8; 16]>,
     engine: Engine,
     log: Vec<Rec>,
     /// The stream whose credit the Host never sees again (0: none).
@@ -129,6 +136,7 @@ struct Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         bridge::free(self.tunnel);
+        bridge::free(self.directory);
         bridge::free(self.link);
     }
 }
@@ -144,14 +152,16 @@ fn at(mut v: Value) -> Value {
 }
 impl Rig {
     fn new(fx: &Fx, device: Identity, device_id: [u8; 16]) -> Self {
-        Self::with_consent(fx, device, device_id, None)
+        Self::build(fx, device, device_id, Some(PAIR_ID), None)
     }
-    /// With a consent, it is the engine's policy and the service's source of control prompts.
-    fn with_consent(
+    /// With a `Pairing`, it is the engine's policy (and gets the engine's inbox for its
+    /// commands); without, every circuit is welcomed and the service's own checks decide.
+    fn build(
         fx: &Fx,
         device: Identity,
         device_id: [u8; 16],
-        consent: Option<DeviceConsent>,
+        pair: Option<[u8; 16]>,
+        pairing: Option<&Pairing>,
     ) -> Self {
         let host = Identity::import_secret_seed_blob(
             &fx.host.export_secret_seed_blob().unwrap(),
@@ -178,10 +188,10 @@ impl Rig {
             &vector("ready-device"),
         );
         let inbox = Handle::new(|| {});
-        let policy: Box<dyn Policy> = match &consent {
-            Some(c) => {
-                c.set_handle(inbox.clone());
-                c.policy()
+        let policy: Box<dyn Policy> = match pairing {
+            Some(p) => {
+                p.set_handle(inbox.clone());
+                p.policy()
             }
             None => Box::new(Scripted::default()),
         };
@@ -196,7 +206,6 @@ impl Rig {
             service_for_test(
                 Arc::downgrade(&fx.coordinator),
                 inbox.clone(),
-                consent,
                 stalled.clone(),
             ),
             inbox,
@@ -246,9 +255,11 @@ impl Rig {
         ));
         Self {
             link,
+            directory,
             tunnel,
             device,
             device_id,
+            pair,
             engine,
             log: Vec::new(),
             stalled,
@@ -308,6 +319,7 @@ impl Rig {
                         "attestation": {
                             "fingerprint": hex(&self.device.public_bundle().bundle.fingerprint().unwrap()),
                             "authEpoch": "1", "expiresAt": now() + 3_600_000,
+                            "pairId": self.pair.as_ref().map(dashed),
                         },
                     },
                 });
@@ -462,8 +474,8 @@ struct Fx {
     _dir: TestDirectory,
     coordinator: Arc<Coordinator>,
     host: Identity,
-    /// `[observe-only, control]`
-    devices: [Option<Identity>; 2],
+    /// The paired device; its access is the store's pair record (`set_access`).
+    partner: Identity,
     a: ProjectRecord,
     b: ProjectRecord,
     terminal: Option<TerminalContext>,
@@ -570,25 +582,45 @@ fn seed_terminal(
     terminal
 }
 
-fn grant(device: &Identity, device_id: [u8; 16], ceiling: Permissions) -> DeviceGrant {
-    DeviceGrant {
-        device_key: device.public_bundle().bundle.fingerprint().unwrap(),
+fn peer(slot: PairSlot, kind: PairMemberKind, name: &str) -> PairPeer {
+    PairPeer {
+        slot,
+        kind,
+        name: DeviceDisplayName::try_from(name.to_owned()).unwrap(),
+        last_seen_at: None,
+    }
+}
+fn access(preset: AccessPreset) -> PairAccess {
+    PairAccess::preset(preset).unwrap()
+}
+/// The pair record of a verified pairing: this Host shares with `partner` at `preset`.
+fn pair_state(partner: &Identity, preset: Option<AccessPreset>) -> PairState {
+    PairState {
+        pair_id: PairId::from_bytes(PAIR_ID).unwrap(),
         account_id: ACCOUNT,
-        device_id,
-        device_name: "Phone".into(),
-        device_kind: "mobile".into(),
-        ceiling,
-        granted_at: now(),
-        authorization_expires_at: now() + 3_600_000,
-        authorization_epoch: 1,
-        server_confirmed_at: now(),
-        control_confirmed_at: (ceiling == Permissions::Control).then(now),
+        epoch: 1,
+        created_at: now(),
+        me: peer(PairSlot::CREATOR, PairMemberKind::Desktop, "Mac"),
+        partner: peer(PairSlot::REDEEMER, PairMemberKind::Mobile, "Phone"),
+        partner_device_id: Some(DeviceId::from_bytes(DEVICE_ID).unwrap()),
+        partner_device_fingerprint: Some(partner.public_bundle().bundle.fingerprint().unwrap()),
+        partner_host_fingerprint: None,
+        own_device_fingerprint: None,
+        check: None,
+        outgoing: preset.map(access),
+        incoming: None,
+        version: 1,
+        mirror_pending: false,
     }
 }
 
 impl Fx {
     /// `pty`: also run a terminal session (needs the native PTY, so Linux only).
     fn new(pty: bool) -> Self {
+        Self::build(pty, false)
+    }
+    /// `embedded`: the Host runs inside the desktop (its `workspace.open` asks the app).
+    fn build(pty: bool, embedded: bool) -> Self {
         let dir = TestDirectory::new();
         let mut store = HostStore::open(&dir.0.join("host.sqlite3"), Limits::default()).unwrap();
         store
@@ -622,13 +654,9 @@ impl Fx {
         let b = store
             .add_project(&other_root, "secret".to_owned().try_into().unwrap())
             .unwrap();
-        let observe = Identity::generate(ACCOUNT, [0xc3; 16], Role::Device, 1).unwrap();
-        let control = Identity::generate(ACCOUNT, [0xc4; 16], Role::Device, 1).unwrap();
+        let partner = Identity::generate(ACCOUNT, DEVICE_ID, Role::Device, 1).unwrap();
         store
-            .upsert_grant(&grant(&observe, [0xc3; 16], Permissions::Observe))
-            .unwrap();
-        store
-            .upsert_grant(&grant(&control, [0xc4; 16], Permissions::Control))
+            .save_pair_state(&pair_state(&partner, Some(AccessPreset::Full)))
             .unwrap();
         let a = store.workspace(a.state.context.workspace_id).unwrap();
         // Sharing and the chat level moved the workspace epoch after the session was seeded; a
@@ -650,6 +678,7 @@ impl Fx {
         let mut coordinator =
             Coordinator::with_terminals(store, Arc::new(AtomicBool::new(false)), Arc::new(service))
                 .unwrap();
+        coordinator.embedded = embedded;
         coordinator.chat = remote_chat::Chat::with_resolver(dir.0.join("chat"), move |cli| {
             (cli == "claude").then(|| claude.clone())
         });
@@ -657,24 +686,61 @@ impl Fx {
             _dir: dir,
             coordinator: Arc::new(coordinator),
             host: Identity::generate(ACCOUNT, HOST_ID, Role::Host, 1).unwrap(),
-            devices: [Some(observe), Some(control)],
+            partner,
             a,
             b,
             terminal,
             root,
         }
     }
-    fn observer(&mut self) -> Rig {
-        let device = self.devices[0].take().unwrap();
-        let mut rig = Rig::new(self, device, [0xc3; 16]);
+    /// The pair's one access (all of the partner's tunnels follow it at once); `None`: off.
+    fn set_access(&self, preset: Option<AccessPreset>) {
+        self.set_pair_access(preset.map(access));
+    }
+    fn set_pair_access(&self, outgoing: Option<PairAccess>) {
+        self.store(|s| {
+            let mut pair = s.pair_state().unwrap().expect("the fixture is paired");
+            pair.outgoing = outgoing;
+            pair.version += 1;
+            s.save_pair_state(&pair).unwrap();
+        });
+        pairing::REVISION.fetch_add(1, Ordering::AcqRel);
+    }
+    fn partner_identity(&self) -> Identity {
+        Identity::import_secret_seed_blob(
+            &self.partner.export_secret_seed_blob().unwrap(),
+            &self.partner.public_bundle(),
+        )
+        .unwrap()
+    }
+    fn partner_rig(&self, preset: AccessPreset) -> Rig {
+        self.set_access(Some(preset));
+        let mut rig = Rig::new(self, self.partner_identity(), DEVICE_ID);
         rig.start();
         rig
     }
+    /// The partner at `view`. The pair has one access, so a rig made later at another preset
+    /// changes it for the rigs made before.
+    fn observer(&mut self) -> Rig {
+        self.partner_rig(AccessPreset::View)
+    }
+    /// The partner at `full`.
     fn controller(&mut self) -> Rig {
-        let device = self.devices[1].take().unwrap();
-        let mut rig = Rig::new(self, device, [0xc4; 16]);
-        rig.start();
-        rig
+        self.partner_rig(AccessPreset::Full)
+    }
+    /// A `Pairing` on the coordinator whose server is the returned fake.
+    fn install_pairing(&self) -> (Pairing, Arc<FakeApi>) {
+        let api = Arc::new(FakeApi::default());
+        let host_fp = self.host.public_bundle().bundle.fingerprint().unwrap();
+        let pairing = Pairing::new(
+            self.coordinator.owner.store_handle(),
+            ACCOUNT,
+            host_fp,
+            api.clone(),
+            Arc::new(now),
+        );
+        *self.coordinator.pairing.lock().unwrap() = Some(pairing.clone());
+        (pairing, api)
     }
     fn ws(&self) -> WorkspaceId {
         self.a.state.context.workspace_id
@@ -760,7 +826,7 @@ fn directory_is_the_first_message_lists_only_shared_workspaces_and_follows_chang
         fx.a.state.context.runtime_generation
     );
     assert_eq!(ws.context.grant_revision, fx.a.state.context.grant_revision);
-    // an observe-only device does not get the control capabilities
+    // a device at `view` does not get the control capabilities
     assert!(ws.capabilities.contains(Capability::TerminalObserve));
     assert!(!ws.capabilities.contains(Capability::TerminalControl));
     assert_eq!(ws.terminals.len(), usize::from(pty));
@@ -784,17 +850,18 @@ fn directory_is_the_first_message_lists_only_shared_workspaces_and_follows_chang
         s.share(b, fence).unwrap();
         s.unshare(fx.ws()).unwrap();
     });
-    rig.wait("directory changes", |r| r.messages(2).len() >= 3);
+    rig.wait("directory changes", |r| r.messages(2).len() >= 4);
+    // snapshot, then the access, then the changes
     let changes: Vec<_> = rig
         .messages(2)
         .iter()
-        .skip(1)
+        .skip(2)
         .map(|m| match DirectoryMessage::decode(m).unwrap() {
             DirectoryMessage::Change(c) => c,
             other => panic!("{other:?}"),
         })
         .collect();
-    assert_eq!(changes.iter().map(|c| c.seq).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(changes.iter().map(|c| c.seq).collect::<Vec<_>>(), [2, 3]);
     assert!(
         changes
             .iter()
@@ -819,7 +886,7 @@ fn directory_lists_chat_sessions_and_follows_their_state_without_content() {
         "#!/bin/sh\nread -r init\nwhile read -r line; do case \"$line\" in *'\"type\":\"user\"'*) [ -f \"$(dirname \"$0\")/fail\" ] && exit 3; sleep 2; printf '%s\\n' '{\"type\":\"result\",\"result\":\"done\"}' ;; esac; done\n",
     )
     .unwrap();
-    let mut obs = fx.observer();
+    let mut obs = fx.controller();
     let mut ctl = fx.controller();
     let ws = fx.ws();
     let chats =
@@ -925,29 +992,34 @@ fn directory_lists_chat_sessions_and_follows_their_state_without_content() {
     obs.wait("the thread is gone", |r| chats(r).is_empty());
 }
 
-/// Chat switched off for the workspace: the directory lists no chat session.
+/// Without `chat.read` in the access the directory lists no chat session.
 #[test]
-fn directory_lists_no_chats_when_chat_is_off() {
+fn directory_lists_no_chats_without_the_chat_read_capability() {
     let mut fx = Fx::new(false);
     let mut ctl = fx.controller();
     let ws = fx.ws();
-    let created = ctl.request(
-        0,
-        "create",
-        Some(&ws),
-        json!({"method": "chat.thread.create", "params": {
-            "operationId": uuid::Uuid::new_v4().to_string(), "providerId": "claude", "model": "m",
-            "effort": null, "permissions": "read-only", "workspaceMode": "project", "title": "x"}}),
-    );
-    assert_eq!(created["type"], "result", "{created}");
-    fx.store(|s| s.set_chat_level(ws, ChatLevel::Off).unwrap());
-    let mut obs = fx.observer();
+    new_thread(&mut ctl, &ws);
+    let files_only =
+        CapabilitySet::try_from(vec![Capability::WorkspaceRead, Capability::FilesRead]).unwrap();
+    fx.set_pair_access(Some(PairAccess::custom(files_only).unwrap()));
+    let mut obs = Rig::new(&fx, fx.partner_identity(), DEVICE_ID);
+    obs.start();
     obs.wait("directory snapshot", |r| !r.messages(2).is_empty());
     let first = obs.messages(2).remove(0);
     let DirectoryMessage::Snapshot(snapshot) = DirectoryMessage::decode(&first).unwrap() else {
         panic!("not a snapshot");
     };
+    assert_eq!(snapshot.workspaces.len(), 1);
     assert!(snapshot.workspaces.iter().all(|w| w.chats.is_empty()));
+    // with `chat.read` (the view preset) the thread is listed
+    fx.set_access(Some(AccessPreset::View));
+    obs.wait("the thread", |r| {
+        directory(r).iter().any(|m| match m {
+            DirectoryMessage::Change(c) => matches!(&c.change,
+                DirectoryChange::Workspace(w) if w.id == ws && w.chats.len() == 1),
+            _ => false,
+        })
+    });
 }
 
 /// A viewer that only reads the metadata and closes the stream (the mobile app does) must not
@@ -975,7 +1047,7 @@ fn closing_a_terminal_stream_early_keeps_the_tunnel() {
     );
     std::thread::sleep(Duration::from_secs(2));
     ctl.op("tunnel.closeStream", json!({"stream": s}), &[]);
-    let mut observer = fx.observer();
+    let mut observer = fx.controller();
     for (n, full) in [false, true].into_iter().enumerate() {
         let rig = if full { &mut ctl } else { &mut observer };
         let s = rig.open("terminal", open.clone());
@@ -1220,72 +1292,6 @@ fn rpc_files_read_ok_and_unshared_workspace_refused() {
 }
 
 #[test]
-fn control_is_refused_at_read_until_the_owner_approves_the_code() {
-    let mut fx = Fx::new(false);
-    let device = fx.devices[1].take().unwrap();
-    let key = device.public_bundle().bundle.fingerprint().unwrap();
-    // A device the Host has not seen: D5 variant 2 stores it at Read, control unconfirmed.
-    fx.store(|s| s.revoke(&key).unwrap());
-    let store = fx.coordinator.owner.store_handle();
-    let consent = DeviceConsent::new(store, ACCOUNT, Mode::Auto);
-    consent.roster().apply(&DeviceEvent::Ready {
-        host_access_epoch: 2,
-        runtime_generation: 3,
-        devices: Some(vec![DeviceEntry {
-            device_id: [0xc4; 16],
-            fingerprint: key,
-            client_class: None,
-            auth_epoch: 1,
-            expires_at: now() + 3_600_000,
-        }]),
-    });
-    let mut rig = Rig::with_consent(&fx, device, [0xc4; 16], Some(consent.clone()));
-    rig.start();
-    let ws = fx.ws();
-    let create = |id: &str| {
-        json!({"method": "chat.thread.create", "params": {
-            "operationId": uuid::Uuid::new_v4().to_string(), "providerId": "claude", "model": "m",
-            "effort": null, "permissions": "read-only", "workspaceMode": "project", "title": id}})
-    };
-    // Read already works.
-    let providers = rig.request(
-        0,
-        "providers",
-        Some(&ws),
-        json!({"method": "chat.providers", "params": {}}),
-    );
-    assert_eq!(providers["type"], "result", "{providers}");
-    // A mutation is refused and puts the code in front of the owner.
-    let refused = rig.request(0, "before", Some(&ws), create("a"));
-    assert_eq!(error_code(&refused), "SCOPE_DENIED", "{refused}");
-    let pending = consent.pending();
-    assert_eq!(pending.len(), 1, "{pending:?}");
-    // The device is told too, and shows its own copy of the code the owner has to type.
-    rig.wait("controlPending", |r| !r.events("controlPending").is_empty());
-    assert_eq!(
-        rig.events("controlPending")[0]["code"].as_str(),
-        Some(pending[0].code.as_str())
-    );
-    assert!(!consent.approve("not-it"));
-    assert!(consent.approve(&pending[0].code));
-    rig.settle(Vec::new());
-    // The grant now records the confirmation, and the live tunnel is at Control.
-    assert!(fx.store(|s| {
-        s.get_grant(&key)
-            .unwrap()
-            .unwrap()
-            .control_confirmed_at
-            .is_some()
-    }));
-    // Refused actions force an owner read once a second: one right after is still refused.
-    let early = rig.request(0, "early", Some(&ws), create("b"));
-    assert_eq!(early["type"], "error", "{early}");
-    std::thread::sleep(PROMPT_EVERY);
-    let allowed = rig.request(0, "after", Some(&ws), create("b"));
-    assert_eq!(allowed["type"], "result", "{allowed}");
-}
-
-#[test]
 fn files_watch_stream_reports_an_invalidation() {
     let mut fx = Fx::new(false);
     let mut ctl = fx.controller();
@@ -1466,9 +1472,9 @@ fn a_client_uploads_an_attachment_and_it_reaches_the_thread() {
 fn a_read_only_device_cannot_upload() {
     let mut fx = Fx::new(false);
     let mut ctl = fx.controller();
-    let mut observer = fx.observer();
     let ws = fx.ws();
     let thread = new_thread(&mut ctl, &ws);
+    let mut observer = fx.observer();
     let refused = observer.begin_upload(&ws, "up1", &thread, 100);
     assert_eq!(error_code(&refused), "SCOPE_DENIED", "{refused}");
     // nothing was announced, so a stream for that id finds nothing either
@@ -1557,13 +1563,828 @@ fn a_stream_for_an_unshared_workspace_is_refused_for_every_kind() {
     assert_eq!(ctl.reset_code(chat), Some(u64::from(RESET_UNSHARED)));
 }
 
-// ---- owner-local devices.* calls (P3a.12) -----------------------------------------------------
+// ---- device pairing: access, admission, `workspace.recent/open`, the pairing flow -------------
 
-use lomi_remote_protocol::ipc::{
-    LocalCall, LocalDeviceApprove, LocalDeviceMode, LocalDeviceModeState, LocalDeviceNoticeKind,
-    LocalDeviceReason, LocalDeviceRevoke, LocalDeviceTarget, LocalDeviceText, LocalDevices,
-    LocalError, LocalResult,
+use lomi_remote_protocol::{
+    DecimalU64, LocalHostEvent, LocalPairAccessSet, LocalPairCodeCreate, PAIR_CODE_TTL_MS,
+    PairAccessPutParams, PairAccessPutResult, PairCodeCancelResult, PairCodeCreateParams,
+    PairCodeCreateResult, PairDeleteResult, PairGetResult,
+    ipc::{LocalCall, LocalChatLevelSet, LocalError, LocalResult},
 };
+
+/// The pairing server: records the calls the Host makes and answers them.
+#[derive(Default)]
+struct FakeApi {
+    calls: Mutex<Vec<&'static str>>,
+    created: Mutex<Option<PairCodeCreateParams>>,
+    puts: Mutex<Vec<PairAccessPutParams>>,
+}
+impl FakeApi {
+    fn note(&self, call: &'static str) {
+        self.calls.lock().unwrap().push(call);
+    }
+    fn count(&self, call: &str) -> usize {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| **c == call)
+            .count()
+    }
+}
+impl pairing::PairApi for FakeApi {
+    fn code_create(
+        &self,
+        p: &PairCodeCreateParams,
+    ) -> Result<PairCodeCreateResult, pairing::ApiError> {
+        self.note("code_create");
+        *self.created.lock().unwrap() = Some(p.clone());
+        Ok(PairCodeCreateResult {
+            expires_at: DecimalU64(now() + PAIR_CODE_TTL_MS),
+        })
+    }
+    fn code_cancel(&self) -> Result<PairCodeCancelResult, pairing::ApiError> {
+        self.note("code_cancel");
+        Ok(PairCodeCancelResult { cancelled: true })
+    }
+    fn get(&self) -> Result<PairGetResult, pairing::ApiError> {
+        self.note("get");
+        Err(pairing::ApiError::Unavailable)
+    }
+    fn access_put(
+        &self,
+        p: &PairAccessPutParams,
+    ) -> Result<PairAccessPutResult, pairing::ApiError> {
+        self.note("access_put");
+        self.puts.lock().unwrap().push(p.clone());
+        Ok(PairAccessPutResult {
+            epoch: DecimalU64(2),
+            access: None,
+        })
+    }
+    fn delete(&self) -> Result<PairDeleteResult, pairing::ApiError> {
+        self.note("delete");
+        Ok(PairDeleteResult { revoked: true })
+    }
+}
+
+/// Polls `done` for up to 10 seconds.
+fn eventually(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+/// A relay feed event, decoded as the uplink does.
+fn feed(name: &str, data: Value) -> DeviceEvent {
+    let Value::Object(data) = data else {
+        panic!("event data")
+    };
+    DeviceEvent::from_event(name, &data).unwrap_or_else(|| panic!("{name} does not decode"))
+}
+/// READY of the relay link the rig's tunnels are bound to (`hostAccessEpoch` 2, generation 3).
+fn ready() -> DeviceEvent {
+    DeviceEvent::Ready {
+        host_access_epoch: 2,
+        runtime_generation: 3,
+        devices: None,
+    }
+}
+fn outcome(answer: &Value) -> String {
+    match answer["type"].as_str() {
+        Some("error") => error_code(answer),
+        _ => "OK".to_owned(),
+    }
+}
+fn directory(rig: &Rig) -> Vec<DirectoryMessage> {
+    rig.messages(2)
+        .iter()
+        .map(|m| DirectoryMessage::decode(m).unwrap())
+        .collect()
+}
+
+#[test]
+fn only_the_partner_attested_for_the_pair_is_admitted_and_access_off_closes_it() {
+    let fx = Fx::new(false);
+    let (pairing, api) = fx.install_pairing();
+    pairing.roster().apply(&ready());
+    let stranger = Identity::generate(ACCOUNT, [0xd5; 16], Role::Device, 1).unwrap();
+    let cases = [
+        (
+            "a device that is not the partner",
+            Some(stranger),
+            Some(PAIR_ID),
+        ),
+        ("a circuit attested for no pair", None, None),
+        (
+            "a circuit attested for another pair",
+            None,
+            Some([0x62; 16]),
+        ),
+    ];
+    for (what, device, pair) in cases {
+        let id = if device.is_some() {
+            [0xd5; 16]
+        } else {
+            DEVICE_ID
+        };
+        let device = device.unwrap_or_else(|| fx.partner_identity());
+        let mut rig = Rig::build(&fx, device, id, pair, Some(&pairing));
+        rig.start();
+        assert_eq!(rig.engine.len(), 0, "{what} is refused");
+    }
+    let mut rig = Rig::build(
+        &fx,
+        fx.partner_identity(),
+        DEVICE_ID,
+        Some(PAIR_ID),
+        Some(&pairing),
+    );
+    rig.start();
+    assert_eq!(rig.engine.len(), 1, "the partner is admitted");
+
+    // access off: the Host closes the partner's tunnel at once (`Command::CloseDevice`), keeps
+    // the pair, and mirrors the change to the server
+    pairing
+        .access_set(LocalPairAccessSet {
+            access: None,
+            operator_intent: Confirmed::Confirmed,
+        })
+        .unwrap();
+    rig.settle(Vec::new());
+    assert_eq!(rig.engine.len(), 0, "access off closes the tunnel");
+    let pair = fx
+        .store(|s| s.pair_state().unwrap())
+        .expect("the pair stays");
+    assert!(pair.outgoing.is_none());
+    eventually("the mirror", || api.count("access_put") == 1);
+    assert!(api.puts.lock().unwrap()[0].access.is_none());
+    let mut again = Rig::build(
+        &fx,
+        fx.partner_identity(),
+        DEVICE_ID,
+        Some(PAIR_ID),
+        Some(&pairing),
+    );
+    again.start();
+    assert_eq!(again.engine.len(), 0, "no access, no admission");
+
+    // access back on: admitted again
+    pairing
+        .access_set(LocalPairAccessSet {
+            access: Some(access(AccessPreset::View)),
+            operator_intent: Confirmed::Confirmed,
+        })
+        .unwrap();
+    let mut back = Rig::build(
+        &fx,
+        fx.partner_identity(),
+        DEVICE_ID,
+        Some(PAIR_ID),
+        Some(&pairing),
+    );
+    back.start();
+    assert_eq!(back.engine.len(), 1);
+}
+
+#[test]
+fn the_service_refuses_a_device_the_pair_does_not_name() {
+    let fx = Fx::new(false);
+    let stranger = Identity::generate(ACCOUNT, [0xd5; 16], Role::Device, 1).unwrap();
+    let cases = [
+        ("not the partner", Some(stranger), Some(PAIR_ID)),
+        ("no pair attested", None, None),
+        ("another pair attested", None, Some([0x62; 16])),
+    ];
+    for (what, device, pair) in cases {
+        let id = if device.is_some() {
+            [0xd5; 16]
+        } else {
+            DEVICE_ID
+        };
+        let device = device.unwrap_or_else(|| fx.partner_identity());
+        let mut rig = Rig::build(&fx, device, id, pair, None);
+        rig.start();
+        let reply = rig.request(
+            0,
+            "providers",
+            Some(&fx.ws()),
+            json!({"method": "chat.providers", "params": {}}),
+        );
+        assert_eq!(error_code(&reply), "AUTH_REQUIRED", "{what}: {reply}");
+    }
+    // access off and the pair gone are refused the same way
+    let mut rig = Rig::new(&fx, fx.partner_identity(), DEVICE_ID);
+    rig.start();
+    let providers = json!({"method": "chat.providers", "params": {}});
+    assert_eq!(
+        rig.request(0, "on", Some(&fx.ws()), providers.clone())["type"],
+        "result"
+    );
+    fx.set_access(None);
+    let off = rig.request(0, "off", Some(&fx.ws()), providers.clone());
+    assert_eq!(error_code(&off), "AUTH_REQUIRED", "{off}");
+    fx.set_access(Some(AccessPreset::Work));
+    assert_eq!(
+        rig.request(0, "on-again", Some(&fx.ws()), providers.clone())["type"],
+        "result"
+    );
+    fx.store(|s| s.clear_pair_state().unwrap());
+    pairing::REVISION.fetch_add(1, Ordering::AcqRel);
+    let gone = rig.request(0, "gone", Some(&fx.ws()), providers);
+    assert_eq!(error_code(&gone), "AUTH_REQUIRED", "{gone}");
+}
+
+#[test]
+fn an_open_stream_is_reset_when_the_access_goes_off() {
+    let mut fx = Fx::new(false);
+    let mut rig = fx.controller();
+    let root = String::from(EntryId::from_bytes(fx.ws().to_bytes()).unwrap());
+    let s = rig.open(
+        "files.watch",
+        json!({"workspaceId": String::from(fx.ws()), "path": root}),
+    );
+    rig.wait("the watch", |r| !r.json_of(s, "ack").is_empty());
+    fx.set_access(None);
+    rig.wait("reset", |r| r.reset_code(s).is_some());
+    assert_eq!(rig.reset_code(s), Some(u64::from(RESET_REVOKED)));
+}
+
+#[test]
+fn the_view_preset_reads_work_writes_and_full_reaches_the_network() {
+    let mut fx = Fx::new(false);
+    git_fixture(&fx);
+    let (ws, ctx) = (fx.ws(), ctx_of(&fx));
+    let mut rig = fx.controller();
+    // what the calls below need, read at the full preset
+    let thread = new_thread(&mut rig, &ws);
+    let repos = rig.request(
+        0,
+        "repos",
+        None,
+        json!({"method": "git.repositories", "params": {"context": ctx}}),
+    );
+    let repo = result_of(&repos)["repositories"][0]["repositoryId"].clone();
+    let status = rig.request(
+        0,
+        "status",
+        None,
+        json!({"method": "git.status", "params": {
+            "context": ctx, "repositoryId": repo, "stateToken": null, "cursor": null, "limit": 50}}),
+    );
+    let state = result_of(&status).clone();
+    let stat = rig.request(
+        0,
+        "stat",
+        None,
+        json!({"method": "files.stat", "params": {
+            "context": ctx, "entryId": root_id(&fx), "fileRevision": null}}),
+    );
+    let revision = result_of(&stat)["fileRevision"].clone();
+    let domain = fx.a.state.domain_revision.0.to_string();
+    let mutation = || json!({"operationId": op_id(), "context": ctx});
+    let write = |what: &str| -> Value {
+        match what {
+            "files.create" => json!({"method": what, "params": {
+                "mutation": mutation(), "parentEntryId": root_id(&fx),
+                "parentRevision": revision, "name": "made.txt", "destination": "absent"}}),
+            "git.commit" => json!({"method": what, "params": {
+                "mutation": mutation(), "repositoryId": repo,
+                "expected": {"head": state["head"], "index": state["index"]}, "message": "msg"}}),
+            "chat.send" => json!({"method": what, "params": {
+                "operationId": op_id(), "threadId": thread["threadId"],
+                "expectedRevision": thread["revision"], "text": "hi", "attachments": []}}),
+            "terminal.create" => json!({"method": what, "params": {
+                "mutation": {"operationId": op_id(), "context": ctx, "expectedRevision": domain},
+                "tabName": "second", "profileId": "default"}}),
+            "git.push" | "git.fetch" => json!({"method": what, "params": {
+                "mutation": mutation(), "repositoryId": repo, "remoteId": "origin",
+                "refId": "main", "expectedRefs": state["stateToken"]}}),
+            other => panic!("{other}"),
+        }
+    };
+    let ask =
+        |rig: &mut Rig, what: &str| outcome(&rig.request(0, &op_id(), Some(&ws), write(what)));
+    let writes = [
+        "files.create",
+        "git.commit",
+        "chat.send",
+        "terminal.create",
+        "git.push",
+        "git.fetch",
+    ];
+
+    // view: reads work, every write is SCOPE_DENIED
+    fx.set_access(Some(AccessPreset::View));
+    entry_named(&mut rig, &fx, "hello.txt");
+    for what in writes {
+        assert_eq!(ask(&mut rig, what), "SCOPE_DENIED", "{what} at view");
+    }
+    assert!(!fx.root.join("made.txt").exists());
+
+    // work: local writes pass, the network does not
+    fx.set_access(Some(AccessPreset::Work));
+    assert_eq!(ask(&mut rig, "files.create"), "OK");
+    assert!(fx.root.join("made.txt").exists());
+    assert_eq!(ask(&mut rig, "chat.send"), "OK");
+    let committed = ask(&mut rig, "git.commit");
+    assert!(
+        !["SCOPE_DENIED", "INVALID_ARGUMENT"].contains(&committed.as_str()),
+        "git.commit at work: {committed}"
+    );
+    for what in ["git.push", "git.fetch"] {
+        assert_eq!(ask(&mut rig, what), "SCOPE_DENIED", "{what} at work");
+    }
+
+    // full: push and fetch reach the repository code (which has no remote to talk to)
+    fx.set_access(Some(AccessPreset::Full));
+    for what in ["git.push", "git.fetch"] {
+        let got = ask(&mut rig, what);
+        assert!(
+            !["SCOPE_DENIED", "INVALID_ARGUMENT"].contains(&got.as_str()),
+            "{what} at full: {got}"
+        );
+    }
+}
+
+#[test]
+fn the_directory_sends_the_access_after_the_snapshot_and_follows_its_changes() {
+    let mut fx = Fx::new(false);
+    let mut rig = fx.observer();
+    rig.wait("snapshot and access", |r| r.messages(2).len() >= 2);
+    let first = directory(&rig);
+    assert!(
+        matches!(first[0], DirectoryMessage::Snapshot(_)),
+        "{first:?}"
+    );
+    let DirectoryMessage::AccessChanged(view) = &first[1] else {
+        panic!("access.changed follows the snapshot: {first:?}")
+    };
+    assert_eq!((view.seq, &view.access), (1, &access(AccessPreset::View)));
+
+    // the access changes in the store: a new access.changed, then the workspace with the
+    // capabilities it now has
+    fx.set_access(Some(AccessPreset::Work));
+    let index_of =
+        |rig: &Rig, f: &dyn Fn(&DirectoryMessage) -> bool| directory(rig).iter().position(f);
+    let is_work = |m: &DirectoryMessage| matches!(m, DirectoryMessage::AccessChanged(a) if a.access == access(AccessPreset::Work));
+    let writable = |m: &DirectoryMessage| {
+        matches!(m, DirectoryMessage::Change(c) if matches!(&c.change,
+            DirectoryChange::Workspace(w) if w.id == fx.ws()
+                && w.capabilities.contains(Capability::FilesWrite)))
+    };
+    rig.wait("the work access and workspace", |r| {
+        index_of(r, &is_work).is_some() && index_of(r, &writable).is_some()
+    });
+    assert!(
+        index_of(&rig, &is_work) < index_of(&rig, &writable),
+        "the access comes first"
+    );
+    // the same access is not sent twice
+    let count = |rig: &Rig| directory(rig).iter().filter(|m| is_work(m)).count();
+    assert_eq!(count(&rig), 1);
+    let seqs: Vec<u64> = directory(&rig)
+        .iter()
+        .map(|m| match m {
+            DirectoryMessage::Snapshot(s) => s.seq,
+            DirectoryMessage::Change(c) => c.seq,
+            DirectoryMessage::AccessChanged(a) => a.seq,
+        })
+        .collect();
+    assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "{seqs:?}");
+}
+
+fn recent_ids(fx: &Fx) -> Vec<(String, [u8; 16])> {
+    fx.store(|s| s.list_recent().unwrap())
+        .into_iter()
+        .map(|e| (e.name, e.recent_id))
+        .collect()
+}
+fn recent_id(fx: &Fx, name: &str) -> String {
+    let (_, id) = recent_ids(fx)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| panic!("no recent {name}"));
+    dashed(&id)
+}
+fn recent_open(rig: &mut Rig, id: &str, recent_id: &str) -> Value {
+    rig.request(
+        0,
+        id,
+        None,
+        json!({"method": "workspace.open", "params": {"recentId": recent_id}}),
+    )
+}
+fn new_folder(fx: &Fx, name: &str) -> PathBuf {
+    let path = fx._dir.0.join(name);
+    fs::create_dir(&path).unwrap();
+    path
+}
+
+#[test]
+fn workspace_recent_and_open_need_the_open_capability() {
+    let mut fx = Fx::new(false);
+    fx.install_pairing();
+    fx.coordinator.record_recent(&fx.root, "app");
+    let mut rig = fx.observer();
+    let list = rig.request(
+        0,
+        "recent",
+        None,
+        json!({"method": "workspace.recent", "params": {}}),
+    );
+    assert_eq!(error_code(&list), "SCOPE_DENIED", "{list}");
+    let id = recent_id(&fx, "app");
+    assert_eq!(
+        error_code(&recent_open(&mut rig, "open", &id)),
+        "SCOPE_DENIED"
+    );
+    fx.set_access(Some(AccessPreset::Work));
+    let list = rig.request(
+        0,
+        "recent-2",
+        None,
+        json!({"method": "workspace.recent", "params": {}}),
+    );
+    assert_eq!(list["type"], "result", "{list}");
+}
+
+#[test]
+fn workspace_recent_lists_names_without_paths_and_open_validates_its_input() {
+    let mut fx = Fx::new(false);
+    fx.install_pairing();
+    let fresh = new_folder(&fx, "fresh");
+    fx.coordinator.record_recent(&fx.root, "app");
+    fx.coordinator.record_recent(&fresh, "fresh");
+    let mut rig = fx.controller();
+    let list = rig.request(
+        0,
+        "recent",
+        None,
+        json!({"method": "workspace.recent", "params": {}}),
+    );
+    let entries = result_of(&list)["entries"].as_array().unwrap().clone();
+    assert_eq!(entries.len(), 2, "{list}");
+    let named = |name: &str| entries.iter().find(|e| e["name"] == name).unwrap().clone();
+    assert_eq!(
+        named("app")["workspaceId"],
+        json!(String::from(fx.ws())),
+        "open"
+    );
+    assert!(named("fresh")["workspaceId"].is_null(), "not open");
+    assert!(named("app")["lastOpenedAt"].is_string());
+    let text = list.to_string();
+    assert!(
+        !text.contains(fx._dir.0.to_str().unwrap()),
+        "no path: {text}"
+    );
+    assert!(
+        !text.contains("rootPath") && !text.contains("root_path"),
+        "{text}"
+    );
+
+    let unknown = recent_open(&mut rig, "unknown", &uuid::Uuid::new_v4().to_string());
+    assert_eq!(error_code(&unknown), "RESOURCE_NOT_FOUND", "{unknown}");
+    // Host-level calls carry no workspace in the envelope
+    let id = recent_id(&fx, "fresh");
+    let with_workspace = rig.request(
+        0,
+        "named",
+        Some(&fx.ws()),
+        json!({"method": "workspace.open", "params": {"recentId": id}}),
+    );
+    assert_eq!(
+        error_code(&with_workspace),
+        "INVALID_ARGUMENT",
+        "{with_workspace}"
+    );
+    let listed_with = rig.request(
+        0,
+        "named-list",
+        Some(&fx.ws()),
+        json!({"method": "workspace.recent", "params": {}}),
+    );
+    assert_eq!(
+        error_code(&listed_with),
+        "INVALID_ARGUMENT",
+        "{listed_with}"
+    );
+    assert!(
+        fx.store(|s| s.list_projects().unwrap())
+            .iter()
+            .all(|p| p.local_root != fresh),
+        "a refused open adds nothing"
+    );
+}
+
+#[test]
+fn a_cli_host_opens_a_recent_folder_by_adding_and_sharing_it() {
+    let mut fx = Fx::new(false);
+    fx.install_pairing();
+    let fresh = new_folder(&fx, "fresh");
+    fx.coordinator.record_recent(&fx.root, "app");
+    fx.coordinator.record_recent(&fresh, "fresh");
+    let mut rig = fx.controller();
+
+    let id = recent_id(&fx, "fresh");
+    let opened = recent_open(&mut rig, "open", &id);
+    assert_eq!(opened["type"], "result", "{opened}");
+    assert_eq!(result_of(&opened)["recentId"], json!(id));
+    let workspace = result_of(&opened)["workspaceId"]
+        .as_str()
+        .expect("an id")
+        .to_owned();
+    let project = fx
+        .store(|s| s.list_projects().unwrap())
+        .into_iter()
+        .find(|p| p.local_root == fresh)
+        .expect("the folder was added");
+    assert!(project.consent, "and shared");
+    assert_eq!(String::from(project.state.context.workspace_id), workspace);
+
+    // opening it again, and a folder that is open already, answer with the same ids
+    let again = recent_open(&mut rig, "again", &id);
+    assert_eq!(
+        result_of(&again)["workspaceId"],
+        json!(workspace),
+        "{again}"
+    );
+    let app = recent_open(&mut rig, "app", &recent_id(&fx, "app"));
+    assert_eq!(
+        result_of(&app)["workspaceId"],
+        json!(String::from(fx.ws())),
+        "{app}"
+    );
+    assert_eq!(
+        fx.store(|s| s.list_projects().unwrap())
+            .iter()
+            .filter(|p| p.local_root == fresh)
+            .count(),
+        1
+    );
+    // the directory shows it to the partner
+    rig.wait("the new workspace in the directory", |r| {
+        directory(r).iter().any(|m| match m {
+            DirectoryMessage::Change(c) => {
+                matches!(&c.change, DirectoryChange::Workspace(w) if String::from(w.id) == workspace)
+            }
+            _ => false,
+        })
+    });
+}
+
+#[test]
+fn a_recent_folder_that_is_gone_is_not_found_and_dropped() {
+    let mut fx = Fx::new(false);
+    fx.install_pairing();
+    let gone = new_folder(&fx, "gone");
+    fx.coordinator.record_recent(&gone, "gone");
+    let id = recent_id(&fx, "gone");
+    fs::remove_dir(&gone).unwrap();
+    let mut rig = fx.controller();
+    let answer = recent_open(&mut rig, "open", &id);
+    assert_eq!(error_code(&answer), "RESOURCE_NOT_FOUND", "{answer}");
+    assert!(
+        recent_ids(&fx).iter().all(|(n, _)| n != "gone"),
+        "the entry is dropped"
+    );
+    let again = recent_open(&mut rig, "again", &id);
+    assert_eq!(error_code(&again), "RESOURCE_NOT_FOUND", "{again}");
+}
+
+#[test]
+fn an_embedded_host_asks_the_desktop_to_open_a_recent_folder() {
+    let mut fx = Fx::build(false, true);
+    let (pairing, _api) = fx.install_pairing();
+    let fresh = new_folder(&fx, "fresh");
+    fx.coordinator.record_recent(&fresh, "fresh");
+    let mut rig = fx.controller();
+    let id = recent_id(&fx, "fresh");
+
+    // no app listens on `host.events`
+    let nobody = recent_open(&mut rig, "nobody", &id);
+    assert_eq!(error_code(&nobody), "SERVICE_UNAVAILABLE", "{nobody}");
+    assert!(
+        fx.store(|s| s.list_projects().unwrap())
+            .iter()
+            .all(|p| p.local_root != fresh),
+        "the embedded Host does not add it itself"
+    );
+
+    let (_status, events) = pairing.subscribe();
+    let asked = recent_open(&mut rig, "asked", &id);
+    assert_eq!(asked["type"], "result", "{asked}");
+    assert_eq!(result_of(&asked)["recentId"], json!(id));
+    assert!(result_of(&asked)["workspaceId"].is_null(), "{asked}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let request = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match events.recv_timeout(left).expect("a workspace.open event") {
+            LocalHostEvent::WorkspaceOpen(request) => break request,
+            LocalHostEvent::PairChanged(_) => {}
+        }
+    };
+    assert_eq!(String::from(request.recent_id), id);
+    assert_eq!(String::from(request.by.clone()), "Phone");
+    assert_eq!(request.name.as_str(), "fresh");
+}
+
+#[test]
+fn pairing_end_to_end_code_proof_access_admission_and_revocation() {
+    let fx = Fx::new(false);
+    // the fixture starts paired; this test makes the pair
+    fx.store(|s| s.clear_pair_state().unwrap());
+    pairing::REVISION.fetch_add(1, Ordering::AcqRel);
+    let (pairing, api) = fx.install_pairing();
+    let mut roster = pairing.roster();
+    roster.apply(&ready());
+    let host_fp = fx.host.public_bundle().bundle.fingerprint().unwrap();
+    let device = fx.partner_identity();
+    let device_fp = device.public_bundle().bundle.fingerprint().unwrap();
+
+    // before the pairing the partner is refused
+    let mut early = Rig::build(
+        &fx,
+        fx.partner_identity(),
+        DEVICE_ID,
+        Some(PAIR_ID),
+        Some(&pairing),
+    );
+    early.start();
+    assert_eq!(early.engine.len(), 0, "no pair, no admission");
+    drop(early);
+
+    // the CLI creates the code: the server gets lookup and hostProof, never the code
+    let code = pairing
+        .code_create(LocalPairCodeCreate {
+            access: access(AccessPreset::Work),
+            name: DeviceDisplayName::try_from("Host".to_owned()).unwrap(),
+            device: None,
+            operator_intent: Confirmed::Confirmed,
+        })
+        .unwrap();
+    assert_eq!(api.count("code_create"), 1);
+    let key = PairKey::derive(&code.code, &ACCOUNT);
+    let params = api.created.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        serde_json::to_value(&params.lookup).unwrap(),
+        json!(hex(&key.lookup()))
+    );
+    assert_eq!(
+        serde_json::to_value(&params.host_proof).unwrap(),
+        json!(hex(&key.host_proof(&host_fp, &NONE)))
+    );
+    assert_eq!(String::from(params.name.clone()), "Host");
+    assert!(pairing.status().code.is_some(), "the code is open");
+
+    // the server reports the redeemer: `pair.created` with its deviceProof
+    let created = |proof: [u8; 32]| {
+        feed(
+            "pair.created",
+            json!({
+                "seq": "1", "pairId": dashed(&PAIR_ID), "epoch": "1", "you": 1,
+                "partner": {
+                    "slot": 2, "kind": "mobile", "name": "Phone",
+                    "deviceId": dashed(&DEVICE_ID), "hostId": null,
+                    "deviceFingerprint": hex(&device_fp), "hostFingerprint": null,
+                    "lastSeenAt": null},
+                "deviceProof": hex(&proof)}),
+        )
+    };
+    roster.apply(&created(key.device_proof(&device_fp, &NONE)));
+    eventually("the pair and its mirror", || {
+        api.count("access_put") == 1
+            && fx
+                .store(|s| s.pair_state().unwrap())
+                .is_some_and(|p| p.outgoing.is_some() && !p.mirror_pending)
+    });
+    let pair = fx.store(|s| s.pair_state().unwrap()).unwrap();
+    assert_eq!(pair.pair_id.to_bytes(), PAIR_ID);
+    assert_eq!(pair.partner_device_fingerprint, Some(device_fp));
+    assert_eq!(pair.outgoing, Some(access(AccessPreset::Work)));
+    assert_eq!(
+        api.puts.lock().unwrap()[0].access,
+        Some(access(AccessPreset::Work))
+    );
+    assert!(
+        pairing.status().code.is_none(),
+        "the code is wiped once redeemed"
+    );
+    assert_eq!(api.count("delete"), 0);
+
+    // the partner is admitted and sees its workspaces with its access
+    let mut rig = Rig::build(
+        &fx,
+        fx.partner_identity(),
+        DEVICE_ID,
+        Some(PAIR_ID),
+        Some(&pairing),
+    );
+    rig.start();
+    assert_eq!(rig.engine.len(), 1, "the partner is admitted");
+    rig.wait("snapshot and access", |r| r.messages(2).len() >= 2);
+    let messages = directory(&rig);
+    let DirectoryMessage::Snapshot(snapshot) = &messages[0] else {
+        panic!("{messages:?}")
+    };
+    assert_eq!(snapshot.workspaces.len(), 1);
+    assert_eq!(snapshot.workspaces[0].id, fx.ws());
+    assert!(
+        snapshot.workspaces[0]
+            .capabilities
+            .contains(Capability::FilesWrite)
+    );
+    assert!(matches!(&messages[1], DirectoryMessage::AccessChanged(a)
+        if a.access == access(AccessPreset::Work)));
+    let providers = rig.request(
+        0,
+        "providers",
+        Some(&fx.ws()),
+        json!({"method": "chat.providers", "params": {}}),
+    );
+    assert_eq!(providers["type"], "result", "{providers}");
+
+    // `pair.revoked`: the record is gone and the tunnel closed
+    roster.apply(&feed(
+        "pair.revoked",
+        json!({"seq": "2", "pairId": dashed(&PAIR_ID), "epoch": "2", "revokedBy": "account"}),
+    ));
+    assert!(
+        fx.store(|s| s.pair_state().unwrap()).is_none(),
+        "the record is gone"
+    );
+    rig.settle(Vec::new());
+    assert_eq!(rig.engine.len(), 0, "the tunnel is closed");
+    assert!(
+        rig.events("tunnelState")
+            .iter()
+            .any(|e| e["state"] == "closed"),
+        "the device sees it closed: {:?}",
+        rig.events("tunnelState")
+    );
+}
+
+#[test]
+fn a_wrong_device_proof_dissolves_the_pair_and_stores_nothing() {
+    let fx = Fx::new(false);
+    fx.store(|s| s.clear_pair_state().unwrap());
+    pairing::REVISION.fetch_add(1, Ordering::AcqRel);
+    let (pairing, api) = fx.install_pairing();
+    let mut roster = pairing.roster();
+    roster.apply(&ready());
+    let device_fp = fx
+        .partner_identity()
+        .public_bundle()
+        .bundle
+        .fingerprint()
+        .unwrap();
+    pairing
+        .code_create(LocalPairCodeCreate {
+            access: access(AccessPreset::View),
+            name: DeviceDisplayName::try_from("Host".to_owned()).unwrap(),
+            device: None,
+            operator_intent: Confirmed::Confirmed,
+        })
+        .unwrap();
+    // a proof made with another code
+    let other = PairKey::derive(
+        &lomi_remote_crypto::pairing::generate_code().unwrap(),
+        &ACCOUNT,
+    );
+    roster.apply(&feed(
+        "pair.created",
+        json!({
+            "seq": "1", "pairId": dashed(&PAIR_ID), "epoch": "1", "you": 1,
+            "partner": {
+                "slot": 2, "kind": "mobile", "name": "Phone",
+                "deviceId": dashed(&DEVICE_ID), "hostId": null,
+                "deviceFingerprint": hex(&device_fp), "hostFingerprint": null,
+                "lastSeenAt": null},
+            "deviceProof": hex(&other.device_proof(&device_fp, &NONE))}),
+    ));
+    eventually("the Host to dissolve the pair", || api.count("delete") == 1);
+    assert!(
+        fx.store(|s| s.pair_state().unwrap()).is_none(),
+        "nothing stored"
+    );
+    assert_eq!(api.count("access_put"), 0);
+    assert!(pairing.status().code.is_none(), "the code is wiped");
+    let mut rig = Rig::build(
+        &fx,
+        fx.partner_identity(),
+        DEVICE_ID,
+        Some(PAIR_ID),
+        Some(&pairing),
+    );
+    rig.start();
+    assert_eq!(rig.engine.len(), 0, "the device is not admitted");
+}
+
+// ---- owner-local IPC ----------------------------------------------------------------------
 
 fn local(fx: &Fx, call: LocalCall) -> Result<LocalResult, LocalError> {
     let cancelled = AtomicBool::new(false);
@@ -1576,169 +2397,38 @@ fn local(fx: &Fx, call: LocalCall) -> Result<LocalResult, LocalError> {
         None,
     )
 }
-fn devices(fx: &Fx, call: LocalCall) -> LocalDevices {
-    match local(fx, call) {
-        Ok(LocalResult::Devices(d)) => d,
-        other => panic!("{other:?}"),
-    }
-}
-fn text(s: &str) -> LocalDeviceText {
-    LocalDeviceText::try_from(s.to_owned()).unwrap()
-}
-/// The control device connects through a consent installed on the coordinator. `new_device`
-/// removes its stored grant first, so the Host has not seen it.
-fn connect(fx: &mut Fx, mode: Mode, new_device: bool) -> (DeviceConsent, Rig, [u8; 32]) {
-    let device = fx.devices[1].take().unwrap();
-    let key = device.public_bundle().bundle.fingerprint().unwrap();
-    if new_device {
-        fx.store(|s| s.revoke(&key).unwrap());
-    }
-    let consent = DeviceConsent::new(fx.coordinator.owner.store_handle(), ACCOUNT, mode);
-    *fx.coordinator.consent.lock().unwrap() = Some(consent.clone());
-    consent.roster().apply(&DeviceEvent::Ready {
-        host_access_epoch: 2,
-        runtime_generation: 3,
-        devices: Some(vec![DeviceEntry {
-            device_id: [0xc4; 16],
-            fingerprint: key,
-            client_class: None,
-            auth_epoch: 1,
-            expires_at: now() + 3_600_000,
-        }]),
-    });
-    let mut rig = Rig::with_consent(fx, device, [0xc4; 16], Some(consent.clone()));
-    rig.start();
-    (consent, rig, key)
-}
 
 #[test]
-fn devices_calls_need_the_tunnel() {
+fn per_device_grant_calls_are_gone_and_pair_status_follows_the_installed_pairing() {
     let fx = Fx::new(false);
+    for call in [
+        LocalCall::DevicesList {},
+        LocalCall::DevicesNotices {},
+        LocalCall::DevicesModeGet {},
+        LocalCall::ChatLevelSet(LocalChatLevelSet {
+            workspace_id: fx.ws(),
+            level: ChatLevel::Off,
+            operator_intent: Confirmed::Confirmed,
+        }),
+    ] {
+        assert_eq!(
+            local(&fx, call.clone()),
+            Err(LocalError::Unavailable),
+            "{call:?}"
+        );
+    }
     assert_eq!(
-        local(&fx, LocalCall::DevicesList {}),
-        Err(LocalError::Unavailable)
+        local(&fx, LocalCall::PairStatus {}),
+        Err(LocalError::Unavailable),
+        "before pairing is installed"
     );
-}
-
-#[test]
-fn devices_list_approve_and_notices_follow_confirm_mode() {
-    let mut fx = Fx::new(false);
-    let (consent, mut rig, key) = connect(&mut fx, Mode::Confirm, true);
-    assert_eq!(rig.engine.len(), 1, "the tunnel waits for the owner");
-    consent.set_host_fingerprint([0xab; 32]);
-    let d = devices(&fx, LocalCall::DevicesList {});
-    assert_eq!(d.mode, LocalDeviceMode::Confirm);
-    assert_eq!(
-        d.host_fingerprint.as_ref().map(|t| t.as_str()),
-        Some("abab abab abab abab abab abab abab abab")
-    );
-    // the account list names only this device, so Ready dropped the observer's grant
-    assert!(d.grants.0.is_empty(), "{d:?}");
-    assert_eq!(d.pending.0.len(), 1);
-    let a = &d.pending.0[0];
-    assert_eq!(a.reason, LocalDeviceReason::NewDevice);
-    assert_eq!(a.device_name.as_str(), "Phone");
-    assert_eq!(a.fingerprint.as_str(), hex(&key));
-    let code = consent.pending()[0].code.clone();
-    assert_eq!(code.len(), 6, "{code}");
-
-    let Ok(LocalResult::DeviceNotices(notices)) = local(&fx, LocalCall::DevicesNotices {}) else {
-        panic!("notices")
+    fx.install_pairing();
+    let Ok(LocalResult::PairStatus(status)) = local(&fx, LocalCall::PairStatus {}) else {
+        panic!("pair.status")
     };
-    assert_eq!(notices.0.len(), 1);
-    assert_eq!(notices.0[0].kind, LocalDeviceNoticeKind::NewDevice);
-    let Ok(LocalResult::DeviceNotices(again)) = local(&fx, LocalCall::DevicesNotices {}) else {
-        panic!("notices")
-    };
-    assert!(again.0.is_empty(), "drained");
-
-    let approve = |code: &str| LocalCall::DevicesApprove(LocalDeviceApprove { code: text(code) });
-    // the circuit is not a code, and a wrong code approves nothing
-    assert_eq!(
-        local(&fx, approve(a.circuit.as_str())),
-        Err(LocalError::Conflict)
-    );
-    assert_eq!(local(&fx, approve("000000")), Err(LocalError::Conflict));
-    assert_eq!(devices(&fx, LocalCall::DevicesList {}).pending.0.len(), 1);
-    let d = devices(&fx, approve(&code));
-    assert!(d.pending.0.is_empty());
-    assert_eq!(d.grants.0.len(), 1);
-    rig.settle(Vec::new());
-    assert_eq!(rig.engine.len(), 1, "approved, still connected");
-    assert_eq!(local(&fx, approve(&code)), Err(LocalError::Conflict));
-}
-
-#[test]
-fn devices_deny_closes_the_waiting_tunnel() {
-    let mut fx = Fx::new(false);
-    let (_consent, mut rig, key) = connect(&mut fx, Mode::Confirm, true);
-    let circuit = devices(&fx, LocalCall::DevicesList {}).pending.0[0]
-        .circuit
-        .clone();
-    let d = devices(&fx, LocalCall::DevicesDeny(LocalDeviceTarget { circuit }));
-    assert!(d.pending.0.is_empty());
-    rig.settle(Vec::new());
-    assert_eq!(rig.engine.len(), 0);
-    assert!(
-        fx.store(|s| s.get_grant(&key).unwrap().is_none()),
-        "nothing stored"
-    );
-}
-
-#[test]
-fn devices_revoke_removes_the_grant_and_closes_live_tunnels() {
-    let mut fx = Fx::new(false);
-    let (_consent, mut rig, key) = connect(&mut fx, Mode::Auto, false);
-    assert_eq!(rig.engine.len(), 1);
-    let before = devices(&fx, LocalCall::DevicesList {});
-    assert_eq!(before.grants.0.len(), 1);
-    let request = LocalCall::DevicesRevoke(LocalDeviceRevoke {
-        fingerprint: text(&hex(&key)),
-    });
-    let after = devices(&fx, request.clone());
-    assert!(after.grants.0.is_empty());
-    rig.settle(Vec::new());
-    assert_eq!(rig.engine.len(), 0, "the device's tunnel is closed at once");
-    assert!(fx.store(|s| s.get_grant(&key).unwrap().is_none()));
-    assert_eq!(local(&fx, request), Err(LocalError::Conflict));
-    assert_eq!(
-        local(
-            &fx,
-            LocalCall::DevicesRevoke(LocalDeviceRevoke {
-                fingerprint: text("abcd")
-            })
-        ),
-        Err(LocalError::InvalidArgument)
-    );
-}
-
-#[test]
-fn devices_mode_is_applied_and_persisted() {
-    let mut fx = Fx::new(false);
-    let (consent, _rig, _key) = connect(&mut fx, Mode::Auto, false);
-    let get = |fx: &Fx| match local(fx, LocalCall::DevicesModeGet {}) {
-        Ok(LocalResult::DeviceMode(m)) => m.mode,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(
-        get(&fx),
-        LocalDeviceMode::Auto,
-        "the rig was built with Auto"
-    );
-    let set = LocalDeviceModeState {
-        mode: LocalDeviceMode::Confirm,
-    };
-    assert_eq!(
-        local(&fx, LocalCall::DevicesModeSet(set.clone())),
-        Ok(LocalResult::DeviceMode(set))
-    );
-    assert_eq!(get(&fx), LocalDeviceMode::Confirm);
-    assert_eq!(consent.mode(), Mode::Confirm, "applied live");
-    assert_eq!(
-        fx.store(|s| s.device_mode().unwrap()),
-        LocalDeviceMode::Confirm,
-        "persisted for the next start"
-    );
+    let pair = status.pair.expect("the fixture is paired");
+    assert_eq!(pair.pair_id.to_bytes(), PAIR_ID);
+    assert_eq!(pair.outgoing, Some(access(AccessPreset::Full)));
 }
 
 // ---- the full rpc catalog, transfers, terminal OPEN, wake-ups (P3a streams) --------------------
@@ -1949,7 +2639,8 @@ fn rpc_git_reads_and_a_stage_at_the_control_level() {
     let mut reader = fx.observer();
     let refused = reader.request(0, "stage-read", None, stage.clone());
     assert_eq!(error_code(&refused), "SCOPE_DENIED", "{refused}");
-    // control level: staged
+    // control level: staged (the pair has one access, so raise it for the rig that was first)
+    fx.set_access(Some(AccessPreset::Full));
     let staged = ctl.request(0, "stage", None, stage);
     assert_eq!(staged["type"], "result", "{staged}");
     let after = status(&mut ctl, "status-2");
@@ -2296,6 +2987,7 @@ fn recheck_without_streams_forgets_a_stale_blind_window() {
         fingerprint: [3; 32],
         auth_epoch: 1,
         expires_at: 0,
+        pair_id: None,
     };
     let ctx = Arc::new(Ctx {
         coordinator: Weak::new(),
@@ -2305,7 +2997,6 @@ fn recheck_without_streams_forgets_a_stale_blind_window() {
             ConsumerAuthorizationId::from_bytes(device.device_id).unwrap(),
         ),
         device,
-        consent: None,
         view: Mutex::new(None),
         jobs: jobs.clone(),
         life: Mutex::new(VecDeque::new()),
@@ -2314,7 +3005,6 @@ fn recheck_without_streams_forgets_a_stale_blind_window() {
         transfers: AtomicUsize::new(0),
         uploads: Mutex::new(HashMap::new()),
         uploading: Arc::new(AtomicUsize::new(0)),
-        refreshed: Mutex::new(None),
     });
     let wake = Arc::new(Wake {
         pending: AtomicBool::new(false),

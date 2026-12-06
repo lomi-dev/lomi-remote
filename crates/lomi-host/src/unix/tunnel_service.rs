@@ -18,9 +18,9 @@
 //! whose device does not return credit stalls alone: the others keep flowing.
 //!
 //! Authorization is the one check from `tunnel_authz`, run for every rpc request, every stream
-//! open and every control message, on a view (grant, shared workspaces) that is at most about a
-//! second old or older only until the Host's projection revision moves. A stream whose
-//! workspace is no longer shared with the device, or whose session ended, is reset.
+//! open and every control message, on a view (pairing access, shared workspaces) that is at most
+//! about a second old, and only while neither the projection nor the pairing revision moves. A
+//! stream whose workspace is no longer shared, or whose session ended, is reset.
 //!
 //! rpc. Files reads, chat and the stream messages run here; every other catalog method runs the
 //! same code as local IPC (`rpc::dispatch`) on a per-request state whose actor is the device.
@@ -56,6 +56,7 @@
 use super::{
     Coordinator,
     owner_domain::Operation,
+    pairing::{self, Pairing},
     remote_chat::{self, ChatSub, Grant, Scope},
     remote_files,
     remote_files_watch::RemoteWatch,
@@ -63,7 +64,6 @@ use super::{
     remote_usage,
     rpc::{ConnectionState, dispatch},
     tunnel_authz::{Denied, DeviceAccess, Granted, Target, authorize, call_workspace},
-    tunnel_consent::{ControlError, DeviceConsent, Mode},
 };
 use lomi_host_http::uplink::{
     self,
@@ -155,21 +155,21 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
 }
-/// Accepts a chat grant id (hex device key) while the device still holds a valid grant.
-pub(super) fn device_gate(
-    store: Arc<Mutex<HostStore>>,
-    now: impl Fn() -> u64 + Send + Sync + 'static,
-) -> super::remote_chat::DeviceGate {
+/// Accepts a chat grant id (hex device key) while the device is the partner with access.
+pub(super) fn device_gate(store: Arc<Mutex<HostStore>>) -> super::remote_chat::DeviceGate {
     Arc::new(move |grant_id| {
-        let Some(key) = super::tunnel_devices::unhex::<32>(grant_id) else {
-            return true;
-        };
-        let grant = store
+        let pair = store
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get_grant(&key);
+            .pair_state()
+            .map(pairing::live);
         // A store that cannot be read is no revocation signal.
-        grant.map_or(true, |g| g.is_some_and(|g| g.is_valid(now())))
+        let Ok(pair) = pair else { return true };
+        pair.is_some_and(|p| {
+            p.outgoing.is_some()
+                && p.partner_device_fingerprint
+                    .is_some_and(|fp| hex(&fp) == grant_id)
+        })
     })
 }
 
@@ -180,16 +180,10 @@ fn reset_code(denied: Denied) -> u16 {
     match denied {
         Denied::Revoked => RESET_REVOKED,
         Denied::WorkspaceUnshared => RESET_UNSHARED,
-        Denied::ControlLimited => RESET_BUSY,
         _ => RESET_SCOPE,
     }
 }
 fn denied(d: Denied) -> RemoteError {
-    if d == Denied::ControlLimited {
-        // The prompt budget refills within the hour; the client may ask again later.
-        return RemoteError::new(d.code(), true, Effect::None, ErrorDetails::empty(), None)
-            .expect("static safe error");
-    }
     fault(d.code())
 }
 
@@ -200,7 +194,6 @@ struct Ctx {
     circuit: CircuitId,
     device: AttestedDevice,
     principal: AuthenticatedConnection,
-    consent: Option<DeviceConsent>,
     view: Mutex<Option<Arc<View>>>,
     /// Into the `streams` worker. Every sender is a job source; the worker also stops on `closed`.
     jobs: SyncSender<Job>,
@@ -214,8 +207,6 @@ struct Ctx {
     uploads: Mutex<HashMap<String, Upload>>,
     /// Uploads announced or running; a slot is given back when its `Upload` is dropped.
     uploading: Arc<AtomicUsize>,
-    /// When a refused control action last forced an owner read.
-    refreshed: Mutex<Option<Instant>>,
 }
 /// An upload the device announced with `chat.attachment.begin`.
 struct Upload {
@@ -276,7 +267,6 @@ enum Kind {
     Upload,
     Chat,
 }
-const PROMPT_EVERY: Duration = Duration::from_secs(1);
 const MAX_WATCHES_PER_TUNNEL: usize = 8;
 const MAX_WATCHES_PER_DEVICE: usize = 16;
 // Each watch holds an inotify instance (128 per user) or a kqueue and up to 64 file descriptors.
@@ -390,6 +380,8 @@ impl Drop for Permit {
 struct View {
     at: Instant,
     hint: Option<u64>,
+    /// `pairing::REVISION` when read: a pairing change re-reads at once.
+    revision: u64,
     access: DeviceAccess,
     projects: Vec<ProjectRecord>,
     host_name: Option<String>,
@@ -407,11 +399,12 @@ impl Ctx {
             .upgrade()
             .ok_or_else(|| fault(ErrorCode::ServiceUnavailable))
     }
-    /// The device's grant and the shared workspaces. Cached for `VIEW_TTL` and while the Host's
-    /// projection revision stays the same; `fresh` always reads.
+    /// The pairing access and the shared workspaces. Cached for `VIEW_TTL` and while neither the
+    /// projection nor the pairing revision moves; `fresh` always reads.
     fn view(&self, fresh: bool) -> Result<Arc<View>, RemoteError> {
         let coordinator = self.coordinator()?;
         let hint = coordinator.owner.projection_hint();
+        let revision = pairing::REVISION.load(Ordering::Acquire);
         // The lock is for the cache only: the read below can wait on a busy Host, and a second
         // caller must not queue behind it (at worst both read).
         {
@@ -420,6 +413,7 @@ impl Ctx {
                 && let Some(v) = &*cached
                 && v.at.elapsed() < VIEW_TTL
                 && v.hint == hint
+                && v.revision == revision
             {
                 return Ok(v.clone());
             }
@@ -428,10 +422,7 @@ impl Ctx {
         let mut read = None;
         for _ in 0..50 {
             let operation = Operation::new(Instant::now() + Duration::from_secs(2), &cancelled);
-            match coordinator
-                .owner
-                .tunnel_view(&operation, &self.device.fingerprint)
-            {
+            match coordinator.owner.tunnel_view(&operation) {
                 Ok(v) => {
                     read = Some(v);
                     break;
@@ -444,57 +435,28 @@ impl Ctx {
             }
         }
         let view = read.ok_or_else(|| fault(ErrorCode::ServiceUnavailable))?;
-        let grant = view.grant.ok_or_else(|| fault(ErrorCode::AuthRequired))?;
+        let access = DeviceAccess::from_view(
+            view.pair.as_ref(),
+            &self.device.fingerprint,
+            self.device.pair_id,
+            &view.projects,
+        );
+        if access.access().is_none() {
+            return Err(fault(ErrorCode::AuthRequired));
+        }
         let v = Arc::new(View {
             at: Instant::now(),
             hint,
-            access: DeviceAccess::from_projects(grant, &view.projects),
+            revision,
+            access,
             projects: view.projects,
             host_name: view.host_name,
         });
         *self.view.lock().unwrap_or_else(PoisonError::into_inner) = Some(v.clone());
         Ok(v)
     }
-    /// `authorize`. When only the owner's code is missing, first re-read (it may just have been
-    /// confirmed; `view` is then replaced), and if it still is, ask for it. The client gets
-    /// SCOPE_DENIED either way (RESOURCE_EXHAUSTED, retryable, when the prompt budget is used up);
-    /// the device is told separately (`Control` frame) that the owner is
-    /// asked, and shows its own copy of the code. The owner types that code on the Host.
-    fn check(&self, view: &mut Arc<View>, target: &Target<'_>) -> Result<Granted, Denied> {
-        let mut r = authorize(&view.access, target, now_ms());
-        // One owner read and one prompt request per second and tunnel: a device that keeps
-        // sending refused actions must not keep the owner actor busy.
-        if r == Err(Denied::ControlNotConfirmed) && self.prompt_due() {
-            if let Ok(fresh) = self.view(true) {
-                *view = fresh;
-                r = authorize(&view.access, target, now_ms());
-            }
-            if r == Err(Denied::ControlNotConfirmed)
-                && let Some(consent) = &self.consent
-            {
-                match consent.request_control(self.circuit) {
-                    Ok(_) => {
-                        let _ = self.handle.push(Command::ControlPending {
-                            circuit: self.circuit,
-                        });
-                    }
-                    Err(ControlError::Limited) => r = Err(Denied::ControlLimited),
-                    Err(_) => {}
-                }
-            }
-        }
-        r
-    }
-    fn prompt_due(&self) -> bool {
-        let mut at = self
-            .refreshed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if at.is_some_and(|t| t.elapsed() < PROMPT_EVERY) {
-            return false;
-        }
-        *at = Some(Instant::now());
-        true
+    fn check(&self, view: &Arc<View>, target: &Target<'_>) -> Result<Granted, Denied> {
+        authorize(&view.access, target)
     }
     fn take_transfer(&self) -> bool {
         if self.transfers.fetch_add(1, Ordering::AcqRel) >= MAX_TRANSFERS
@@ -890,11 +852,29 @@ fn rpc(ctx: &Ctx, envelope: &RpcEnvelope) -> (RpcResponse, Option<Vec<u8>>) {
 fn rpc_call(ctx: &Ctx, envelope: &RpcEnvelope, bulk: &mut Option<Vec<u8>>) -> Outcome {
     let result = (|| {
         let call = &envelope.call;
+        if matches!(
+            call,
+            RpcCall::WorkspaceRecent(_) | RpcCall::WorkspaceOpen(_)
+        ) {
+            // Host-level (spec §9.2): no workspace in the envelope.
+            if envelope.workspace_id.is_some() {
+                return Err(fault(ErrorCode::InvalidArgument));
+            }
+            let view = ctx.view(false)?;
+            ctx.check(&view, &Target::host(call.method()))
+                .map_err(denied)?;
+            let coordinator = ctx.coordinator()?;
+            let by = coordinator
+                .pairing()
+                .and_then(|p| p.partner_name())
+                .ok_or_else(|| fault(ErrorCode::AuthRequired))?;
+            return coordinator.recent_call(call, by).map(Ok);
+        }
         let workspace = envelope
             .workspace_id
             .or_else(|| call_workspace(call).copied())
             .ok_or_else(|| fault(ErrorCode::InvalidArgument))?;
-        let mut view = ctx.view(false)?;
+        let view = ctx.view(false)?;
         let mut target = Target::rpc(&workspace, call).map_err(denied)?;
         let coordinator = ctx.coordinator()?;
         let effect_thread = match call {
@@ -920,7 +900,7 @@ fn rpc_call(ctx: &Ctx, envelope: &RpcEnvelope, bulk: &mut Option<Vec<u8>>) -> Ou
         }
         // No catalog method runs hooks here (the embedded Git engine has none), so none asks
         // for `with_repository_execution`; a method that does must add it to its target.
-        ctx.check(&mut view, &target).map_err(denied)?;
+        ctx.check(&view, &target).map_err(denied)?;
         let project = view
             .project(&workspace)
             .ok_or_else(|| fault(ErrorCode::WorkspaceUnshared))?;
@@ -984,7 +964,7 @@ fn rpc_call(ctx: &Ctx, envelope: &RpcEnvelope, bulk: &mut Option<Vec<u8>>) -> Ou
             let scope = Scope {
                 workspace,
                 root: project.local_root.clone(),
-                level: project.chat_level,
+                level: view.access.chat_level(),
                 fence: project.fence,
             };
             let grant = ctx.chat_grant(&view, &workspace)?;
@@ -1157,6 +1137,10 @@ struct Dir {
     chat_rev: u64,
     /// `lomi_terminal::agent_revision` read before the last build.
     agent_rev: u64,
+    /// `pairing::REVISION` read before the last build.
+    pair_rev: u64,
+    /// The access last sent in `access.changed`.
+    access: Option<PairAccess>,
     built: Instant,
 }
 struct Hub {
@@ -1412,7 +1396,7 @@ impl Hub {
 
     fn open(&mut self, stream: u32, params: OpenParams) -> Result<(), u16> {
         let view = self.ctx.view(false).map_err(|_| RESET_REVOKED)?;
-        authorize(&view.access, &Target::open(&params), now_ms()).map_err(reset_code)?;
+        authorize(&view.access, &Target::open(&params)).map_err(reset_code)?;
         let sub = match &params {
             OpenParams::Terminal(p) => self.open_terminal(&view, p, &params)?,
             OpenParams::Chat(p) => self.open_chat(&view, p, &params)?,
@@ -1499,7 +1483,7 @@ impl Hub {
         let scope = Scope {
             workspace: p.workspace_id,
             root: project.local_root.clone(),
-            level: project.chat_level,
+            level: view.access.chat_level(),
             fence: project.fence,
         };
         let grant = self
@@ -1545,7 +1529,6 @@ impl Hub {
         authorize(
             &view.access,
             &Target::message(&upload.workspace, Method::ChatAttachmentBegin),
-            now_ms(),
         )
         .map_err(reset_code)?;
         Ok(Sub::Upload(Receiving {
@@ -1579,7 +1562,7 @@ impl Hub {
                     let scope = Scope {
                         workspace,
                         root: project.local_root.clone(),
-                        level: project.chat_level,
+                        level: view.access.chat_level(),
                         fence: project.fence,
                     };
                     let grant = ctx.chat_grant(&view, &workspace)?;
@@ -1711,9 +1694,9 @@ impl Hub {
         };
         let ctx = self.ctx.clone();
         let result = (|| {
-            let mut view = ctx.view(false)?;
+            let view = ctx.view(false)?;
             let ws = term.terminal.workspace.workspace_id;
-            ctx.check(&mut view, &Target::message(&ws, client_method(&message)))
+            ctx.check(&view, &Target::message(&ws, client_method(&message)))
                 .map_err(denied)?;
             term.control(&ctx, &message)
         })();
@@ -1866,17 +1849,12 @@ impl Hub {
                 Sub::Transfer(Transfer {
                     workspace: Some(ws),
                     ..
-                }) => authorize(
-                    &view.access,
-                    &Target::message(ws, Method::WorkspaceGet),
-                    now_ms(),
-                ),
+                }) => authorize(&view.access, &Target::message(ws, Method::WorkspaceGet)),
                 Sub::Upload(r) => authorize(
                     &view.access,
                     &Target::message(&r.upload.workspace, Method::ChatAttachmentBegin),
-                    now_ms(),
                 ),
-                _ => authorize(&view.access, &Target::open(open), now_ms()),
+                _ => authorize(&view.access, &Target::open(open)),
             }
             .err()
             .map(reset_code);
@@ -1905,9 +1883,14 @@ impl Hub {
     fn snapshot(&mut self, stream: u32) {
         let chat_rev = self.chat_revision();
         let agent_rev = lomi_terminal::agent_revision();
-        let (host, workspaces) = match self.ctx.view(true) {
-            Ok(view) => (view.host_name.clone(), build_directory(&self.ctx, &view)),
-            Err(_) => (None, Vec::new()),
+        let pair_rev = pairing::REVISION.load(Ordering::Acquire);
+        let (host, workspaces, access) = match self.ctx.view(true) {
+            Ok(view) => (
+                view.host_name.clone(),
+                build_directory(&self.ctx, &view),
+                view.access.access().cloned(),
+            ),
+            Err(_) => (None, Vec::new(), None),
         };
         self.dir = Some(Dir {
             last: workspaces.clone(),
@@ -1915,9 +1898,30 @@ impl Hub {
             hint: None,
             chat_rev,
             agent_rev,
+            pair_rev,
+            access: None,
             built: Instant::now(),
         });
         self.push(stream, snapshot_bytes(host, workspaces, 0));
+        // Spec §9.1: what the device may do on this Host, right after every snapshot.
+        self.send_access(stream, access);
+    }
+
+    /// `access.changed` when the access differs from the last one sent (same `seq` sequence).
+    fn send_access(&mut self, stream: u32, access: Option<PairAccess>) {
+        let Some(dir) = self.dir.as_mut() else { return };
+        let Some(access) = access.filter(|a| dir.access.as_ref() != Some(a)) else {
+            return;
+        };
+        dir.seq += 1;
+        dir.access = Some(access.clone());
+        let message = DirectoryMessage::AccessChanged(AccessChanged {
+            seq: dir.seq,
+            access,
+        });
+        if let Ok(bytes) = message.encode() {
+            self.push(stream, bytes);
+        }
     }
 
     fn chat_revision(&self) -> u64 {
@@ -1944,18 +1948,22 @@ impl Hub {
         // Read before the build, so a change that lands during it is seen on the next pass.
         let chat_rev = self.chat_revision();
         let agent_rev = lomi_terminal::agent_revision();
+        let pair_rev = pairing::REVISION.load(Ordering::Acquire);
         // Chat threads and terminal agent signals change without the Host's revision moving:
         // they rebuild at the next tick (coalesced), and the timer is the fallback.
         if dir.built.elapsed() < DIRECTORY_EVERY
             && (hint.is_none() || hint == dir.hint)
             && chat_rev == dir.chat_rev
             && agent_rev == dir.agent_rev
+            && pair_rev == dir.pair_rev
         {
             return;
         }
         let Ok(view) = self.ctx.view(false) else {
             return;
         };
+        // The new rights first, then the workspaces whose capabilities changed with them.
+        self.send_access(DIRECTORY, view.access.access().cloned());
         let now = build_directory(&self.ctx, &view);
         let mut changes = Vec::new();
         let dir = self.dir.as_mut().expect("checked above");
@@ -1963,6 +1971,7 @@ impl Hub {
         dir.hint = hint;
         dir.chat_rev = chat_rev;
         dir.agent_rev = agent_rev;
+        dir.pair_rev = pair_rev;
         for ws in &now {
             if dir.last.iter().all(|old| old != ws) {
                 dir.seq += 1;
@@ -2400,7 +2409,6 @@ struct Tun {
 pub(super) struct HostService {
     coordinator: Weak<Coordinator>,
     handle: Arc<OnceLock<Handle>>,
-    consent: Option<DeviceConsent>,
     tunnels: HashMap<CircuitId, Tun>,
     /// Tests: the stream whose credit never comes back (0: none).
     #[cfg(test)]
@@ -2429,7 +2437,6 @@ impl TunnelService for HostService {
             circuit: s.circuit(),
             device: device.clone(),
             principal: AuthenticatedConnection::new(actor),
-            consent: self.consent.clone(),
             view: Mutex::new(None),
             jobs,
             life: Mutex::new(VecDeque::new()),
@@ -2438,7 +2445,6 @@ impl TunnelService for HostService {
             transfers: AtomicUsize::new(0),
             uploads: Mutex::new(HashMap::new()),
             uploading: Arc::new(AtomicUsize::new(0)),
-            refreshed: Mutex::new(None),
         });
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             std::thread::Builder::new()
@@ -2535,7 +2541,6 @@ impl TunnelService for HostService {
 
 /// Installs the service on the uplink (a no-op unless the debug-only uplink switch is on).
 /// Returns false while the Host identity is not ready yet, so the caller tries again later.
-/// Until P3a.10 supplies the real policy every device is welcomed with `Read`.
 pub(super) fn install(
     coordinator: &Weak<Coordinator>,
     identity: impl FnOnce() -> Option<(Identity, [u8; 16], [u8; 16])>,
@@ -2552,45 +2557,60 @@ pub(super) fn install(
     let Some(owner) = coordinator.upgrade() else {
         return false;
     };
-    // Default `Confirm` (audit H4-1); the owner's saved choice wins.
     let store = owner.owner.store_handle();
-    let mode = store
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .device_mode()
-        .map_or(Mode::Confirm, Mode::from);
-    // A device's running chat generations end with its grant (revoked, expired; audit G1-2).
-    owner
-        .chat
-        .set_device_gate(device_gate(store.clone(), now_ms));
-    let consent = DeviceConsent::new(store, account, mode);
-    if let Ok(fp) = identity.public_bundle().bundle.fingerprint() {
-        consent.set_host_fingerprint(fp);
-    }
-    *owner.consent.lock().unwrap_or_else(PoisonError::into_inner) = Some(consent.clone());
+    // A device's running chat generations end with its access (off, unpaired; audit G1-2).
+    owner.chat.set_device_gate(device_gate(store.clone()));
+    let Ok(host_fp) = identity.public_bundle().bundle.fingerprint() else {
+        return false;
+    };
+    let pairing = Pairing::new(
+        store.clone(),
+        account,
+        host_fp,
+        Arc::new(pairing::HttpApi),
+        Arc::new(now_ms),
+    );
+    // Lowered access ends chat generations above the new level in every shared workspace.
+    let weak = coordinator.clone();
+    pairing.set_access_hook(Box::new(move |access| {
+        let Some(owner) = weak.upgrade() else { return };
+        let level = access.map_or(
+            lomi_remote_protocol::ipc::ChatLevel::Off,
+            PairAccess::chat_level,
+        );
+        let projects = owner
+            .owner
+            .store_handle()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .list_projects()
+            .unwrap_or_default();
+        for p in projects.iter().filter(|p| p.consent) {
+            owner.chat.stop_above(p.state.context.workspace_id, level);
+        }
+    }));
+    *owner.pairing.lock().unwrap_or_else(PoisonError::into_inner) = Some(pairing.clone());
     let cell = Arc::new(OnceLock::new());
     let service = HostService {
         coordinator: coordinator.clone(),
         handle: cell.clone(),
-        consent: Some(consent.clone()),
         tunnels: HashMap::new(),
         #[cfg(test)]
         stalled: Arc::default(),
     };
-    let policy = consent.policy();
     let config = Config {
         identity,
         host_id,
         contract_hash,
     };
-    // The roster first (it also replays a READY that came before), so no admission runs against a
-    // consent that has not seen the device list.
-    uplink::install_roster(consent.roster());
-    if let Some(handle) = uplink::install_tunnels(config, policy, Box::new(service)) {
-        consent.set_handle(handle.clone());
+    // The roster first (it also replays a READY that came before), so no admission runs against
+    // a pairing that has not seen READY.
+    uplink::install_roster(pairing.roster());
+    if let Some(handle) = uplink::install_tunnels(config, pairing.policy(), Box::new(service)) {
+        pairing.set_handle(handle.clone());
         let _ = cell.set(handle);
         // P6: the direct listener, on unless the owner turned it off (D6).
-        uplink::install_direct(consent.direct_enabled());
+        uplink::install_direct(super::tunnel_devices::direct_enabled(&store));
     }
     true
 }
@@ -2653,7 +2673,6 @@ mod tests;
 pub(super) fn service_for_test(
     coordinator: Weak<Coordinator>,
     handle: Handle,
-    consent: Option<DeviceConsent>,
     stalled: Arc<std::sync::atomic::AtomicU32>,
 ) -> Box<dyn TunnelService> {
     let cell = Arc::new(OnceLock::new());
@@ -2661,7 +2680,6 @@ pub(super) fn service_for_test(
     Box::new(HostService {
         coordinator,
         handle: cell,
-        consent,
         tunnels: HashMap::new(),
         stalled,
     })

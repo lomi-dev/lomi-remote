@@ -1324,6 +1324,8 @@ pub struct LocalClient {
     events: std::collections::VecDeque<(usize, ipc::LocalStreamEvent)>,
     event_bytes: usize,
     subscriptions: std::collections::HashMap<String, StreamBinding>,
+    /// `host.events` answered on this connection: Host events are expected from then on.
+    host_events: bool,
     poisoned: bool,
 }
 fn setup_start_mode_result_matches(call: &LocalCall, result: &ipc::LocalResult) -> Option<bool> {
@@ -1436,6 +1438,7 @@ impl LocalClient {
             events: std::collections::VecDeque::new(),
             event_bytes: 0,
             subscriptions: std::collections::HashMap::new(),
+            host_events: false,
             poisoned: false,
         })
     }
@@ -1630,6 +1633,7 @@ impl LocalClient {
         }
         if let Ok(result) = &response.result {
             self.validate_result(&request.call, result)?;
+            self.host_events |= matches!(request.call, LocalCall::HostEvents {});
         }
         if let (LocalCall::Rpc(request), Ok(ipc::LocalResult::Rpc(reply))) =
             (&request.call, &response.result)
@@ -1935,8 +1939,7 @@ impl LocalClient {
                 };
                 matches!(self.subscriptions.get(id.as_str()), Some(StreamBinding::Workspace(expected)) if context.is_none_or(|value|expected == value))
             }
-            // shortcut: no `host.events` subscription is bound yet, so a Host event is unexpected; E1C binds it.
-            ipc::LocalStreamEvent::Host(_) => false,
+            ipc::LocalStreamEvent::Host(_) => self.host_events,
         };
         if valid {
             Ok(())

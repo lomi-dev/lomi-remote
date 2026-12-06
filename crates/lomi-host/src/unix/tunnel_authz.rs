@@ -1,73 +1,66 @@
-//! One authorization check for every tunnel request and stream (P3a.8). Pure and
-//! not wired in yet (P3a.9); `GateCore::request_allowed` still guards the old path.
-//! Order: grant validity, workspace sharing, workspace ceiling, device control
-//! level, local consent. Unknown and unshared workspaces are indistinguishable.
-#![allow(dead_code)]
-use lomi_host_store::{DeviceGrant, ProjectRecord};
-use lomi_remote_crypto::Permissions;
+//! One authorization check for every tunnel request and stream (`docs/specs/pairing.md` §9.3).
+//! Order: the pairing access exists for this device, the circuit is attested for the local pair,
+//! the workspace is shared (Host-level methods have none), the method's capabilities are within
+//! the access. Unknown and unshared workspaces are indistinguishable.
+use lomi_host_store::{PairState, ProjectRecord};
 use lomi_remote_protocol::{
-    Capability, CapabilitySet, ChatPermissions, ErrorCode, Method, MethodRights, RpcCall,
-    WorkspaceId, tunnel::OpenParams,
+    Capability, CapabilitySet, ChatPermissions, ErrorCode, Method, MethodRights, PairAccess,
+    RpcCall, WorkspaceId, ipc::ChatLevel, tunnel::OpenParams,
 };
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
-/// What a device may do: its grant plus the ceiling of every shared workspace.
+/// What a device may do: the pairing access (when it is the partner, attested for the pair) and
+/// the shared workspaces.
 pub(super) struct DeviceAccess {
-    grant: DeviceGrant,
-    /// Shared workspaces only; the chat level is already part of the capabilities.
-    sharing: BTreeMap<WorkspaceId, CapabilitySet>,
+    access: Option<PairAccess>,
+    sharing: BTreeSet<WorkspaceId>,
 }
 
 impl DeviceAccess {
-    pub(super) fn new(grant: DeviceGrant, sharing: BTreeMap<WorkspaceId, CapabilitySet>) -> Self {
-        Self { grant, sharing }
+    pub(super) fn new(access: Option<PairAccess>, sharing: BTreeSet<WorkspaceId>) -> Self {
+        Self { access, sharing }
     }
-    /// Ceilings as the Host publishes them: consented projects, chat level included.
-    pub(super) fn from_projects(grant: DeviceGrant, projects: &[ProjectRecord]) -> Self {
+    /// The local pair's access, only for its partner device on a circuit the relay attested for
+    /// that pair (`pair_id`); shared projects only.
+    pub(super) fn from_view(
+        pair: Option<&PairState>,
+        fingerprint: &[u8; 32],
+        pair_id: Option<[u8; 16]>,
+        projects: &[ProjectRecord],
+    ) -> Self {
+        let access = pair
+            .filter(|p| {
+                p.partner_device_fingerprint.as_ref() == Some(fingerprint)
+                    && pair_id == Some(p.pair_id.to_bytes())
+            })
+            .and_then(|p| p.outgoing.clone());
         let sharing = projects
             .iter()
             .filter(|p| p.consent)
-            .map(|p| {
-                let ceiling = p
-                    .chat_level
-                    .ceiling()
-                    .unwrap_or_else(CapabilitySet::control_with_workspace_tools);
-                (p.state.context.workspace_id, ceiling)
-            })
+            .map(|p| p.state.context.workspace_id)
             .collect();
-        Self::new(grant, sharing)
+        Self::new(access, sharing)
     }
-    /// What this device may do in `workspace`: the ceiling, without the control-only
-    /// capabilities until the grant controls (the set stays dependency-closed).
+    pub(super) fn access(&self) -> Option<&PairAccess> {
+        self.access.as_ref()
+    }
+    /// The Host chat level follows the access (spec §6): view → off, work → send, full → full.
+    pub(super) fn chat_level(&self) -> ChatLevel {
+        self.access
+            .as_ref()
+            .map_or(ChatLevel::Off, PairAccess::chat_level)
+    }
+    /// What this device may do in `workspace`.
     pub(super) fn capabilities(&self, workspace: &WorkspaceId) -> Option<CapabilitySet> {
-        let ceiling = self.sharing.get(workspace)?;
-        if self.controls() {
-            return Some(ceiling.clone());
-        }
-        const CONTROL_ONLY: [Capability; 8] = [
-            Capability::TerminalControl,
-            Capability::TerminalManage,
-            Capability::FilesWrite,
-            Capability::GitWrite,
-            Capability::GitNetwork,
-            Capability::ChatSend,
-            Capability::ChatPermissionsEdit,
-            Capability::ChatPermissionsFull,
-        ];
-        let kept: Vec<Capability> = Capability::ALL
-            .into_iter()
-            .filter(|c| ceiling.contains(*c) && !CONTROL_ONLY.contains(c))
-            .collect();
-        CapabilitySet::try_from(kept).ok()
-    }
-    /// Control needs both the account ceiling and the code confirmation on this Host.
-    fn controls(&self) -> bool {
-        self.grant.ceiling == Permissions::Control && self.grant.control_confirmed_at.is_some()
+        self.sharing
+            .contains(workspace)
+            .then(|| self.access.as_ref().map(|a| a.capabilities().clone()))
+            .flatten()
     }
 }
 
 pub(super) struct Target<'a> {
-    /// `None`: device-scoped (directory, transfer); only the grant is checked.
+    /// `None`: device-scoped (directory, transfer) or Host-level (`workspace.recent/open`).
     workspace: Option<&'a WorkspaceId>,
     method: Option<Method>,
     chat_mode: Option<ChatPermissions>,
@@ -90,6 +83,15 @@ impl<'a> Target<'a> {
             },
             repository_execution: false,
         })
+    }
+    /// A Host-level call (spec §9.2): no workspace, only the access counts.
+    pub(super) fn host(method: Method) -> Self {
+        Self {
+            workspace: None,
+            method: Some(method),
+            chat_mode: None,
+            repository_execution: false,
+        }
     }
     /// A control message inside an open stream, e.g. `terminal.input`.
     pub(super) fn message(workspace: &'a WorkspaceId, method: Method) -> Self {
@@ -118,7 +120,9 @@ impl<'a> Target<'a> {
         };
         Self::message(workspace, method)
     }
-    /// The caller knows what the operation will execute (hooks) or the thread's mode.
+    /// The caller knows what the operation will execute (hooks). No catalog method runs hooks
+    /// yet (the embedded Git engine has none); one that does must use this.
+    #[allow(dead_code)]
     pub(super) fn with_repository_execution(mut self) -> Self {
         self.repository_execution = true;
         self
@@ -133,22 +137,14 @@ impl<'a> Target<'a> {
 pub(super) struct Granted;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Consent {
-    GitExecute,
-    ChatMode(ChatPermissions),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Denied {
-    /// Grant revoked, expired or not confirmed by the server recently enough.
+    /// No pairing access for this device on this circuit (not the partner, access off, pair
+    /// revoked or the circuit attested for another pair).
     Revoked,
     WorkspaceUnshared,
     Scope,
-    /// The device is read-only until the code is confirmed (P3a.10 asks for it).
-    ControlNotConfirmed,
-    NeedsLocalConsent(Consent),
-    /// The control prompt could not be raised (rate limit, open prompts, one per device).
-    ControlLimited,
+    /// Running repository hooks needs `git.execute`.
+    RepositoryExecution,
 }
 
 impl Denied {
@@ -156,129 +152,45 @@ impl Denied {
         match self {
             Self::Revoked => ErrorCode::AuthRequired,
             Self::WorkspaceUnshared => ErrorCode::WorkspaceUnshared,
-            Self::ControlLimited => ErrorCode::ResourceExhausted,
-            Self::NeedsLocalConsent(Consent::GitExecute) => ErrorCode::RepositoryExecutionRequired,
-            Self::Scope | Self::ControlNotConfirmed | Self::NeedsLocalConsent(_) => {
-                ErrorCode::ScopeDenied
-            }
+            Self::RepositoryExecution => ErrorCode::RepositoryExecutionRequired,
+            Self::Scope => ErrorCode::ScopeDenied,
         }
     }
 }
 
-pub(super) fn authorize(
-    device: &DeviceAccess,
-    target: &Target<'_>,
-    now: u64,
-) -> Result<Granted, Denied> {
-    if !device.grant.is_valid(now) {
-        return Err(Denied::Revoked);
-    }
-    let (Some(workspace), Some(method)) = (target.workspace, target.method) else {
+pub(super) fn authorize(device: &DeviceAccess, target: &Target<'_>) -> Result<Granted, Denied> {
+    let access = device.access.as_ref().ok_or(Denied::Revoked)?;
+    let Some(method) = target.method else {
         return Ok(Granted);
     };
-    let ceiling = device
-        .sharing
-        .get(workspace)
-        .ok_or(Denied::WorkspaceUnshared)?;
+    if let Some(workspace) = target.workspace
+        && !device.sharing.contains(workspace)
+    {
+        return Err(Denied::WorkspaceUnshared);
+    }
+    let caps = access.capabilities();
     // A stored operation carries the rights it was admitted with and the owner checks them (and
-    // that the same device made it) when it looks the operation up; here the workspace and
-    // the control level (`operation.cancel`) are what count.
+    // that the same device made it) when it looks the operation up; here the workspace counts.
     let rights: &[Capability] = match method.rights() {
         MethodRights::Static(rights) => rights,
         MethodRights::StoredOperationRights => &[Capability::WorkspaceRead],
     };
-    if rights.iter().any(|c| !ceiling.contains(*c)) {
+    if rights.iter().any(|c| !caps.contains(*c)) {
         return Err(Denied::Scope);
     }
-    if needs_control(method) && !device.controls() {
-        return Err(Denied::ControlNotConfirmed);
-    }
     if let Some(mode) = target.chat_mode
-        && !ceiling.contains(match mode {
+        && !caps.contains(match mode {
             ChatPermissions::ReadOnly => Capability::ChatSend,
             ChatPermissions::Edit => Capability::ChatPermissionsEdit,
             ChatPermissions::Full => Capability::ChatPermissionsFull,
         })
     {
-        return Err(Denied::NeedsLocalConsent(Consent::ChatMode(mode)));
+        return Err(Denied::Scope);
     }
-    if target.repository_execution && !ceiling.contains(Capability::GitExecute) {
-        return Err(Denied::NeedsLocalConsent(Consent::GitExecute));
+    if target.repository_execution && !caps.contains(Capability::GitExecute) {
+        return Err(Denied::RepositoryExecution);
     }
     Ok(Granted)
-}
-
-/// Methods that change state or take terminal control. Exhaustive on purpose: a new
-/// catalog method does not compile until it is classified here.
-pub(super) fn needs_control(method: Method) -> bool {
-    match method {
-        Method::WorkspaceGet
-        | Method::WorkspaceCapabilities
-        | Method::WorkspaceSubscribe
-        | Method::TerminalAttach
-        | Method::TerminalSnapshot
-        | Method::TerminalAck
-        | Method::FilesList
-        | Method::FilesStat
-        | Method::FilesRead
-        | Method::FilesSearchNames
-        | Method::FilesWatch
-        | Method::GitRepositories
-        | Method::GitStatus
-        | Method::GitDiff
-        | Method::GitLog
-        | Method::GitShow
-        | Method::ChatProviders
-        | Method::ChatThreadsList
-        | Method::ChatThreadGet
-        | Method::ChatSubscribe
-        | Method::ChatTurnDiff
-        | Method::ChatThreadCommands
-        | Method::ChatTabsList
-        | Method::CliUsage
-        | Method::WorkspaceRecent
-        | Method::OperationStatus => false,
-        Method::TerminalCreate
-        | Method::TerminalSplit
-        | Method::TerminalRename
-        | Method::TerminalMove
-        | Method::TerminalClose
-        | Method::TerminalRestart
-        | Method::TerminalClaim
-        | Method::TerminalRenew
-        | Method::TerminalRelease
-        | Method::TerminalInput
-        | Method::TerminalResize
-        | Method::FilesCreate
-        | Method::FilesMkdir
-        | Method::FilesRename
-        | Method::FilesRemove
-        | Method::GitStage
-        | Method::GitUnstage
-        | Method::GitCommit
-        | Method::GitFetch
-        | Method::GitPush
-        | Method::GitPull
-        | Method::ChatThreadCreate
-        | Method::ChatThreadUpdate
-        | Method::ChatThreadSetPermissions
-        | Method::ChatThreadDelete
-        | Method::ChatSend
-        | Method::ChatAttachmentBegin
-        | Method::ChatStop
-        | Method::ChatTurnUndo
-        | Method::ChatThreadRewind
-        // Read-only, but it serves the composer and carries `chat.send` like every such call.
-        | Method::ChatThreadFiles
-        | Method::ChatSteer
-        | Method::ChatAnswer
-        | Method::ChatRespond
-        | Method::ChatTabOpen
-        | Method::ChatTabBind
-        | Method::ChatTabClose
-        | Method::WorkspaceOpen
-        | Method::OperationCancel => true,
-    }
 }
 
 /// Workspace embedded in the call; `None` for chat calls.
@@ -351,65 +263,231 @@ pub(super) fn call_workspace(call: &RpcCall) -> Option<&WorkspaceId> {
 mod tests {
     use super::*;
     use lomi_remote_protocol::{
-        ChatThreadId, PaneId, SessionEpoch,
-        ipc::ChatLevel,
+        AccessPreset, ChatThreadId, DecimalU64, DeviceDisplayName, PairId, PairMemberKind,
+        PairPeer, PairSlot, PaneId, SessionEpoch,
         rpc::{EncodedPathId, TerminalDimension},
         tunnel::{ChatOpen, FilesWatchOpen, StreamKind, TerminalOpen, TransferOpen},
     };
 
-    const NOW: u64 = 10 * 24 * 60 * 60 * 1000;
     const A: &str = "11111111-1111-4111-8111-111111111111";
     const B: &str = "22222222-2222-4222-8222-222222222222";
+    const PRESETS: [AccessPreset; 3] = [AccessPreset::View, AccessPreset::Work, AccessPreset::Full];
     fn ws(id: &str) -> WorkspaceId {
         WorkspaceId::try_from(id.to_string()).unwrap()
     }
-    fn full() -> CapabilitySet {
-        ChatLevel::Full.ceiling().unwrap()
-    }
-    fn grant(ceiling: Permissions, confirmed: bool) -> DeviceGrant {
-        DeviceGrant {
-            device_key: [1; 32],
-            account_id: [2; 16],
-            device_id: [3; 16],
-            device_name: "d".into(),
-            device_kind: "k".into(),
-            ceiling,
-            granted_at: 0,
-            authorization_expires_at: NOW + 1000,
-            authorization_epoch: 1,
-            server_confirmed_at: NOW,
-            control_confirmed_at: confirmed.then_some(NOW),
-        }
-    }
-    fn access(g: DeviceGrant, ceiling: CapabilitySet) -> DeviceAccess {
-        DeviceAccess::new(g, BTreeMap::from([(ws(A), ceiling)]))
-    }
-    fn control() -> DeviceGrant {
-        grant(Permissions::Control, true)
+    fn device(preset: Option<AccessPreset>) -> DeviceAccess {
+        DeviceAccess::new(
+            preset.map(|p| PairAccess::preset(p).unwrap()),
+            BTreeSet::from([ws(A)]),
+        )
     }
     fn rights(m: Method) -> &'static [Capability] {
         match m.rights() {
             MethodRights::Static(r) => r,
-            MethodRights::StoredOperationRights => &[],
+            MethodRights::StoredOperationRights => &[Capability::WorkspaceRead],
         }
     }
-    fn methods() -> impl Iterator<Item = Method> {
-        Method::ALL
-            .iter()
-            .copied()
-            // Host-level pairing methods (D6) have no workspace; E1C covers them separately.
-            .filter(|m| {
-                !matches!(
-                    m,
-                    Method::OperationStatus
-                        | Method::OperationCancel
-                        | Method::WorkspaceRecent
-                        | Method::WorkspaceOpen
-                )
-            })
+    fn host_level(m: Method) -> bool {
+        matches!(m, Method::WorkspaceRecent | Method::WorkspaceOpen)
     }
-    fn opens() -> Vec<OpenParams> {
-        vec![
+    fn target(a: &WorkspaceId, m: Method) -> Target<'_> {
+        if host_level(m) {
+            Target::host(m)
+        } else {
+            Target::message(a, m)
+        }
+    }
+
+    /// Every preset against every catalog method: allowed exactly when the manifest's
+    /// `requires` is within the preset, refused without access.
+    #[test]
+    fn preset_by_method_matrix() {
+        let a = ws(A);
+        for preset in PRESETS {
+            let caps = preset.capabilities().unwrap();
+            for m in Method::ALL.iter().copied() {
+                let expected = if rights(m).iter().all(|c| caps.contains(*c)) {
+                    Ok(Granted)
+                } else {
+                    Err(Denied::Scope)
+                };
+                assert_eq!(
+                    authorize(&device(Some(preset)), &target(&a, m)),
+                    expected,
+                    "{preset:?} {m:?}"
+                );
+            }
+        }
+        for m in Method::ALL.iter().copied() {
+            assert_eq!(
+                authorize(&device(None), &target(&a, m)),
+                Err(Denied::Revoked),
+                "{m:?}"
+            );
+        }
+    }
+
+    /// The table in spec §6, spot-checked per method group so the matrix above is not only
+    /// checked against itself.
+    #[test]
+    fn method_groups_follow_the_preset_table() {
+        let a = ws(A);
+        let allowed = |p, m| authorize(&device(Some(p)), &target(&a, m)).is_ok();
+        let reads = [
+            Method::WorkspaceGet,
+            Method::TerminalAttach,
+            Method::FilesRead,
+            Method::GitStatus,
+            Method::ChatThreadsList,
+            Method::OperationStatus,
+        ];
+        let work = [
+            Method::TerminalInput,
+            Method::TerminalCreate,
+            Method::FilesCreate,
+            Method::GitCommit,
+            Method::ChatSend,
+            Method::WorkspaceRecent,
+            Method::WorkspaceOpen,
+        ];
+        let full = [Method::GitPush, Method::GitFetch, Method::GitPull];
+        for m in reads {
+            assert!(PRESETS.iter().all(|p| allowed(*p, m)), "{m:?}");
+        }
+        for m in work {
+            assert!(!allowed(AccessPreset::View, m), "{m:?}");
+            assert!(
+                allowed(AccessPreset::Work, m) && allowed(AccessPreset::Full, m),
+                "{m:?}"
+            );
+        }
+        for m in full {
+            assert!(
+                !allowed(AccessPreset::Work, m) && allowed(AccessPreset::Full, m),
+                "{m:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unshared_workspaces_are_refused_and_host_level_calls_need_none() {
+        let b = ws(B);
+        let d = device(Some(AccessPreset::Full));
+        for m in Method::ALL.iter().copied().filter(|m| !host_level(*m)) {
+            assert_eq!(
+                authorize(&d, &Target::message(&b, m)),
+                Err(Denied::WorkspaceUnshared),
+                "{m:?}"
+            );
+        }
+        let none = DeviceAccess::new(PairAccess::preset(AccessPreset::Work), BTreeSet::new());
+        assert_eq!(
+            authorize(&none, &Target::host(Method::WorkspaceRecent)),
+            Ok(Granted)
+        );
+        assert!(none.capabilities(&ws(A)).is_none());
+    }
+
+    #[test]
+    fn chat_modes_and_hooks_follow_the_preset() {
+        let a = ws(A);
+        let create = |mode| Target::message(&a, Method::ChatThreadCreate).with_chat_mode(mode);
+        let git = || Target::message(&a, Method::GitPull).with_repository_execution();
+        let work = device(Some(AccessPreset::Work));
+        assert_eq!(
+            authorize(&work, &create(ChatPermissions::ReadOnly)),
+            Ok(Granted)
+        );
+        for mode in [ChatPermissions::Edit, ChatPermissions::Full] {
+            assert_eq!(authorize(&work, &create(mode)), Err(Denied::Scope));
+        }
+        let full = device(Some(AccessPreset::Full));
+        assert_eq!(
+            authorize(&full, &create(ChatPermissions::Full)),
+            Ok(Granted)
+        );
+        assert_eq!(authorize(&full, &git()), Ok(Granted));
+        let mut no_exec: Vec<Capability> = AccessPreset::Full.capabilities().unwrap().into();
+        no_exec.retain(|c| *c != Capability::GitExecute);
+        let custom = DeviceAccess::new(
+            Some(PairAccess::custom(CapabilitySet::try_from(no_exec).unwrap()).unwrap()),
+            BTreeSet::from([ws(A)]),
+        );
+        assert_eq!(authorize(&custom, &git()), Err(Denied::RepositoryExecution));
+    }
+
+    #[test]
+    fn access_needs_the_partner_key_and_the_attested_pair() {
+        let pair_id = PairId::try_from(A.to_string()).unwrap();
+        let name = DeviceDisplayName::try_from("x".to_string()).unwrap();
+        let peer = |slot| PairPeer {
+            slot,
+            kind: PairMemberKind::Mobile,
+            name: name.clone(),
+            last_seen_at: None::<DecimalU64>,
+        };
+        let state = PairState {
+            pair_id,
+            account_id: [1; 16],
+            epoch: 1,
+            created_at: 0,
+            me: peer(PairSlot::CREATOR),
+            partner: peer(PairSlot::REDEEMER),
+            partner_device_id: None,
+            partner_device_fingerprint: Some([7; 32]),
+            partner_host_fingerprint: None,
+            own_device_fingerprint: None,
+            check: None,
+            outgoing: PairAccess::preset(AccessPreset::Work),
+            incoming: None,
+            version: 1,
+            mirror_pending: false,
+        };
+        let id = Some(pair_id.to_bytes());
+        assert!(
+            DeviceAccess::from_view(Some(&state), &[7; 32], id, &[])
+                .access()
+                .is_some()
+        );
+        assert!(
+            DeviceAccess::from_view(Some(&state), &[8; 32], id, &[])
+                .access()
+                .is_none(),
+            "other device"
+        );
+        assert!(
+            DeviceAccess::from_view(Some(&state), &[7; 32], Some([9; 16]), &[])
+                .access()
+                .is_none(),
+            "other pair"
+        );
+        assert!(
+            DeviceAccess::from_view(Some(&state), &[7; 32], None, &[])
+                .access()
+                .is_none(),
+            "unattested"
+        );
+        assert!(
+            DeviceAccess::from_view(None, &[7; 32], id, &[])
+                .access()
+                .is_none(),
+            "no pair"
+        );
+        let off = PairState {
+            outgoing: None,
+            ..state
+        };
+        assert!(
+            DeviceAccess::from_view(Some(&off), &[7; 32], id, &[])
+                .access()
+                .is_none(),
+            "access off"
+        );
+    }
+
+    #[test]
+    fn stream_matrix() {
+        let opens = vec![
             OpenParams::Directory,
             OpenParams::Terminal(TerminalOpen {
                 workspace_id: ws(A),
@@ -431,176 +509,7 @@ mod tests {
             OpenParams::Transfer(TransferOpen {
                 request_id: lomi_remote_protocol::RequestId::try_from(A.to_string()).unwrap(),
             }),
-        ]
-    }
-    /// Unshared workspace B, and the same params re-pointed at it.
-    fn other(open: &OpenParams) -> OpenParams {
-        match open.clone() {
-            OpenParams::Terminal(mut p) => {
-                p.workspace_id = ws(B);
-                OpenParams::Terminal(p)
-            }
-            OpenParams::Chat(mut p) => {
-                p.workspace_id = ws(B);
-                OpenParams::Chat(p)
-            }
-            OpenParams::FilesWatch(mut p) => {
-                p.workspace_id = ws(B);
-                OpenParams::FilesWatch(p)
-            }
-            o => o,
-        }
-    }
-    fn at(device: &DeviceAccess, target: &Target<'_>) -> Result<Granted, Denied> {
-        authorize(device, target, NOW)
-    }
-    fn revoked_grants() -> [DeviceGrant; 2] {
-        let mut stale = control();
-        stale.server_confirmed_at = 0;
-        stale.authorization_expires_at = u64::MAX;
-        let mut expired = control();
-        expired.authorization_expires_at = NOW;
-        [stale, expired]
-    }
-
-    #[test]
-    fn method_matrix() {
-        let a = ws(A);
-        let b = ws(B);
-        let mut cells = 0;
-        for m in methods() {
-            let t = Target::message(&a, m);
-            // (a) full control in a shared workspace
-            assert_eq!(at(&access(control(), full()), &t), Ok(Granted), "{m:?}");
-            // (b) every method needs rights; drop the last (a leaf of the dependency closure)
-            let r = rights(m);
-            let missing = CapabilitySet::try_from(r[..r.len() - 1].to_vec()).unwrap();
-            assert_eq!(
-                at(&access(control(), missing), &t),
-                Err(Denied::Scope),
-                "{m:?}"
-            );
-            // (c) another workspace
-            let t_other = Target::message(&b, m);
-            assert_eq!(
-                at(&access(control(), full()), &t_other),
-                Err(Denied::WorkspaceUnshared),
-                "{m:?}"
-            );
-            // (d) read level: observe ceiling, or control ceiling without the code
-            for g in [
-                grant(Permissions::Observe, true),
-                grant(Permissions::Control, false),
-            ] {
-                let got = at(&access(g, full()), &t);
-                if needs_control(m) {
-                    assert_eq!(got, Err(Denied::ControlNotConfirmed), "{m:?}");
-                } else {
-                    assert_eq!(got, Ok(Granted), "{m:?}");
-                }
-            }
-            // (e) revoked or expired
-            for g in revoked_grants() {
-                assert_eq!(at(&access(g, full()), &t), Err(Denied::Revoked), "{m:?}");
-            }
-            cells += 1;
-        }
-        assert_eq!(cells, Method::ALL.len() - 4);
-    }
-
-    #[test]
-    fn classification_covers_catalog() {
-        for m in Method::ALL.iter().copied() {
-            let writes = rights(m).iter().any(|c| {
-                matches!(
-                    c,
-                    Capability::TerminalControl
-                        | Capability::TerminalManage
-                        | Capability::FilesWrite
-                        | Capability::GitWrite
-                        | Capability::GitNetwork
-                        | Capability::ChatSend
-                )
-            });
-            let mutating = lomi_remote_protocol::is_durable_mutation(m)
-                || lomi_remote_protocol::is_chat_mutation(m);
-            assert!(!(writes || mutating) || needs_control(m), "{m:?}");
-        }
-        // Operation lookup is read-only; cancel is not.
-        assert!(!needs_control(Method::OperationStatus) && needs_control(Method::OperationCancel));
-    }
-
-    #[test]
-    fn operation_methods_need_the_workspace_and_cancel_needs_control() {
-        let a = ws(A);
-        let status = Target::message(&a, Method::OperationStatus);
-        let cancel = Target::message(&a, Method::OperationCancel);
-        assert_eq!(
-            at(&access(grant(Permissions::Observe, false), full()), &status),
-            Ok(Granted)
-        );
-        assert_eq!(
-            at(&access(grant(Permissions::Observe, false), full()), &cancel),
-            Err(Denied::ControlNotConfirmed)
-        );
-        assert_eq!(at(&access(control(), full()), &cancel), Ok(Granted));
-        let b = ws(B);
-        assert_eq!(
-            at(
-                &access(control(), full()),
-                &Target::message(&b, Method::OperationStatus)
-            ),
-            Err(Denied::WorkspaceUnshared)
-        );
-    }
-
-    #[test]
-    fn chat_off_denies_chat_methods() {
-        let a = ws(A);
-        let off = ChatLevel::Off
-            .ceiling()
-            .unwrap_or_else(CapabilitySet::control_with_workspace_tools);
-        for m in Method::ALL
-            .iter()
-            .copied()
-            .filter(|m| rights(*m).contains(&Capability::ChatRead))
-        {
-            assert_eq!(
-                at(&access(control(), off.clone()), &Target::message(&a, m)),
-                Err(Denied::Scope),
-                "{m:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn local_consent_is_reported() {
-        let a = ws(A);
-        let send_only = ChatLevel::Send.ceiling().unwrap();
-        let device = access(control(), send_only);
-        let create = |mode| Target::message(&a, Method::ChatThreadCreate).with_chat_mode(mode);
-        assert_eq!(at(&device, &create(ChatPermissions::ReadOnly)), Ok(Granted));
-        for mode in [ChatPermissions::Edit, ChatPermissions::Full] {
-            assert_eq!(
-                at(&device, &create(mode)),
-                Err(Denied::NeedsLocalConsent(Consent::ChatMode(mode)))
-            );
-        }
-        let git = Target::message(&a, Method::GitPull).with_repository_execution();
-        assert_eq!(
-            at(&device, &git),
-            Err(Denied::NeedsLocalConsent(Consent::GitExecute))
-        );
-        let mut with_exec = Vec::from(CapabilitySet::control_with_workspace_tools());
-        with_exec.push(Capability::GitExecute);
-        let device = access(control(), CapabilitySet::try_from(with_exec).unwrap());
-        assert_eq!(at(&device, &git), Ok(Granted));
-    }
-
-    #[test]
-    fn stream_matrix() {
-        let opens = opens();
-        // Every kind a device may open is in the matrix (rpc and media never are).
+        ];
         let kinds: Vec<_> = opens.iter().map(OpenParams::kind).collect();
         for k in [
             StreamKind::Directory,
@@ -613,39 +522,29 @@ mod tests {
         }
         for open in &opens {
             let t = Target::open(open);
-            let scoped = !matches!(open, OpenParams::Directory | OpenParams::Transfer(_));
-            assert_eq!(at(&access(control(), full()), &t), Ok(Granted));
-            // Opening observes only, so read level is enough.
-            assert_eq!(
-                at(&access(grant(Permissions::Observe, false), full()), &t),
-                Ok(Granted)
-            );
-            let empty = CapabilitySet::try_from(vec![Capability::WorkspaceRead]).unwrap();
-            let denied = at(&access(control(), empty), &t);
-            let unshared = other(open);
-            let got = at(&access(control(), full()), &Target::open(&unshared));
-            if scoped {
-                assert_eq!(denied, Err(Denied::Scope), "{:?}", open.kind());
-                assert_eq!(got, Err(Denied::WorkspaceUnshared), "{:?}", open.kind());
-            } else {
-                assert_eq!((denied, got), (Ok(Granted), Ok(Granted)));
+            // Opening observes only, so `view` is enough; without access nothing opens.
+            for preset in PRESETS {
+                assert_eq!(
+                    authorize(&device(Some(preset)), &t),
+                    Ok(Granted),
+                    "{:?}",
+                    open.kind()
+                );
             }
-            for g in revoked_grants() {
-                assert_eq!(at(&access(g, full()), &t), Err(Denied::Revoked));
-            }
+            assert_eq!(authorize(&device(None), &t), Err(Denied::Revoked));
         }
     }
 
     #[test]
     fn error_codes() {
+        assert_eq!(Denied::Revoked.code(), ErrorCode::AuthRequired);
         assert_eq!(
             Denied::WorkspaceUnshared.code(),
             ErrorCode::WorkspaceUnshared
         );
-        assert_eq!(Denied::ControlNotConfirmed.code(), ErrorCode::ScopeDenied);
-        assert_eq!(Denied::ControlLimited.code(), ErrorCode::ResourceExhausted);
+        assert_eq!(Denied::Scope.code(), ErrorCode::ScopeDenied);
         assert_eq!(
-            Denied::NeedsLocalConsent(Consent::GitExecute).code(),
+            Denied::RepositoryExecution.code(),
             ErrorCode::RepositoryExecutionRequired
         );
     }

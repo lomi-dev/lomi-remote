@@ -96,22 +96,24 @@ pub(crate) fn matches(
             matches!(result, R::NativeEditorDisposition(disposition)
             if disposition.operation_id == read.intent_id)
         }
-        C::ChatLevelSet(p) => {
-            matches!(result, R::ChatLevel(s) if p.workspace_id == s.workspace_id && p.level == s.level)
-        }
         C::ChatThreads(p) => matches!(result, R::ChatThreads(threads)
             if threads.0.iter().all(|t| t.workspace_id == p.workspace_id)),
         C::ChatStop(p) => matches!(result, R::ChatThread(t) if p.thread_id == t.thread_id),
         C::ChatDelete(_) => matches!(result, R::ChatDeleted {}),
         C::ChatAudit(_) => matches!(result, R::ChatAudit(_)),
-        C::DevicesList {} | C::DevicesApprove(_) | C::DevicesDeny(_) | C::DevicesRevoke(_) => {
-            matches!(result, R::Devices(_))
-        }
-        C::DevicesModeGet {} => matches!(result, R::DeviceMode(_)),
-        C::DevicesModeSet(p) => matches!(result, R::DeviceMode(s) if p == s),
-        C::DevicesNotices {} => matches!(result, R::DeviceNotices(_)),
         C::DirectStatus {} => matches!(result, R::Direct(_)),
         C::DirectSet(p) => matches!(result, R::Direct(s) if p.enabled == s.enabled),
+        C::PairStatus {} | C::PairCodeCancel {} | C::HostEvents {} => {
+            matches!(result, R::PairStatus(_))
+        }
+        C::PairTrust(trust) => matches!(result, R::PairStatus(status)
+            if status.pair.as_ref().is_some_and(|p| p.pair_id == trust.pair_id)),
+        C::PairAccessSet(set) => matches!(result, R::PairStatus(status)
+            if status.pair.as_ref().is_some_and(|p| p.outgoing == set.access)),
+        C::Unpair(_) => matches!(result, R::PairStatus(status) if status.pair.is_none()),
+        C::PairCodeCreate(create) => {
+            matches!(result, R::PairCode(code) if code.access == create.access)
+        }
         _ => return None,
     })
 }
@@ -120,25 +122,61 @@ pub(crate) fn matches(
 mod tests {
     use super::*;
 
-    /// Regression: these answers were matched only by the Unix client, so on Windows every
-    /// device call failed as an invalid frame. Both clients now take them from here.
+    /// Both clients take these answers from here (a Unix-only match once failed every call on
+    /// Windows as an invalid frame).
     #[test]
-    fn device_chat_and_direct_answers_are_matched_for_both_platforms() {
+    fn pairing_and_direct_answers_are_matched_for_both_platforms() {
+        use lomi_remote_protocol::{AccessPreset, PairAccess, PairStatus, rpc::Confirmed};
         let host = HostId::try_from("c25f73d4-4a06-478a-aef0-85586eaae01f".to_owned()).unwrap();
         let runtime =
             RuntimeId::try_from("664f9f98-8a5c-4ae5-80c1-82c6a5b3d45e".to_owned()).unwrap();
-        let notices =
-            LocalResult::DeviceNotices(lomi_remote_protocol::rpc::BoundedList(Vec::new()));
-        assert_eq!(
-            matches(&LocalCall::DevicesNotices {}, &notices, host, runtime),
-            Some(true)
-        );
+        let status = LocalResult::PairStatus(Box::new(PairStatus {
+            pair: None,
+            code: None,
+        }));
         for call in [
-            LocalCall::DevicesList {},
-            LocalCall::DevicesModeGet {},
-            LocalCall::DirectStatus {},
+            LocalCall::PairStatus {},
+            LocalCall::PairCodeCancel {},
+            LocalCall::HostEvents {},
+            LocalCall::Unpair(ipc::LocalOperatorIntent {
+                operator_intent: Confirmed::Confirmed,
+            }),
         ] {
-            assert_eq!(matches(&call, &notices, host, runtime), Some(false));
+            assert_eq!(matches(&call, &status, host, runtime), Some(true));
         }
+        let set = LocalCall::PairAccessSet(lomi_remote_protocol::LocalPairAccessSet {
+            access: None,
+            operator_intent: Confirmed::Confirmed,
+        });
+        assert_eq!(
+            matches(&set, &status, host, runtime),
+            Some(false),
+            "an access change answered without a pair"
+        );
+        assert_eq!(
+            matches(&LocalCall::DirectStatus {}, &status, host, runtime),
+            Some(false)
+        );
+        let work = PairAccess::preset(AccessPreset::Work).unwrap();
+        let create = |access: &PairAccess| {
+            LocalCall::PairCodeCreate(lomi_remote_protocol::LocalPairCodeCreate {
+                access: access.clone(),
+                name: "woro-server".to_owned().try_into().unwrap(),
+                device: None,
+                operator_intent: Confirmed::Confirmed,
+            })
+        };
+        let code = LocalResult::PairCode(lomi_remote_protocol::LocalPairCode {
+            code: "ABCDEFGH".to_owned().try_into().unwrap(),
+            expires_at: lomi_remote_protocol::DecimalU64(1),
+            access: work.clone(),
+        });
+        assert_eq!(matches(&create(&work), &code, host, runtime), Some(true));
+        let full = PairAccess::preset(AccessPreset::Full).unwrap();
+        assert_eq!(
+            matches(&create(&full), &code, host, runtime),
+            Some(false),
+            "a code for other access than asked"
+        );
     }
 }

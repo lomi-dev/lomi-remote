@@ -2,7 +2,6 @@ pub mod attach;
 pub mod bootstrap;
 pub mod browser;
 pub mod cli;
-pub mod devices;
 pub mod diagnostics;
 pub mod direct;
 pub mod git_credentials;
@@ -26,6 +25,7 @@ pub mod maintenance_commands {
     }
 }
 pub mod operator;
+pub mod pairing;
 #[cfg(unix)]
 pub mod probe;
 pub mod service;

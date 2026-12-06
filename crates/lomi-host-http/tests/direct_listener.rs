@@ -149,6 +149,7 @@ fn attested(device: &Identity) -> AttestedDevice {
         fingerprint: b.fingerprint().unwrap(),
         auth_epoch: 1,
         expires_at: u64::MAX / 2,
+        pair_id: None,
     }
 }
 

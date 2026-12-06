@@ -5,8 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use lomi_remote_protocol::{
     WorkspaceId,
     ipc::{
-        LocalCall, LocalResult, LocalSharing, LocalWorkspaceDetails, LocalWorkspaceRead,
-        LocalWorkspaceSummary,
+        LocalCall, LocalResult, LocalWorkspaceDetails, LocalWorkspaceRead, LocalWorkspaceSummary,
     },
     rpc::{PaneState, TerminalLayout, WorkspaceState},
 };
@@ -21,10 +20,9 @@ use std::cell::{Cell, RefCell};
 
 const LOG_PAGE_SIZE: usize = 64;
 const TAB_LABELS: [&str; 3] = ["Open tabs", "Logs", "Settings"];
-const SETTINGS_ACTIONS: [PanelAction; 4] = [
+const SETTINGS_ACTIONS: [PanelAction; 3] = [
     PanelAction::Rename,
     PanelAction::Profiles,
-    PanelAction::Share,
     PanelAction::Remove,
 ];
 
@@ -59,7 +57,6 @@ pub(super) enum PanelAction {
     None,
     Sidebar,
     Footer,
-    Share,
     Profiles,
     Rename,
     Remove,
@@ -621,17 +618,6 @@ impl WorkspacePanel {
         match action {
             PanelAction::Rename => "Rename workspace",
             PanelAction::Profiles => "Terminal profiles",
-            PanelAction::Share => {
-                if self
-                    .workspace
-                    .as_ref()
-                    .is_some_and(|workspace| workspace.sharing == LocalSharing::Enabled)
-                {
-                    "Unshare workspace"
-                } else {
-                    "Share workspace"
-                }
-            }
             PanelAction::Remove => "Remove workspace",
             _ => "",
         }
@@ -1275,7 +1261,6 @@ fn panel_action_key(action: PanelAction) -> Option<KeyCode> {
     match action {
         PanelAction::Rename => Some(KeyCode::Char('n')),
         PanelAction::Profiles => Some(KeyCode::Char('p')),
-        PanelAction::Share => Some(KeyCode::Char('s')),
         PanelAction::Remove => Some(KeyCode::Char('d')),
         _ => None,
     }
@@ -1723,19 +1708,7 @@ mod tests {
     }
 
     #[test]
-    fn share_action_label_reflects_the_bound_workspace_preference() {
-        let id = WorkspaceId::from_bytes([1; 16]).unwrap();
-        let mut panel = WorkspacePanel::default();
-        panel.workspace = Some(workspace(id, "Alpha"));
-        assert_eq!(
-            panel.settings_action_label(PanelAction::Share),
-            "Share workspace"
-        );
-        panel.workspace.as_mut().unwrap().sharing = LocalSharing::Enabled;
-        assert_eq!(
-            panel.settings_action_label(PanelAction::Share),
-            "Unshare workspace"
-        );
+    fn settings_action_keys_are_stable() {
         assert_eq!(
             panel_action_key(PanelAction::Rename),
             Some(KeyCode::Char('n'))
@@ -1743,10 +1716,6 @@ mod tests {
         assert_eq!(
             panel_action_key(PanelAction::Profiles),
             Some(KeyCode::Char('p'))
-        );
-        assert_eq!(
-            panel_action_key(PanelAction::Share),
-            Some(KeyCode::Char('s'))
         );
         assert_eq!(
             panel_action_key(PanelAction::Remove),

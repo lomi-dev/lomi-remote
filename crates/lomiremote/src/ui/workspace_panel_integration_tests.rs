@@ -547,7 +547,7 @@ fn shortcuts_navigation_hint_scrolls_without_closing_on_enter() {
 }
 
 #[test]
-fn successful_add_cancel_share_binds_new_workspace_for_settings_actions() {
+fn successful_add_binds_new_workspace_for_settings_actions() {
     let fixture = TempDirectory::new();
     let selected_path = fixture.0.canonicalize().unwrap();
     let expected_name = LocalProjectName::try_from("New project".to_owned()).unwrap();
@@ -575,26 +575,9 @@ fn successful_add_cancel_share_binds_new_workspace_for_settings_actions() {
         dashboard.selected_workspace().unwrap().workspace_id,
         workspace_id(3)
     );
-    assert!(dashboard.sharing_confirmation.is_some());
-    assert!(
-        !dashboard
-            .sharing_confirmation
-            .as_ref()
-            .unwrap()
-            .confirm_selected
-    );
-    assert!(
-        !backend
-            .calls
-            .iter()
-            .any(|call| matches!(call, LocalCall::Share(_) | LocalCall::Unshare(_)))
-    );
     assert_eq!(backend.inspect_ids.last(), Some(&workspace_id(3)));
     assert_eq!(backend.details_ids.last(), Some(&workspace_id(3)));
 
-    // The default action cancels sharing and reveals the already-bound panel.
-    dashboard.dispatch_key(key(KeyCode::Enter), &mut backend);
-    assert!(dashboard.sharing_confirmation.is_none());
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     terminal.draw(|frame| dashboard.draw(frame)).unwrap();
     assert!(buffer_text(&terminal).contains("New project"));
@@ -609,10 +592,12 @@ fn successful_add_cancel_share_binds_new_workspace_for_settings_actions() {
     );
     assert_eq!(backend.inspect_ids.last(), Some(&workspace_id(3)));
     assert_eq!(backend.details_ids.last(), Some(&workspace_id(3)));
-    assert!(!backend.calls.iter().any(|call| matches!(
-        call,
-        LocalCall::WorkspaceRename(_) | LocalCall::Share(_) | LocalCall::Unshare(_)
-    )));
+    assert!(
+        !backend
+            .calls
+            .iter()
+            .any(|call| matches!(call, LocalCall::WorkspaceRename(_)))
+    );
 }
 
 #[test]
@@ -631,7 +616,6 @@ fn narrow_panel_draw_and_non_action_clicks_do_not_hit_through() {
             &mut backend,
         ));
         assert!(!dashboard.operations.active());
-        assert!(dashboard.sharing_confirmation.is_none());
         assert_eq!(
             dashboard.selected_workspace().unwrap().workspace_id,
             workspace_id(1)

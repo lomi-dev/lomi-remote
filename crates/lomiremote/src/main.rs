@@ -513,11 +513,6 @@ fn print_response(response: LocalResponse, json: bool) -> u8 {
                     );
                 }
             }
-            Ok(LocalResult::ChatLevel(state)) => println!(
-                "{}  chat {}",
-                String::from(state.workspace_id),
-                state.level.as_str()
-            ),
             Ok(LocalResult::ChatThreads(threads)) => {
                 if threads.0.is_empty() {
                     println!("No chat threads.");
@@ -547,6 +542,9 @@ fn print_response(response: LocalResponse, json: bool) -> u8 {
                 for line in lines.0 {
                     println!("{}", line.as_str());
                 }
+            }
+            Ok(LocalResult::PairStatus(status)) => {
+                print!("{}", lomiremote::pairing::render(&status))
             }
             Ok(LocalResult::AuthConfigured {}) => println!("Host authentication configured."),
             Ok(LocalResult::LoginAccepted(result)) => println!(
@@ -613,12 +611,9 @@ fn chat_thread(args: &ArgMatches) -> Result<lomi_remote_protocol::ChatThreadId, 
         .and_then(|id| lomi_remote_protocol::ChatThreadId::try_from(id.clone()).ok())
         .ok_or_else(Failure::arguments)
 }
-fn chat_confirmed(args: &ArgMatches, warning: bool) -> Result<(), Failure> {
+fn confirmed(args: &ArgMatches) -> Result<(), Failure> {
     if args.get_flag("confirm") {
         return Ok(());
-    }
-    if warning {
-        eprintln!("{}", cli::CHAT_ENABLE_WARNING);
     }
     Err(Failure {
         code: "CONFIRMATION_REQUIRED",
@@ -627,25 +622,7 @@ fn chat_confirmed(args: &ArgMatches, warning: bool) -> Result<(), Failure> {
 }
 fn chat_call(arguments: &ArgMatches) -> Result<LocalCall, Failure> {
     use lomi_remote_protocol::ipc::*;
-    let level_set = |args: &ArgMatches, level, warning| -> Result<LocalCall, Failure> {
-        chat_confirmed(args, warning)?;
-        Ok(LocalCall::ChatLevelSet(LocalChatLevelSet {
-            workspace_id: chat_workspace(args)?,
-            level,
-            operator_intent: Confirmed::Confirmed,
-        }))
-    };
     match arguments.subcommand() {
-        Some(("enable", args)) => level_set(args, ChatLevel::Full, true),
-        Some(("disable", args)) => level_set(args, ChatLevel::Off, false),
-        Some(("ceiling", args)) => {
-            let level = args
-                .get_one::<String>("level")
-                .and_then(|l| ChatLevel::parse(l))
-                .filter(|l| *l != ChatLevel::Off)
-                .ok_or_else(Failure::arguments)?;
-            level_set(args, level, false)
-        }
         Some(("threads", args)) => Ok(LocalCall::ChatThreads(LocalWorkspaceRead {
             workspace_id: chat_workspace(args)?,
         })),
@@ -653,7 +630,7 @@ fn chat_call(arguments: &ArgMatches) -> Result<LocalCall, Failure> {
             thread_id: chat_thread(args)?,
         })),
         Some(("delete", args)) => {
-            chat_confirmed(args, false)?;
+            confirmed(args)?;
             Ok(LocalCall::ChatDelete(LocalChatThreadDelete {
                 thread_id: chat_thread(args)?,
                 operator_intent: Confirmed::Confirmed,
@@ -672,6 +649,25 @@ fn call_for(arguments: &ArgMatches) -> Result<(LocalCall, bool), Failure> {
     match arguments.subcommand() {
         Some(("chat", args)) => Ok((chat_call(args)?, false)),
         Some(("status", args)) => Ok((LocalCall::Status {}, args.get_flag("json"))),
+        Some(("access", args)) => match args.subcommand() {
+            None => Ok((LocalCall::PairStatus {}, args.get_flag("json"))),
+            Some(("set", args)) => Ok((
+                args.get_one::<String>("level")
+                    .and_then(|level| lomiremote::pairing::access_set_call(level))
+                    .ok_or_else(Failure::arguments)?,
+                args.get_flag("json"),
+            )),
+            _ => Err(Failure::arguments()),
+        },
+        Some(("unpair", args)) => {
+            confirmed(args)?;
+            Ok((
+                LocalCall::Unpair(LocalOperatorIntent {
+                    operator_intent: Confirmed::Confirmed,
+                }),
+                args.get_flag("json"),
+            ))
+        }
         Some(("doctor", args)) => Ok((LocalCall::Doctor {}, args.get_flag("json"))),
         Some(("maintenance", args)) => match args.subcommand() {
             Some(("prepare", args)) => Ok((
@@ -868,8 +864,6 @@ fn call_for(arguments: &ArgMatches) -> Result<(LocalCall, bool), Failure> {
                     args.get_flag("json"),
                 ))
             }
-            Some(("share", args)) => Ok((LocalCall::Share(workspace_target(args)?), false)),
-            Some(("unshare", args)) => Ok((LocalCall::Unshare(workspace_target(args)?), false)),
             _ => Err(Failure::arguments()),
         },
         _ => Err(Failure::unsupported()),
@@ -1679,14 +1673,8 @@ fn run() -> u8 {
             Err(failure) => Err(print_failure(failure, json)),
         });
     }
-    if let Some(("devices", args)) = arguments.subcommand() {
-        return lomiremote::devices::run(args, json, &mut |call| match request(&profile, call) {
-            Ok(response) => response.result.map_err(|error| {
-                eprintln!("{error:?}");
-                local_exit(error)
-            }),
-            Err(failure) => Err(print_failure(failure, json)),
-        });
+    if let Some(("pair", args)) = arguments.subcommand() {
+        return lomiremote::pairing::run(&profile, args);
     }
     let (call, json) = match call_for(&arguments) {
         Ok(value) => value,
