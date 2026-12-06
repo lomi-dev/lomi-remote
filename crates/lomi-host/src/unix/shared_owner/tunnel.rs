@@ -1,16 +1,16 @@
-//! One read for the device tunnel service (P3a.9): the device's grant, the projects the
-//! authorization ceilings come from, and the Host name for the directory.
+//! One read for the device tunnel service (P3a.9): the pairing access, the shared projects,
+//! and the Host name for the directory.
 use super::{Error, Operation, SharedOwner};
-use lomi_host_store::{DeviceGrant, ProjectRecord};
+use lomi_host_store::{PairState, ProjectRecord};
 
 pub(in super::super) struct TunnelView {
-    pub(in super::super) grant: Option<DeviceGrant>,
+    pub(in super::super) pair: Option<PairState>,
     pub(in super::super) projects: Vec<ProjectRecord>,
     pub(in super::super) host_name: Option<String>,
 }
 
 impl SharedOwner {
-    /// The same store the owner uses, for device consent (it writes grants itself).
+    /// The same store the owner uses, for pairing (it writes the pair record itself).
     pub(in super::super) fn store_handle(
         &self,
     ) -> std::sync::Arc<std::sync::Mutex<lomi_host_store::HostStore>> {
@@ -19,11 +19,10 @@ impl SharedOwner {
     pub(in super::super) fn tunnel_view(
         &self,
         operation: &Operation<'_>,
-        device_key: &[u8; 32],
     ) -> Result<TunnelView, Error> {
         self.read(operation, |store| {
             Ok(TunnelView {
-                grant: store.get_grant(device_key)?,
+                pair: super::super::pairing::live(store.pair_state()?),
                 projects: store.list_projects()?,
                 host_name: store
                     .host_display_name()?

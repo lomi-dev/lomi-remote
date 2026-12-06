@@ -60,6 +60,11 @@ fn an_embedded_host_serves_ipc_and_leaves_the_desktop_sessions_running() {
     .unwrap();
     let mut client = LocalClient::connect(&profile).unwrap();
     client.request(LocalCall::Status {}).unwrap();
+    // The pairing is installed with the uplink, which a test Host does not run.
+    assert_eq!(
+        client.request(LocalCall::PairStatus {}).unwrap().result,
+        Err(LocalError::Unavailable)
+    );
     let workspace = match client
         .request(LocalCall::WorkspaceAdd(LocalWorkspaceAdd {
             name: LocalProjectName::try_from("shared".to_owned()).unwrap(),

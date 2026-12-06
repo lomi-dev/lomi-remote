@@ -44,7 +44,7 @@ pub struct PairState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecentWorkspace {
+pub struct RecentEntry {
     pub recent_id: [u8; 16],
     pub root_path: PathBuf,
     pub name: String,
@@ -126,13 +126,13 @@ impl HostStore {
         Ok(id)
     }
     /// Most recent first.
-    pub fn list_recent(&self) -> Result<Vec<RecentWorkspace>> {
+    pub fn list_recent(&self) -> Result<Vec<RecentEntry>> {
         let mut statement = self.db.prepare(
             "SELECT recent_id,root_path,name,last_opened_at FROM recent_workspaces \
              ORDER BY last_opened_at DESC,rowid DESC",
         )?;
         let rows = statement.query_map([], |row| {
-            Ok(RecentWorkspace {
+            Ok(RecentEntry {
                 recent_id: row.get(0)?,
                 root_path: PathBuf::from(row.get::<_, String>(1)?),
                 name: row.get(2)?,

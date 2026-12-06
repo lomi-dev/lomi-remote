@@ -52,6 +52,8 @@ pub(super) struct ConnectionState {
     schedule: VecDeque<String>,
     /// What a tunnel device may do in its workspace; `None` for the local owner connection.
     rights: Option<CapabilitySet>,
+    /// `host.events`: pairing changes and open requests for this owner connection.
+    host_events: Option<std::sync::mpsc::Receiver<lomi_remote_protocol::LocalHostEvent>>,
 }
 
 fn fault(code: ErrorCode) -> RemoteError {
@@ -225,6 +227,7 @@ impl ConnectionState {
             leases: HashMap::new(),
             schedule: VecDeque::new(),
             rights: None,
+            host_events: None,
         })
     }
     /// State for one device tunnel request (`tunnel_service`): the device is the actor, the
@@ -236,6 +239,7 @@ impl ConnectionState {
     ) -> Self {
         Self {
             rights: Some(rights),
+            host_events: None,
             coordinator,
             connection: AuthenticatedConnection::new(actor),
             streams: super::local_streams::Streams::default(),
@@ -258,8 +262,18 @@ impl ConnectionState {
             )
         });
     }
+    /// `host.events`: subscribes this connection (a new call replaces the old subscription).
+    pub(super) fn subscribe_host(&mut self) -> Result<LocalResult, LocalError> {
+        let pairing = self.coordinator.pairing().ok_or(LocalError::Unavailable)?;
+        let (status, events) = pairing.subscribe();
+        self.host_events = Some(events);
+        Ok(LocalResult::PairStatus(Box::new(status)))
+    }
     pub(super) fn next_event(&mut self, operation: &Operation<'_>) -> Option<LocalStreamEvent> {
         operation.check().ok()?;
+        if let Some(event) = self.host_events.as_ref().and_then(|r| r.try_recv().ok()) {
+            return Some(LocalStreamEvent::Host(event));
+        }
         self.prune_leases();
         self.stream_turn = !self.stream_turn;
         if self.stream_turn

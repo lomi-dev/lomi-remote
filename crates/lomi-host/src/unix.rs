@@ -73,6 +73,7 @@ mod native_git;
 #[cfg(windows)]
 #[path = "unix/native_git_unsupported.rs"]
 mod native_git;
+mod pairing;
 #[cfg(any(unix, windows))]
 mod public_configuration;
 mod remote_chat;
@@ -87,9 +88,9 @@ mod remote_terminal_lifecycle;
 mod remote_usage;
 mod rpc;
 mod tunnel_authz;
-mod tunnel_consent;
 mod tunnel_devices;
 mod tunnel_service;
+mod workspace_recent;
 mod workspace_removal;
 // Root integrates every writer before activating this common owner graph.
 #[cfg(any(unix, windows))]
@@ -228,7 +229,9 @@ struct Coordinator {
     files: remote_files::Roots,
     chat: remote_chat::Chat,
     /// Set once the device tunnel is installed (needs the Host identity).
-    consent: Mutex<Option<tunnel_consent::DeviceConsent>>,
+    pairing: Mutex<Option<pairing::Pairing>>,
+    /// Embedded in the desktop app: remote opens are handed to the app (`host.events`).
+    embedded: bool,
     git_reads: remote_git::Reads,
     git_mutations: remote_git_mutations::Mutations,
     native_editor: Mutex<Option<Arc<native_editor::NativeEditorHost>>>,
@@ -281,7 +284,8 @@ impl Coordinator {
             workspace_locks: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
             files: remote_files::Roots::default(),
             chat: remote_chat::Chat::default(),
-            consent: Mutex::new(None),
+            pairing: Mutex::new(None),
+            embedded: false,
             git_reads,
             git_mutations,
             native_editor: Mutex::new(None),
@@ -290,6 +294,12 @@ impl Coordinator {
             native_evidence: Mutex::new(None),
             adoptions: Adoptions::default(),
         })
+    }
+    fn pairing(&self) -> Option<pairing::Pairing> {
+        self.pairing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
     fn workspace_lock(&self, id: WorkspaceId) -> Result<Arc<Mutex<()>>, LocalError> {
         namespace_runtime::workspace_lock(&self.workspace_locks, id)
@@ -375,7 +385,6 @@ impl Coordinator {
             LocalCall::Share(target)
             | LocalCall::Unshare(target)
             | LocalCall::WorkspaceRemove(target) => Some(self.workspace_lock(target.workspace_id)?),
-            LocalCall::ChatLevelSet(target) => Some(self.workspace_lock(target.workspace_id)?),
             LocalCall::ShareAuthorized(target) | LocalCall::UnshareAuthorized(target) => {
                 Some(self.workspace_lock(target.workspace_id)?)
             }
@@ -393,10 +402,6 @@ impl Coordinator {
         | LocalCall::Unshare(target)
         | LocalCall::WorkspaceRemove(target) = &call
         {
-            rpc::ensure_workspace_settled(self, target.workspace_id)
-                .map_err(|_| LocalError::Unavailable)?;
-        }
-        if let LocalCall::ChatLevelSet(target) = &call {
             rpc::ensure_workspace_settled(self, target.workspace_id)
                 .map_err(|_| LocalError::Unavailable)?;
         }
@@ -636,16 +641,9 @@ impl Coordinator {
             LocalCall::WorkspaceAdd(parameters) => {
                 let name = DisplayText::try_from(String::from(parameters.name))
                     .map_err(|_| LocalError::InvalidArgument)?;
-                let mut turn = rpc::owner_call(operation, || {
-                    self.owner.begin_add_project(
-                        operation,
-                        Path::new(parameters.root_path.as_str()),
-                        name.clone(),
-                    )
-                })
-                .map_err(owner_error)?;
-                let project =
-                    rpc::owner_call(operation, || turn.try_commit()).map_err(owner_error)?;
+                let project = self
+                    .add_shared_workspace(operation, Path::new(parameters.root_path.as_str()), name)
+                    .map_err(owner_error)?;
                 Ok(LocalResult::Workspace(summary(&project)?))
             }
             LocalCall::WorkspaceImport(parameters) => {
@@ -662,6 +660,8 @@ impl Coordinator {
                 .map_err(owner_error)?;
                 let project =
                     rpc::owner_call(operation, || turn.try_commit()).map_err(owner_error)?;
+                // Desktop auto-share imports every workspace the owner opens (spec §9.2).
+                self.record_recent(&project.local_root, project.state.name.as_str());
                 Ok(LocalResult::WorkspaceImported(
                     LocalWorkspaceImportReceipt {
                         import_id: parameters.workspace_id,
@@ -828,30 +828,32 @@ impl Coordinator {
                 .map_err(owner_error)?;
                 Ok(LocalResult::Workspace(summary(&project)?))
             }
-            LocalCall::ChatLevelSet(target) => {
-                let mut turn = rpc::owner_call(operation, || {
-                    self.owner
-                        .begin_chat_level(operation, target.workspace_id, target.level)
-                })
-                .map_err(owner_error)?;
-                let fence =
-                    rpc::owner_call(operation, || turn.try_commit()).map_err(owner_error)?;
-                // Lowering (or disabling) ends running generations above the new level.
-                self.chat
-                    .enforce_level(target.workspace_id, target.level, fence);
-                self.chat.audit_level(target.workspace_id, target.level);
-                Ok(LocalResult::ChatLevel(LocalChatLevelState {
-                    workspace_id: target.workspace_id,
-                    level: target.level,
-                }))
-            }
-            LocalCall::DevicesList {}
-            | LocalCall::DevicesApprove(_)
-            | LocalCall::DevicesDeny(_)
-            | LocalCall::DevicesRevoke(_)
-            | LocalCall::DevicesModeGet {}
-            | LocalCall::DevicesModeSet(_)
-            | LocalCall::DevicesNotices {} => self.devices_call(call),
+            LocalCall::PairStatus {} => Ok(LocalResult::PairStatus(Box::new(
+                self.pairing().ok_or(LocalError::Unavailable)?.status(),
+            ))),
+            LocalCall::PairCodeCreate(params) => self
+                .pairing()
+                .ok_or(LocalError::Unavailable)?
+                .code_create(params)
+                .map(LocalResult::PairCode),
+            LocalCall::PairCodeCancel {} => Ok(LocalResult::PairStatus(Box::new(
+                self.pairing().ok_or(LocalError::Unavailable)?.code_cancel(),
+            ))),
+            LocalCall::PairTrust(params) => self
+                .pairing()
+                .ok_or(LocalError::Unavailable)?
+                .trust(params)
+                .map(|s| LocalResult::PairStatus(Box::new(s))),
+            LocalCall::PairAccessSet(params) => self
+                .pairing()
+                .ok_or(LocalError::Unavailable)?
+                .access_set(params)
+                .map(|s| LocalResult::PairStatus(Box::new(s))),
+            LocalCall::Unpair(_) => self
+                .pairing()
+                .ok_or(LocalError::Unavailable)?
+                .unpair()
+                .map(|s| LocalResult::PairStatus(Box::new(s))),
             LocalCall::DirectStatus {} | LocalCall::DirectSet(_) => self.direct_call(call),
             LocalCall::ChatThreads(target) => {
                 let project = rpc::owner_call(operation, || {
@@ -2308,6 +2310,7 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
     let mut coordinator = Coordinator::with_terminals(store, stopping.clone(), terminals)
         .map_err(|_| HostError::Storage)?;
     coordinator.profile = Some(profile.to_path_buf());
+    coordinator.embedded = embedded.is_some();
     if let Some(e) = &embedded {
         coordinator.adoptions = e.adoptions.clone();
     }
@@ -2597,6 +2600,7 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
                     call => {
                         let result = match call {
                             LocalCall::StreamAck(ack) => state.acknowledge_stream(ack),
+                            LocalCall::HostEvents {} => state.subscribe_host(),
                             LocalCall::NativeEffectDecision(_) => Err(LocalError::InvalidArgument),
                             LocalCall::Rpc(request) => Ok(LocalResult::Rpc(Box::new(
                                 rpc::dispatch(&coordinator, &mut state, *request, &operation),
