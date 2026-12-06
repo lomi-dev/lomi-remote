@@ -77,6 +77,28 @@ test('key payloads are wiped after the call', () => {
   coreFree(handle);
 });
 
+test('pairing vectors (contracts/pairing-vectors.json) give the same bytes as Rust', () => {
+  const v = JSON.parse(readFileSync(new URL('../../../contracts/pairing-vectors.json', import.meta.url), 'utf8'));
+  for (const p of v.parse) {
+    if (p.code === null) assert.equal(errorOf(() => coreCall(0, 'pair.parseCode', { input: p.input })).code, 'invalidCode', p.input);
+    else assert.equal(coreJson(0, 'pair.parseCode', { input: p.input }).code, p.code, p.input);
+  }
+  for (const c of v.cases) {
+    for (const link of Object.values(c.links)) assert.deepEqual(coreJson(0, 'pair.parseCode', { input: link }), { code: c.code, display: c.display }, c.name);
+    const args = { code: c.code, accountId: c.accountId, deviceFingerprint: c.deviceFingerprint, redeemerHostFingerprint: c.redeemerHostFingerprint };
+    assert.deepEqual(coreJson(0, 'pair.prepare', args), { lookup: c.lookup, deviceProof: c.deviceProof }, c.name);
+  }
+});
+
+test('pairing args are wiped after the call', () => {
+  const args = { input: 'K7Q4-M2XD' };
+  const seen = [];
+  const original = TextEncoder.prototype.encode;
+  TextEncoder.prototype.encode = function (s) { const out = original.call(this, s); seen.push(out); return out; };
+  try { coreCall(0, 'pair.parseCode', args); } finally { TextEncoder.prototype.encode = original; }
+  assert.ok(seen.length > 0 && seen.every(b => b.every(x => x === 0)));
+});
+
 // Keep last: it retires the instance.
 test('a WebAssembly trap retires the instance', () => {
   assert.throws(() => _guard(() => { throw new WebAssembly.RuntimeError('unreachable'); }), /CORE_BROKEN/);

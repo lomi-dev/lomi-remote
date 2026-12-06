@@ -22,7 +22,9 @@ function sourceSnapshot() {
     }
   }
   collect('crates/lomi-remote-core/src');
-  sourceFiles.push('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'crates/lomi-remote-core/Cargo.toml', 'packages/remote-core-wasm/scripts/build.mjs', 'packages/remote-core-wasm/src/index.mjs', 'packages/remote-core-wasm/src/index.d.ts', 'packages/remote-core-wasm/package.json', 'packages/remote-core-wasm/README.md');
+  collect('crates/lomi-remote-crypto/src');
+  collect('crates/lomi-remote-protocol/src');
+  sourceFiles.push('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'crates/lomi-remote-core/Cargo.toml', 'crates/lomi-remote-crypto/Cargo.toml', 'crates/lomi-remote-protocol/Cargo.toml', 'packages/remote-core-wasm/scripts/build.mjs', 'packages/remote-core-wasm/src/index.mjs', 'packages/remote-core-wasm/src/index.d.ts', 'packages/remote-core-wasm/package.json', 'packages/remote-core-wasm/README.md');
   return Object.fromEntries(sourceFiles.sort().map(name => [name, sha(readFileSync(resolve(root,name)))]));
 }
 const sources = sourceSnapshot();

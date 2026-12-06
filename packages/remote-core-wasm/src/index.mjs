@@ -5,6 +5,8 @@ let initialized = false;
 let broken = false;
 // Payloads of these operations carry key bytes; the wrapper wipes them after the call.
 const SECRET_PAYLOAD_OPS = new Set(['directory.seal', 'directory.open', 'tunnel.new', 'device.bundle', 'device.signRegistration']);
+// Args that carry a seed or a pairing code.
+const SECRET_ARGS_OPS = new Set(['device.create', 'pair.parseCode', 'pair.prepare', 'directory.applyPairRedeem']);
 // `device.create` takes the seed bytes as hex in `args`; the wrapper wipes its encoded copy.
 
 export class CoreError extends Error {
@@ -37,7 +39,7 @@ export function coreCall(handle, op, args, payload = new Uint8Array(0)) {
     throw new CoreError(JSON.parse(decoder.decode(data)));
   } finally {
     if (SECRET_PAYLOAD_OPS.has(op)) payload.fill(0);
-    if (op === 'device.create') encoded.fill(0);
+    if (SECRET_ARGS_OPS.has(op)) encoded.fill(0);
   }
 }
 export function coreFree(handle) { if (!broken) _guard(() => free(handle)); }
