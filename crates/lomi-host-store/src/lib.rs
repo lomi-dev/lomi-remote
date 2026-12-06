@@ -7183,7 +7183,7 @@ mod schema_16_migration_tests {
         assert_eq!(&main_header[..16], b"SQLite format 3\0");
         assert_eq!(
             u32::from_be_bytes(main_header[60..64].try_into().unwrap()),
-            18
+            PROFILE_SCHEMA_VERSION as u32
         );
         let backup = Connection::open_with_flags(
             database.with_extension("before-v16.sqlite"),
