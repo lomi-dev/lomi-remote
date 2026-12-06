@@ -1,5 +1,15 @@
 {
   "$defs": {
+    "AccessPreset": {
+      "description": "Permission preset of one access direction. `Custom` is an explicit capability set.",
+      "enum": [
+        "view",
+        "work",
+        "full",
+        "custom"
+      ],
+      "type": "string"
+    },
     "BoundedList": {
       "items": {
         "format": "uint8",
@@ -25,23 +35,32 @@
       "type": "array"
     },
     "Capability": {
-      "enum": [
-        "workspace.read",
-        "terminal.observe",
-        "terminal.control",
-        "terminal.manage",
-        "files.read",
-        "files.write",
-        "git.read",
-        "git.write",
-        "git.network",
-        "git.execute",
-        "chat.read",
-        "chat.send",
-        "chat.permissions.edit",
-        "chat.permissions.full"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "workspace.read",
+            "terminal.observe",
+            "terminal.control",
+            "terminal.manage",
+            "files.read",
+            "files.write",
+            "git.read",
+            "git.write",
+            "git.network",
+            "git.execute",
+            "chat.read",
+            "chat.send",
+            "chat.permissions.edit",
+            "chat.permissions.full"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "workspace.open",
+          "description": "Reopen one of the Host owner's recent workspaces (`workspace.recent`/`workspace.open`).",
+          "type": "string"
+        }
+      ]
     },
     "CapabilitySet": {
       "items": {
@@ -79,6 +98,16 @@
       },
       "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0}|18446744073709551615)$",
       "type": "string"
+    },
+    "DeviceDisplayName": {
+      "maxLength": 40,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"
+      },
+      "pattern": "^\\S(.*\\S)?$",
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 160
     },
     "DisplayText": {
       "maxLength": 4096,
@@ -260,11 +289,124 @@
       ],
       "type": "object"
     },
+    "IdentityFingerprintHex": {
+      "maxLength": 64,
+      "minLength": 64,
+      "not": {
+        "pattern": "[^0-9a-f]"
+      },
+      "pattern": "^([0-9a-f]{2})+$",
+      "type": "string"
+    },
+    "LocalHostEvent": {
+      "description": "Host → local client events after `host.events`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/PairStatus"
+            },
+            "event": {
+              "const": "pair.changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The partner called `workspace.open`: the desktop opens it like a local one.",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/LocalWorkspaceOpenRequest"
+            },
+            "event": {
+              "const": "workspace.open",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "data"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LocalPairCode": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/PairAccess"
+        },
+        "code": {
+          "$ref": "#/$defs/PairCode"
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/DecimalU64"
+        }
+      },
+      "required": [
+        "code",
+        "expiresAt",
+        "access"
+      ],
+      "type": "object"
+    },
+    "LocalProjectName": {
+      "maxLength": 255,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 255
+    },
+    "LocalRootPath": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"
+      },
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 4096
+    },
+    "LocalWorkspaceOpenRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/DeviceDisplayName"
+        },
+        "name": {
+          "$ref": "#/$defs/LocalProjectName"
+        },
+        "recentId": {
+          "$ref": "#/$defs/RecentWorkspaceId"
+        },
+        "rootPath": {
+          "$ref": "#/$defs/LocalRootPath"
+        }
+      },
+      "required": [
+        "recentId",
+        "name",
+        "rootPath",
+        "by"
+      ],
+      "type": "object"
+    },
     "Method": {
       "enum": [
         "workspace.get",
         "workspace.capabilities",
         "workspace.subscribe",
+        "workspace.recent",
+        "workspace.open",
         "terminal.create",
         "terminal.split",
         "terminal.rename",
@@ -502,6 +644,196 @@
       ],
       "type": "string"
     },
+    "PairAccess": {
+      "additionalProperties": false,
+      "description": "One access direction: what the viewing device may do on the sharing Host. A named preset\nalways carries exactly its capabilities; `custom` carries any non-empty closed set.",
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/CapabilitySet"
+        },
+        "preset": {
+          "$ref": "#/$defs/AccessPreset"
+        }
+      },
+      "required": [
+        "preset",
+        "capabilities"
+      ],
+      "type": "object"
+    },
+    "PairCheck": {
+      "maxLength": 8,
+      "minLength": 8,
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{8}$",
+      "type": "string"
+    },
+    "PairCode": {
+      "maxLength": 8,
+      "minLength": 8,
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{8}$",
+      "type": "string"
+    },
+    "PairId": {
+      "maxLength": 36,
+      "minLength": 36,
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      },
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "PairMemberKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "desktop",
+            "mobile",
+            "web"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "Remote Host CLI (`lomiremote`): shares only.",
+          "type": "string"
+        }
+      ]
+    },
+    "PairPeer": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/PairMemberKind"
+        },
+        "lastSeenAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalU64"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "$ref": "#/$defs/DeviceDisplayName"
+        },
+        "slot": {
+          "$ref": "#/$defs/PairSlot"
+        }
+      },
+      "required": [
+        "slot",
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    },
+    "PairSlot": {
+      "maximum": 2,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "PairStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalPairCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pair": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "PairView": {
+      "additionalProperties": false,
+      "properties": {
+        "check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairCheck"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "epoch": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "incoming": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairAccess"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "me": {
+          "$ref": "#/$defs/PairPeer"
+        },
+        "outgoing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairAccess"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pairId": {
+          "$ref": "#/$defs/PairId"
+        },
+        "partner": {
+          "$ref": "#/$defs/PairPeer"
+        },
+        "partnerDeviceFingerprint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IdentityFingerprintHex"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "partnerHostFingerprint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IdentityFingerprintHex"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "pairId",
+        "epoch",
+        "me",
+        "partner"
+      ],
+      "type": "object"
+    },
     "PaneId": {
       "maxLength": 36,
       "minLength": 36,
@@ -520,6 +852,15 @@
         "stopped",
         "lost"
       ],
+      "type": "string"
+    },
+    "RecentWorkspaceId": {
+      "maxLength": 36,
+      "minLength": 36,
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      },
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
       "type": "string"
     },
     "RepoStateToken": {
@@ -1778,6 +2119,23 @@
         },
         "stream": {
           "const": "files",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream",
+        "frame"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/LocalHostEvent"
+        },
+        "stream": {
+          "const": "host",
           "type": "string"
         }
       },

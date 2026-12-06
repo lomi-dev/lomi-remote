@@ -504,6 +504,8 @@ impl Directory {
                     }
                 }
             }
+            // shortcut: pairing access is not tracked yet; E1D applies it (pairing.md, access.changed).
+            DirectoryMessage::AccessChanged(_) => {}
         }
         Ok(changed)
     }

@@ -1,5 +1,15 @@
 {
   "$defs": {
+    "AccessPreset": {
+      "description": "Permission preset of one access direction. `Custom` is an explicit capability set.",
+      "enum": [
+        "view",
+        "work",
+        "full",
+        "custom"
+      ],
+      "type": "string"
+    },
     "ApplicationMajor": {
       "const": 2,
       "type": "integer"
@@ -96,6 +106,40 @@
         "$ref": "#/$defs/ChatAttachmentId"
       },
       "maxItems": 10,
+      "type": "array"
+    },
+    "Capability": {
+      "oneOf": [
+        {
+          "enum": [
+            "workspace.read",
+            "terminal.observe",
+            "terminal.control",
+            "terminal.manage",
+            "files.read",
+            "files.write",
+            "git.read",
+            "git.write",
+            "git.network",
+            "git.execute",
+            "chat.read",
+            "chat.send",
+            "chat.permissions.edit",
+            "chat.permissions.full"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "workspace.open",
+          "description": "Reopen one of the Host owner's recent workspaces (`workspace.recent`/`workspace.open`).",
+          "type": "string"
+        }
+      ]
+    },
+    "CapabilitySet": {
+      "items": {
+        "$ref": "#/$defs/Capability"
+      },
       "type": "array"
     },
     "ChatActivityId": {
@@ -880,6 +924,25 @@
       ],
       "type": "string"
     },
+    "DeviceDisplayName": {
+      "maxLength": 40,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"
+      },
+      "pattern": "^\\S(.*\\S)?$",
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 160
+    },
+    "DeviceId": {
+      "maxLength": 36,
+      "minLength": 36,
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      },
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
     "DiffView": {
       "enum": [
         "index",
@@ -1611,6 +1674,15 @@
       "pattern": "^[A-Za-z0-9_-]+$",
       "type": "string",
       "x-lomi-maxUtf8Bytes": 128
+    },
+    "IdentityFingerprintHex": {
+      "maxLength": 64,
+      "minLength": 64,
+      "not": {
+        "pattern": "[^0-9a-f]"
+      },
+      "pattern": "^([0-9a-f]{2})+$",
+      "type": "string"
     },
     "LeaseBinding": {
       "additionalProperties": false,
@@ -2717,6 +2789,129 @@
           "additionalProperties": false,
           "properties": {
             "method": {
+              "const": "pair.status",
+              "type": "string"
+            },
+            "params": {
+              "additionalProperties": false,
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "pair.code.create",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/LocalPairCodeCreate"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "pair.code.cancel",
+              "type": "string"
+            },
+            "params": {
+              "additionalProperties": false,
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "pair.trust",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/LocalPairTrust"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "pair.access.set",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/LocalPairAccessSet"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "pair.unpair",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/LocalOperatorIntent"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Subscribe this connection to `LocalStreamEvent::Host`; answers the current `PairStatus`.",
+          "properties": {
+            "method": {
+              "const": "host.events",
+              "type": "string"
+            },
+            "params": {
+              "additionalProperties": false,
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
               "const": "direct.status",
               "type": "string"
             },
@@ -3466,6 +3661,98 @@
       ],
       "type": "object"
     },
+    "LocalPairAccessSet": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairAccess"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "operatorIntent": {
+          "$ref": "#/$defs/Confirmed"
+        }
+      },
+      "required": [
+        "operatorIntent"
+      ],
+      "type": "object"
+    },
+    "LocalPairCodeCreate": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/PairAccess"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalPairDevice"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "$ref": "#/$defs/DeviceDisplayName"
+        },
+        "operatorIntent": {
+          "$ref": "#/$defs/Confirmed"
+        }
+      },
+      "required": [
+        "access",
+        "name",
+        "operatorIntent"
+      ],
+      "type": "object"
+    },
+    "LocalPairDevice": {
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "fingerprint": {
+          "$ref": "#/$defs/IdentityFingerprintHex"
+        }
+      },
+      "required": [
+        "deviceId",
+        "fingerprint"
+      ],
+      "type": "object"
+    },
+    "LocalPairTrust": {
+      "additionalProperties": false,
+      "properties": {
+        "operatorIntent": {
+          "$ref": "#/$defs/Confirmed"
+        },
+        "pairId": {
+          "$ref": "#/$defs/PairId"
+        },
+        "partnerDeviceFingerprint": {
+          "$ref": "#/$defs/IdentityFingerprintHex"
+        },
+        "partnerHostFingerprint": {
+          "$ref": "#/$defs/IdentityFingerprintHex"
+        }
+      },
+      "required": [
+        "pairId",
+        "partnerDeviceFingerprint",
+        "partnerHostFingerprint",
+        "operatorIntent"
+      ],
+      "type": "object"
+    },
     "LocalProcessArgument": {
       "maxLength": 4096,
       "not": {
@@ -4040,6 +4327,32 @@
       "minimum": 1,
       "type": "integer"
     },
+    "PairAccess": {
+      "additionalProperties": false,
+      "description": "One access direction: what the viewing device may do on the sharing Host. A named preset\nalways carries exactly its capabilities; `custom` carries any non-empty closed set.",
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/CapabilitySet"
+        },
+        "preset": {
+          "$ref": "#/$defs/AccessPreset"
+        }
+      },
+      "required": [
+        "preset",
+        "capabilities"
+      ],
+      "type": "object"
+    },
+    "PairId": {
+      "maxLength": 36,
+      "minLength": 36,
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      },
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
     "PaneId": {
       "maxLength": 36,
       "minLength": 36,
@@ -4058,6 +4371,15 @@
       "enum": [
         "ff-only"
       ],
+      "type": "string"
+    },
+    "RecentWorkspaceId": {
+      "maxLength": 36,
+      "minLength": 36,
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      },
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
       "type": "string"
     },
     "RefId": {
@@ -4158,6 +4480,40 @@
             },
             "params": {
               "$ref": "#/$defs/WorkspaceSubscribeParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "workspace.recent",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/WorkspaceRecentParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "workspace.open",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/WorkspaceOpenParams"
             }
           },
           "required": [
@@ -5685,6 +6041,18 @@
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
       "type": "string"
     },
+    "WorkspaceOpenParams": {
+      "additionalProperties": false,
+      "properties": {
+        "recentId": {
+          "$ref": "#/$defs/RecentWorkspaceId"
+        }
+      },
+      "required": [
+        "recentId"
+      ],
+      "type": "object"
+    },
     "WorkspaceReadParams": {
       "additionalProperties": false,
       "properties": {
@@ -5695,6 +6063,10 @@
       "required": [
         "context"
       ],
+      "type": "object"
+    },
+    "WorkspaceRecentParams": {
+      "additionalProperties": false,
       "type": "object"
     },
     "WorkspaceStreamAck": {

@@ -80,7 +80,10 @@ uuid_ids!(
     TabId,
     EntryId,
     RepositoryId,
-    EnrollmentId
+    EnrollmentId,
+    PairId,
+    DeviceId,
+    RecentWorkspaceId
 );
 
 macro_rules! opaque_tokens {

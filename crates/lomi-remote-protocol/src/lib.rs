@@ -9,6 +9,7 @@ pub mod ipc;
 mod json_wire;
 mod limits;
 mod operations;
+pub mod pairing;
 mod primitives;
 pub mod rpc;
 pub mod streams;
@@ -20,6 +21,7 @@ pub use errors::*;
 pub use http::*;
 pub use limits::*;
 pub use operations::*;
+pub use pairing::*;
 pub use primitives::*;
 pub use rpc::{
     RpcCall, RpcRequest, RpcResponse, RpcResult, decode_request, decode_response,
@@ -133,9 +135,12 @@ pub enum Capability {
     ChatPermissionsEdit,
     #[serde(rename = "chat.permissions.full")]
     ChatPermissionsFull,
+    /// Reopen one of the Host owner's recent workspaces (`workspace.recent`/`workspace.open`).
+    #[serde(rename = "workspace.open")]
+    WorkspaceOpen,
 }
 impl Capability {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::WorkspaceRead,
         Self::TerminalObserve,
         Self::TerminalControl,
@@ -150,6 +155,7 @@ impl Capability {
         Self::ChatSend,
         Self::ChatPermissionsEdit,
         Self::ChatPermissionsFull,
+        Self::WorkspaceOpen,
     ];
     pub fn dependencies(self) -> &'static [Self] {
         use Capability::*;
@@ -218,7 +224,9 @@ impl CapabilitySet {
         Self::try_from(
             Capability::ALL
                 .into_iter()
-                .filter(|c| *c != Capability::GitExecute && !c.is_chat())
+                .filter(|c| {
+                    !matches!(c, Capability::GitExecute | Capability::WorkspaceOpen) && !c.is_chat()
+                })
                 .collect::<Vec<_>>(),
         )
         .unwrap()
@@ -264,6 +272,8 @@ methods! {
     WorkspaceGet => "workspace.get",
     WorkspaceCapabilities => "workspace.capabilities",
     WorkspaceSubscribe => "workspace.subscribe",
+    WorkspaceRecent => "workspace.recent",
+    WorkspaceOpen => "workspace.open",
     TerminalCreate => "terminal.create",
     TerminalSplit => "terminal.split",
     TerminalRename => "terminal.rename",
@@ -347,6 +357,7 @@ impl Method {
             | Method::WorkspaceCapabilities
             | Method::WorkspaceSubscribe
             | Method::CliUsage => &[WorkspaceRead],
+            Method::WorkspaceRecent | Method::WorkspaceOpen => &[WorkspaceRead, WorkspaceOpen],
             Method::TerminalCreate
             | Method::TerminalSplit
             | Method::TerminalRename

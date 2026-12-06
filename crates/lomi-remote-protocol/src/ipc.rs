@@ -1463,6 +1463,21 @@ pub enum LocalCall {
     DevicesModeSet(LocalDeviceModeState),
     #[serde(rename = "devices.notices")]
     DevicesNotices {},
+    #[serde(rename = "pair.status")]
+    PairStatus {},
+    #[serde(rename = "pair.code.create")]
+    PairCodeCreate(crate::LocalPairCodeCreate),
+    #[serde(rename = "pair.code.cancel")]
+    PairCodeCancel {},
+    #[serde(rename = "pair.trust")]
+    PairTrust(crate::LocalPairTrust),
+    #[serde(rename = "pair.access.set")]
+    PairAccessSet(crate::LocalPairAccessSet),
+    #[serde(rename = "pair.unpair")]
+    Unpair(LocalOperatorIntent),
+    /// Subscribe this connection to `LocalStreamEvent::Host`; answers the current `PairStatus`.
+    #[serde(rename = "host.events")]
+    HostEvents {},
     #[serde(rename = "direct.status")]
     DirectStatus {},
     #[serde(rename = "direct.set")]
@@ -1541,6 +1556,8 @@ pub enum LocalResult {
     DeviceMode(LocalDeviceModeState),
     DeviceNotices(BoundedList<LocalDeviceNotice, 32>),
     Direct(LocalDirectStatus),
+    PairStatus(Box<crate::PairStatus>),
+    PairCode(crate::LocalPairCode),
     Rpc(Box<RpcResponse>),
     StreamAcknowledged(SubscriptionId),
     NativeLease(NativeLease),
@@ -1599,6 +1616,7 @@ pub enum LocalStreamEvent {
     Terminal(TerminalStreamFrame),
     Workspace(WorkspaceStreamFrame),
     Files(FileWatchFrame),
+    Host(crate::LocalHostEvent),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1717,6 +1735,7 @@ pub fn decode_local_stream_event(frame: &[u8]) -> Result<LocalStreamEvent, Strin
         LocalStreamEvent::Files(value) => {
             crate::decode_watch_frame(&serde_json::to_vec(value).map_err(|_| "IPC_INVALID_JSON")?)?;
         }
+        LocalStreamEvent::Host(_) => {}
     }
     Ok(event)
 }

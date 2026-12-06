@@ -3,20 +3,23 @@
 export type DecimalU64 = string;
 export type RuntimeId = string;
 export type Capability =
-  | "workspace.read"
-  | "terminal.observe"
-  | "terminal.control"
-  | "terminal.manage"
-  | "files.read"
-  | "files.write"
-  | "git.read"
-  | "git.write"
-  | "git.network"
-  | "git.execute"
-  | "chat.read"
-  | "chat.send"
-  | "chat.permissions.edit"
-  | "chat.permissions.full";
+  | (
+      | "workspace.read"
+      | "terminal.observe"
+      | "terminal.control"
+      | "terminal.manage"
+      | "files.read"
+      | "files.write"
+      | "git.read"
+      | "git.write"
+      | "git.network"
+      | "git.execute"
+      | "chat.read"
+      | "chat.send"
+      | "chat.permissions.edit"
+      | "chat.permissions.full"
+    )
+  | "workspace.open";
 export type CapabilitySet = Capability[];
 export type PaneId = string;
 export type SessionEpoch = string;

@@ -20,6 +20,7 @@ history at `792a84d:docs/specs/remote-server/`.
 | [direct-path.md](direct-path.md) | Direct TCP listener, race, path memory |
 | [limits.md](limits.md) | Every numeric limit with its source |
 | [security.md](security.md) | Security model summary and reviews |
+| [pairing.md](pairing.md) | Device pairing 0.9: one pair per account, codes, access presets, API, events, IPC |
 | [differences-from-plan-1.0.md](differences-from-plan-1.0.md) | Code versus plan |
 
 ## Inventory of `docs/`

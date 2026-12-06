@@ -121,7 +121,23 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
         HostRevocationAckParams,
         HostSelfRetirementParams,
         HostEnrollmentRevocationAckParams,
-        HostEnrollmentRevocationAckResult
+        HostEnrollmentRevocationAckResult,
+        PairCodeCreateParams,
+        PairCodeCreateResult,
+        PairCodeCancelResult,
+        PairRedeemParams,
+        PairRedeemResult,
+        PairGetResult,
+        PairAccessPutParams,
+        PairAccessPutResult,
+        PairDeleteResult,
+        DeviceRenameParams,
+        DeviceRenameResult,
+        SessionPairSummary,
+        SessionPairHost,
+        PairCreatedEvent,
+        PairRevokedEvent,
+        PairAccessChangedEvent
     );
     http_schemas!(
         Hello,
@@ -183,6 +199,13 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
                 Some("HostEnrollmentRevocationAckParams"),
                 "HostEnrollmentRevocationAckResult",
             ),
+            HttpRoute::PairCodeCreate => (Some("PairCodeCreateParams"), "PairCodeCreateResult"),
+            HttpRoute::PairCodeCancel => (None, "PairCodeCancelResult"),
+            HttpRoute::PairRedeem => (Some("PairRedeemParams"), "PairRedeemResult"),
+            HttpRoute::PairGet => (None, "PairGetResult"),
+            HttpRoute::PairAccessPut => (Some("PairAccessPutParams"), "PairAccessPutResult"),
+            HttpRoute::PairDelete => (None, "PairDeleteResult"),
+            HttpRoute::DeviceRename => (Some("DeviceRenameParams"), "DeviceRenameResult"),
         };
         let reference = |name: &str| json!({"$ref":format!("#/components/schemas/{name}")});
         let mut responses = json!({"200":{"description":"Draft success DTO; endpoint implementation is outside this contract.","content":{"application/json":{"schema":reference(response)}}}});
@@ -210,6 +233,14 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
                 "Proof-only acknowledgement for one exact historical enrollment. The trusted adapter verifies the submitted proof against that enrollment's retained key commitment and DB challenge, and binds the path host, enrollment, operation and account. Current enrollment TTL does not grant authority. A revoked-family outcome is returned only for that enrollment's exact already-revoked family with matching host/account and valid monotonic epochs; exchange consumption or enrollment revocation is not required for this outcome. A no-family outcome requires an approved, revoked, unconsumed enrollment and an exhaustive no-family lookup for that enrollment; a family for a newer enrollment does not change that outcome. Missing, wrong, live or inconsistent proofs are denied. This route performs no authority DML and returns no reusable authority."
             );
         }
+        if matches!(route.surface, HttpSurface::PairMemberOrAccount)
+            || route.path.starts_with("/pair")
+            || route.route == HttpRoute::DeviceRename
+        {
+            operation["description"] = json!(
+                "Device pairing (docs/specs/pairing.md): exact bodies, status codes, error codes and authentication per route are normative there."
+            );
+        }
         if let Some(request) = request {
             operation["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":reference(request)}}});
         }
@@ -229,6 +260,8 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
             HttpMethod::Get => "get",
             HttpMethod::Post => "post",
             HttpMethod::Put => "put",
+            HttpMethod::Patch => "patch",
+            HttpMethod::Delete => "delete",
         };
         paths
             .entry(format!("{REMOTE_HTTP_PREFIX}{}", route.path))
@@ -272,7 +305,7 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
     artifacts.push(("openapi.json".into(), pretty(&json!({"openapi":"3.1.0","jsonSchemaDialect":"https://json-schema.org/draft/2020-12/schema","info":{"title":"Lomi Remote E0 draft contract","version":"2.0.0-draft","description":"Generated logical contract; not frozen S0.5 or a declaration of deployed endpoints. No production server is specified."},"paths":paths,"components":{"schemas":components},"x-lomi-error-statuses":statuses}))?));
     let capabilities: Vec<_> = Capability::ALL.into_iter().map(|c| json!({
         "name": c, "requires": c.dependencies(), "allowsShellExecution": c.allows_shell_execution(),
-        "defaultControlWithWorkspaceTools": c != Capability::GitExecute && !c.is_chat(),
+        "defaultControlWithWorkspaceTools": CapabilitySet::control_with_workspace_tools().contains(c),
     })).collect();
     let methods: Vec<_> = Method::ALL.iter().map(|method| {
         let rights = match method.rights() {
@@ -286,15 +319,24 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
                 MethodRights::StoredOperationRights => None,
             }})
     }).collect();
+    let presets: Vec<_> = [AccessPreset::View, AccessPreset::Work, AccessPreset::Full]
+        .into_iter()
+        .map(|p| json!({"preset": p, "capabilities": p.capabilities()}))
+        .collect();
     let mut hashes = serde_json::Map::new();
     for (name, contents) in &artifacts {
         hashes.insert(artifact_path(name), json!(digest(contents.as_bytes())));
     }
-    let name = "contracts/terminal-profile-experimental.json";
-    hashes.insert(
-        name.into(),
-        json!(digest(&fs::read(root.join("..").join(name))?)),
-    );
+    // Hand-maintained or test-generated inputs that are part of the contract.
+    for name in [
+        "contracts/terminal-profile-experimental.json",
+        "contracts/pairing-vectors.json",
+    ] {
+        hashes.insert(
+            name.into(),
+            json!(digest(&fs::read(root.join("..").join(name))?)),
+        );
+    }
     for package in ["remote-contracts"] {
         let package_generated = root.join(format!("../packages/{package}/generated"));
         let mut package_files = fs::read_dir(&package_generated)?
@@ -322,6 +364,7 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
         "terminalProfile":{"id":"lomi-rust-grid-v1-experimental","qualified":false,"path":"contracts/terminal-profile-experimental.json"},
         "artifacts":hashes,"pathBase":"repository","hashAlgorithm":"sha256","manifestSelfHash":false,
         "capabilities":capabilities,"methods":methods,
+        "accessPresets":presets,
         "validationBoundary":"JSON schemas enforce wire shape and annotated byte bounds. Checked codecs additionally enforce canonical and cross-field semantics. Authentication, cryptography, correlation, admission and stream state require their trusted checks.",
         "excluded":["production-admission","s0.5-freeze","platform-qualification"],
         "cryptoBoundary":"Canonical CBOR and signatures remain owned by lomi-remote-crypto; hex wire schemas do not verify canonical CBOR or signatures. See the canonical lomi-remote-crypto source and build provenance."

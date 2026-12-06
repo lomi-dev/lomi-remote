@@ -226,6 +226,34 @@ export type LocalCall =
       params: {};
     }
   | {
+      method: "pair.status";
+      params: {};
+    }
+  | {
+      method: "pair.code.create";
+      params: LocalPairCodeCreate;
+    }
+  | {
+      method: "pair.code.cancel";
+      params: {};
+    }
+  | {
+      method: "pair.trust";
+      params: LocalPairTrust;
+    }
+  | {
+      method: "pair.access.set";
+      params: LocalPairAccessSet;
+    }
+  | {
+      method: "pair.unpair";
+      params: LocalOperatorIntent;
+    }
+  | {
+      method: "host.events";
+      params: {};
+    }
+  | {
       method: "direct.status";
       params: {};
     }
@@ -376,6 +404,33 @@ export type ChatThreadId = string;
 export type PageLimit = number;
 export type LocalDeviceText = string;
 export type LocalDeviceMode = "auto" | "confirm";
+export type Capability =
+  | (
+      | "workspace.read"
+      | "terminal.observe"
+      | "terminal.control"
+      | "terminal.manage"
+      | "files.read"
+      | "files.write"
+      | "git.read"
+      | "git.write"
+      | "git.network"
+      | "git.execute"
+      | "chat.read"
+      | "chat.send"
+      | "chat.permissions.edit"
+      | "chat.permissions.full"
+    )
+  | "workspace.open";
+export type CapabilitySet = Capability[];
+/**
+ * Permission preset of one access direction. `Custom` is an explicit capability set.
+ */
+export type AccessPreset = "view" | "work" | "full" | "custom";
+export type DeviceId = string;
+export type IdentityFingerprintHex = string;
+export type DeviceDisplayName = string;
+export type PairId = string;
 export type RpcCall =
   | {
       method: "workspace.get";
@@ -388,6 +443,14 @@ export type RpcCall =
   | {
       method: "workspace.subscribe";
       params: WorkspaceSubscribeParams;
+    }
+  | {
+      method: "workspace.recent";
+      params: WorkspaceRecentParams;
+    }
+  | {
+      method: "workspace.open";
+      params: WorkspaceOpenParams;
     }
   | {
       method: "terminal.create";
@@ -630,6 +693,7 @@ export type RpcCall =
       params: OperationCancelParams;
     };
 export type EventCursor = string;
+export type RecentWorkspaceId = string;
 export type DisplayText = string;
 export type SplitAxis = "horizontal" | "vertical";
 export type PaneId = string;
@@ -909,6 +973,34 @@ export interface LocalDeviceRevoke {
 export interface LocalDeviceModeState {
   mode: LocalDeviceMode;
 }
+export interface LocalPairCodeCreate {
+  access: PairAccess;
+  device?: LocalPairDevice | null;
+  name: DeviceDisplayName;
+  operatorIntent: Confirmed;
+}
+/**
+ * One access direction: what the viewing device may do on the sharing Host. A named preset
+ * always carries exactly its capabilities; `custom` carries any non-empty closed set.
+ */
+export interface PairAccess {
+  capabilities: CapabilitySet;
+  preset: AccessPreset;
+}
+export interface LocalPairDevice {
+  deviceId: DeviceId;
+  fingerprint: IdentityFingerprintHex;
+}
+export interface LocalPairTrust {
+  operatorIntent: Confirmed;
+  pairId: PairId;
+  partnerDeviceFingerprint: IdentityFingerprintHex;
+  partnerHostFingerprint: IdentityFingerprintHex;
+}
+export interface LocalPairAccessSet {
+  access?: PairAccess | null;
+  operatorIntent: Confirmed;
+}
 export interface LocalDirectState {
   enabled: boolean;
 }
@@ -926,6 +1018,10 @@ export interface WorkspaceReadParams {
 export interface WorkspaceSubscribeParams {
   context: WorkspaceContext;
   cursor?: EventCursor | null;
+}
+export interface WorkspaceRecentParams {}
+export interface WorkspaceOpenParams {
+  recentId: RecentWorkspaceId;
 }
 export interface TerminalCreateParams {
   mutation: MutationContext;

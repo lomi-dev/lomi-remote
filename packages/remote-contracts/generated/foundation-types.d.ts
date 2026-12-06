@@ -14,6 +14,8 @@ export type Method =
   | "workspace.get"
   | "workspace.capabilities"
   | "workspace.subscribe"
+  | "workspace.recent"
+  | "workspace.open"
   | "terminal.create"
   | "terminal.split"
   | "terminal.rename"

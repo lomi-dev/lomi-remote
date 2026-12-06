@@ -1,0 +1,318 @@
+{
+  "$defs": {
+    "AccessPreset": {
+      "description": "Permission preset of one access direction. `Custom` is an explicit capability set.",
+      "enum": [
+        "view",
+        "work",
+        "full",
+        "custom"
+      ],
+      "type": "string"
+    },
+    "BoundedList": {
+      "items": {
+        "$ref": "#/$defs/PairMemberRecord"
+      },
+      "maxItems": 2,
+      "type": "array"
+    },
+    "BoundedList2": {
+      "items": {
+        "$ref": "#/$defs/PairAccessRecord"
+      },
+      "maxItems": 2,
+      "type": "array"
+    },
+    "Capability": {
+      "oneOf": [
+        {
+          "enum": [
+            "workspace.read",
+            "terminal.observe",
+            "terminal.control",
+            "terminal.manage",
+            "files.read",
+            "files.write",
+            "git.read",
+            "git.write",
+            "git.network",
+            "git.execute",
+            "chat.read",
+            "chat.send",
+            "chat.permissions.edit",
+            "chat.permissions.full"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "workspace.open",
+          "description": "Reopen one of the Host owner's recent workspaces (`workspace.recent`/`workspace.open`).",
+          "type": "string"
+        }
+      ]
+    },
+    "CapabilitySet": {
+      "items": {
+        "$ref": "#/$defs/Capability"
+      },
+      "type": "array"
+    },
+    "DecimalU64": {
+      "maxLength": 20,
+      "not": {
+        "pattern": "[^0-9]"
+      },
+      "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0}|18446744073709551615)$",
+      "type": "string"
+    },
+    "DeviceDisplayName": {
+      "maxLength": 40,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"
+      },
+      "pattern": "^\\S(.*\\S)?$",
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 160
+    },
+    "DeviceId": {
+      "maxLength": 36,
+      "minLength": 36,
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      },
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "HostId": {
+      "maxLength": 36,
+      "minLength": 36,
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      },
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "IdentityFingerprintHex": {
+      "maxLength": 64,
+      "minLength": 64,
+      "not": {
+        "pattern": "[^0-9a-f]"
+      },
+      "pattern": "^([0-9a-f]{2})+$",
+      "type": "string"
+    },
+    "PairAccess": {
+      "additionalProperties": false,
+      "description": "One access direction: what the viewing device may do on the sharing Host. A named preset\nalways carries exactly its capabilities; `custom` carries any non-empty closed set.",
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/CapabilitySet"
+        },
+        "preset": {
+          "$ref": "#/$defs/AccessPreset"
+        }
+      },
+      "required": [
+        "preset",
+        "capabilities"
+      ],
+      "type": "object"
+    },
+    "PairAccessRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/PairAccess"
+        },
+        "fromSlot": {
+          "$ref": "#/$defs/PairSlot"
+        },
+        "toSlot": {
+          "$ref": "#/$defs/PairSlot"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "version": {
+          "$ref": "#/$defs/DecimalU64"
+        }
+      },
+      "required": [
+        "fromSlot",
+        "toSlot",
+        "access",
+        "version",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "PairId": {
+      "maxLength": 36,
+      "minLength": 36,
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      },
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "PairMemberKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "desktop",
+            "mobile",
+            "web"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "Remote Host CLI (`lomiremote`): shares only.",
+          "type": "string"
+        }
+      ]
+    },
+    "PairMemberRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "deviceFingerprint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IdentityFingerprintHex"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deviceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hostFingerprint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IdentityFingerprintHex"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hostId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/PairMemberKind"
+        },
+        "lastSeenAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalU64"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "$ref": "#/$defs/DeviceDisplayName"
+        },
+        "slot": {
+          "$ref": "#/$defs/PairSlot"
+        }
+      },
+      "required": [
+        "slot",
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    },
+    "PairProofHex": {
+      "maxLength": 64,
+      "minLength": 64,
+      "not": {
+        "pattern": "[^0-9a-f]"
+      },
+      "pattern": "^([0-9a-f]{2})+$",
+      "type": "string"
+    },
+    "PairRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/BoundedList2"
+        },
+        "createdAt": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "epoch": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "members": {
+          "$ref": "#/$defs/BoundedList"
+        },
+        "pairId": {
+          "$ref": "#/$defs/PairId"
+        },
+        "you": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairSlot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "pairId",
+        "epoch",
+        "createdAt",
+        "members",
+        "access"
+      ],
+      "type": "object"
+    },
+    "PairSlot": {
+      "maximum": 2,
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "hostBundle": true,
+    "hostProof": {
+      "$ref": "#/$defs/PairProofHex"
+    },
+    "pair": {
+      "$ref": "#/$defs/PairRecord"
+    }
+  },
+  "required": [
+    "pair",
+    "hostBundle",
+    "hostProof"
+  ],
+  "title": "PairRedeemResult",
+  "type": "object"
+}

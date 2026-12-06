@@ -831,6 +831,7 @@ fn directory_lists_chat_sessions_and_follows_their_state_without_content() {
                         DirectoryChange::Workspace(w) if w.id == ws => Some(w),
                         _ => None,
                     },
+                    DirectoryMessage::AccessChanged(_) => None,
                 }
             });
             last.map(|w| w.chats).unwrap_or_default()

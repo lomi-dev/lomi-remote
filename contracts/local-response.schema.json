@@ -1,5 +1,15 @@
 {
   "$defs": {
+    "AccessPreset": {
+      "description": "Permission preset of one access direction. `Custom` is an explicit capability set.",
+      "enum": [
+        "view",
+        "work",
+        "full",
+        "custom"
+      ],
+      "type": "string"
+    },
     "ApplicationMajor": {
       "const": 2,
       "type": "integer"
@@ -41,42 +51,42 @@
     },
     "BoundedList14": {
       "items": {
+        "$ref": "#/$defs/RecentWorkspace"
+      },
+      "maxItems": 20,
+      "type": "array"
+    },
+    "BoundedList15": {
+      "items": {
         "$ref": "#/$defs/FileMetadata"
       },
       "maxItems": 200,
       "type": "array"
     },
-    "BoundedList15": {
+    "BoundedList16": {
       "items": {
         "$ref": "#/$defs/GitRepository"
       },
       "maxItems": 32,
       "type": "array"
     },
-    "BoundedList16": {
+    "BoundedList17": {
       "items": {
         "$ref": "#/$defs/GitRemote"
       },
       "maxItems": 32,
       "type": "array"
     },
-    "BoundedList17": {
+    "BoundedList18": {
       "items": {
         "$ref": "#/$defs/RefId"
       },
       "maxItems": 200,
       "type": "array"
     },
-    "BoundedList18": {
-      "items": {
-        "$ref": "#/$defs/GitRemoteSelector"
-      },
-      "maxItems": 200,
-      "type": "array"
-    },
     "BoundedList19": {
       "items": {
-        "$ref": "#/$defs/GitStatusEntry"
+        "$ref": "#/$defs/GitRemoteSelector"
       },
       "maxItems": 200,
       "type": "array"
@@ -90,72 +100,72 @@
     },
     "BoundedList20": {
       "items": {
-        "$ref": "#/$defs/GitDiffFile"
+        "$ref": "#/$defs/GitStatusEntry"
       },
       "maxItems": 200,
       "type": "array"
     },
     "BoundedList21": {
       "items": {
-        "$ref": "#/$defs/GitDiffHunk"
+        "$ref": "#/$defs/GitDiffFile"
       },
       "maxItems": 200,
       "type": "array"
     },
     "BoundedList22": {
       "items": {
-        "$ref": "#/$defs/GitDiffLine"
+        "$ref": "#/$defs/GitDiffHunk"
       },
       "maxItems": 200,
       "type": "array"
     },
     "BoundedList23": {
       "items": {
-        "$ref": "#/$defs/GitCommitSummary"
+        "$ref": "#/$defs/GitDiffLine"
       },
       "maxItems": 200,
       "type": "array"
     },
     "BoundedList24": {
       "items": {
+        "$ref": "#/$defs/GitCommitSummary"
+      },
+      "maxItems": 200,
+      "type": "array"
+    },
+    "BoundedList25": {
+      "items": {
         "$ref": "#/$defs/ChatProvider"
       },
       "maxItems": 32,
       "type": "array"
     },
-    "BoundedList25": {
+    "BoundedList26": {
       "items": {
         "$ref": "#/$defs/ChatModel"
       },
       "maxItems": 256,
       "type": "array"
     },
-    "BoundedList26": {
+    "BoundedList27": {
       "items": {
         "$ref": "#/$defs/ChatEffort"
       },
       "maxItems": 16,
       "type": "array"
     },
-    "BoundedList27": {
+    "BoundedList28": {
       "items": {
         "$ref": "#/$defs/ChatThread"
       },
       "maxItems": 200,
       "type": "array"
     },
-    "BoundedList28": {
+    "BoundedList29": {
       "items": {
         "$ref": "#/$defs/ChatMessage"
       },
       "maxItems": 50,
-      "type": "array"
-    },
-    "BoundedList29": {
-      "items": {
-        "$ref": "#/$defs/ChatAttachment"
-      },
-      "maxItems": 10,
       "type": "array"
     },
     "BoundedList3": {
@@ -167,72 +177,72 @@
     },
     "BoundedList30": {
       "items": {
+        "$ref": "#/$defs/ChatAttachment"
+      },
+      "maxItems": 10,
+      "type": "array"
+    },
+    "BoundedList31": {
+      "items": {
         "$ref": "#/$defs/ChatActivity"
       },
       "maxItems": 500,
       "type": "array"
     },
-    "BoundedList31": {
+    "BoundedList32": {
       "items": {
         "$ref": "#/$defs/ChatQuestionItem"
       },
       "maxItems": 16,
       "type": "array"
     },
-    "BoundedList32": {
+    "BoundedList33": {
       "items": {
         "$ref": "#/$defs/ChatQuestionOption"
       },
       "maxItems": 16,
       "type": "array"
     },
-    "BoundedList33": {
+    "BoundedList34": {
       "items": {
         "$ref": "#/$defs/ChatAnswer"
       },
       "maxItems": 16,
       "type": "array"
     },
-    "BoundedList34": {
+    "BoundedList35": {
       "items": {
         "$ref": "#/$defs/ChatActivityText"
       },
       "maxItems": 16,
       "type": "array"
     },
-    "BoundedList35": {
+    "BoundedList36": {
       "items": {
         "$ref": "#/$defs/ChatFileChange"
       },
       "maxItems": 2000,
       "type": "array"
     },
-    "BoundedList36": {
+    "BoundedList37": {
       "items": {
         "$ref": "#/$defs/ChatPath"
       },
       "maxItems": 2000,
       "type": "array"
     },
-    "BoundedList37": {
+    "BoundedList38": {
       "items": {
         "$ref": "#/$defs/ChatCommand"
       },
       "maxItems": 256,
       "type": "array"
     },
-    "BoundedList38": {
+    "BoundedList39": {
       "items": {
         "$ref": "#/$defs/ChatPath"
       },
       "maxItems": 20000,
-      "type": "array"
-    },
-    "BoundedList39": {
-      "items": {
-        "$ref": "#/$defs/ChatTab"
-      },
-      "maxItems": 32,
       "type": "array"
     },
     "BoundedList4": {
@@ -244,12 +254,19 @@
     },
     "BoundedList40": {
       "items": {
+        "$ref": "#/$defs/ChatTab"
+      },
+      "maxItems": 32,
+      "type": "array"
+    },
+    "BoundedList41": {
+      "items": {
         "$ref": "#/$defs/CliUsageReport"
       },
       "maxItems": 64,
       "type": "array"
     },
-    "BoundedList41": {
+    "BoundedList42": {
       "items": {
         "$ref": "#/$defs/CliUsageWindow"
       },
@@ -292,23 +309,32 @@
       "type": "array"
     },
     "Capability": {
-      "enum": [
-        "workspace.read",
-        "terminal.observe",
-        "terminal.control",
-        "terminal.manage",
-        "files.read",
-        "files.write",
-        "git.read",
-        "git.write",
-        "git.network",
-        "git.execute",
-        "chat.read",
-        "chat.send",
-        "chat.permissions.edit",
-        "chat.permissions.full"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "workspace.read",
+            "terminal.observe",
+            "terminal.control",
+            "terminal.manage",
+            "files.read",
+            "files.write",
+            "git.read",
+            "git.write",
+            "git.network",
+            "git.execute",
+            "chat.read",
+            "chat.send",
+            "chat.permissions.edit",
+            "chat.permissions.full"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "workspace.open",
+          "description": "Reopen one of the Host owner's recent workspaces (`workspace.recent`/`workspace.open`).",
+          "type": "string"
+        }
+      ]
     },
     "CapabilitySet": {
       "items": {
@@ -461,7 +487,7 @@
           "$ref": "#/$defs/ChatActivityText"
         },
         "values": {
-          "$ref": "#/$defs/BoundedList34"
+          "$ref": "#/$defs/BoundedList35"
         }
       },
       "required": [
@@ -683,10 +709,10 @@
       "additionalProperties": false,
       "properties": {
         "activity": {
-          "$ref": "#/$defs/BoundedList30"
+          "$ref": "#/$defs/BoundedList31"
         },
         "attachments": {
-          "$ref": "#/$defs/BoundedList29"
+          "$ref": "#/$defs/BoundedList30"
         },
         "changes": {
           "anyOf": [
@@ -885,7 +911,7 @@
           ]
         },
         "efforts": {
-          "$ref": "#/$defs/BoundedList26"
+          "$ref": "#/$defs/BoundedList27"
         },
         "kind": {
           "$ref": "#/$defs/ChatKind"
@@ -897,7 +923,7 @@
           ]
         },
         "models": {
-          "$ref": "#/$defs/BoundedList25"
+          "$ref": "#/$defs/BoundedList26"
         },
         "name": {
           "$ref": "#/$defs/ChatName"
@@ -933,7 +959,7 @@
       "additionalProperties": false,
       "properties": {
         "providers": {
-          "$ref": "#/$defs/BoundedList24"
+          "$ref": "#/$defs/BoundedList25"
         }
       },
       "required": [
@@ -947,7 +973,7 @@
         "answers": {
           "anyOf": [
             {
-              "$ref": "#/$defs/BoundedList33"
+              "$ref": "#/$defs/BoundedList34"
             },
             {
               "type": "null"
@@ -955,7 +981,7 @@
           ]
         },
         "items": {
-          "$ref": "#/$defs/BoundedList31"
+          "$ref": "#/$defs/BoundedList32"
         },
         "requestId": {
           "$ref": "#/$defs/ChatActivityId"
@@ -987,7 +1013,7 @@
           "type": "boolean"
         },
         "options": {
-          "$ref": "#/$defs/BoundedList32"
+          "$ref": "#/$defs/BoundedList33"
         },
         "question": {
           "$ref": "#/$defs/ChatActivityText"
@@ -1126,7 +1152,7 @@
       "additionalProperties": false,
       "properties": {
         "tabs": {
-          "$ref": "#/$defs/BoundedList39"
+          "$ref": "#/$defs/BoundedList40"
         }
       },
       "required": [
@@ -1204,7 +1230,7 @@
       "additionalProperties": false,
       "properties": {
         "commands": {
-          "$ref": "#/$defs/BoundedList37"
+          "$ref": "#/$defs/BoundedList38"
         }
       },
       "required": [
@@ -1220,7 +1246,7 @@
       "additionalProperties": false,
       "properties": {
         "files": {
-          "$ref": "#/$defs/BoundedList38"
+          "$ref": "#/$defs/BoundedList39"
         },
         "truncated": {
           "type": "boolean"
@@ -1239,7 +1265,7 @@
           "type": "boolean"
         },
         "messages": {
-          "$ref": "#/$defs/BoundedList28"
+          "$ref": "#/$defs/BoundedList29"
         },
         "thread": {
           "$ref": "#/$defs/ChatThread"
@@ -1277,16 +1303,16 @@
       "additionalProperties": false,
       "properties": {
         "attachments": {
-          "$ref": "#/$defs/BoundedList29"
+          "$ref": "#/$defs/BoundedList30"
         },
         "context": {
           "$ref": "#/$defs/ChatRewindContext"
         },
         "restored": {
-          "$ref": "#/$defs/BoundedList36"
+          "$ref": "#/$defs/BoundedList37"
         },
         "skipped": {
-          "$ref": "#/$defs/BoundedList36"
+          "$ref": "#/$defs/BoundedList37"
         },
         "text": {
           "$ref": "#/$defs/ChatMessageContent"
@@ -1319,7 +1345,7 @@
           ]
         },
         "threads": {
-          "$ref": "#/$defs/BoundedList27"
+          "$ref": "#/$defs/BoundedList28"
         }
       },
       "required": [
@@ -1339,7 +1365,7 @@
       "additionalProperties": false,
       "properties": {
         "files": {
-          "$ref": "#/$defs/BoundedList35"
+          "$ref": "#/$defs/BoundedList36"
         },
         "undone": {
           "type": "boolean"
@@ -1371,10 +1397,10 @@
       "additionalProperties": false,
       "properties": {
         "restored": {
-          "$ref": "#/$defs/BoundedList36"
+          "$ref": "#/$defs/BoundedList37"
         },
         "skipped": {
-          "$ref": "#/$defs/BoundedList36"
+          "$ref": "#/$defs/BoundedList37"
         },
         "thread": {
           "$ref": "#/$defs/ChatThread"
@@ -1511,7 +1537,7 @@
           ]
         },
         "windows": {
-          "$ref": "#/$defs/BoundedList41"
+          "$ref": "#/$defs/BoundedList42"
         }
       },
       "required": [
@@ -1525,7 +1551,7 @@
       "additionalProperties": false,
       "properties": {
         "reports": {
-          "$ref": "#/$defs/BoundedList40"
+          "$ref": "#/$defs/BoundedList41"
         }
       },
       "required": [
@@ -1610,6 +1636,16 @@
       },
       "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0}|18446744073709551615)$",
       "type": "string"
+    },
+    "DeviceDisplayName": {
+      "maxLength": 40,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"
+      },
+      "pattern": "^\\S(.*\\S)?$",
+      "type": "string",
+      "x-lomi-maxUtf8Bytes": 160
     },
     "DiagnosticCode": {
       "enum": [
@@ -1864,6 +1900,10 @@
         "OPERATION_EXPIRED",
         "UPDATE_REQUIRED",
         "RESOURCE_EXHAUSTED",
+        "PAIR_CODE_INVALID",
+        "PAIR_EXISTS",
+        "PAIR_KIND_INVALID",
+        "REAUTH_REQUIRED",
         "FRESHNESS_REQUIRED",
         "SERVICE_UNAVAILABLE",
         "DEADLINE_EXCEEDED"
@@ -1944,7 +1984,7 @@
       "additionalProperties": false,
       "properties": {
         "entries": {
-          "$ref": "#/$defs/BoundedList14"
+          "$ref": "#/$defs/BoundedList15"
         },
         "nextCursor": {
           "anyOf": [
@@ -2064,7 +2104,7 @@
           "$ref": "#/$defs/EntryId"
         },
         "hunks": {
-          "$ref": "#/$defs/BoundedList21"
+          "$ref": "#/$defs/BoundedList22"
         },
         "truncated": {
           "type": "boolean"
@@ -2083,7 +2123,7 @@
       "additionalProperties": false,
       "properties": {
         "lines": {
-          "$ref": "#/$defs/BoundedList22"
+          "$ref": "#/$defs/BoundedList23"
         },
         "newStart": {
           "$ref": "#/$defs/DecimalU64"
@@ -2119,7 +2159,7 @@
       "additionalProperties": false,
       "properties": {
         "files": {
-          "$ref": "#/$defs/BoundedList20"
+          "$ref": "#/$defs/BoundedList21"
         },
         "nextCursor": {
           "anyOf": [
@@ -2149,7 +2189,7 @@
       "additionalProperties": false,
       "properties": {
         "commits": {
-          "$ref": "#/$defs/BoundedList23"
+          "$ref": "#/$defs/BoundedList24"
         },
         "nextCursor": {
           "anyOf": [
@@ -2182,7 +2222,7 @@
           "$ref": "#/$defs/DisplayText"
         },
         "refs": {
-          "$ref": "#/$defs/BoundedList17"
+          "$ref": "#/$defs/BoundedList18"
         },
         "refsStateToken": {
           "$ref": "#/$defs/RepoStateToken"
@@ -2191,7 +2231,7 @@
           "$ref": "#/$defs/RemoteId"
         },
         "selectors": {
-          "$ref": "#/$defs/BoundedList18"
+          "$ref": "#/$defs/BoundedList19"
         }
       },
       "required": [
@@ -2246,7 +2286,7 @@
       "additionalProperties": false,
       "properties": {
         "repositories": {
-          "$ref": "#/$defs/BoundedList15"
+          "$ref": "#/$defs/BoundedList16"
         }
       },
       "required": [
@@ -2261,7 +2301,7 @@
           "$ref": "#/$defs/DisplayText"
         },
         "remotes": {
-          "$ref": "#/$defs/BoundedList16"
+          "$ref": "#/$defs/BoundedList17"
         },
         "repositoryId": {
           "$ref": "#/$defs/RepositoryId"
@@ -2326,7 +2366,7 @@
       "additionalProperties": false,
       "properties": {
         "entries": {
-          "$ref": "#/$defs/BoundedList19"
+          "$ref": "#/$defs/BoundedList20"
         },
         "head": {
           "$ref": "#/$defs/RepoStateToken"
@@ -2403,6 +2443,15 @@
       "pattern": "^[A-Za-z0-9_-]+$",
       "type": "string",
       "x-lomi-maxUtf8Bytes": 128
+    },
+    "IdentityFingerprintHex": {
+      "maxLength": 64,
+      "minLength": 64,
+      "not": {
+        "pattern": "[^0-9a-f]"
+      },
+      "pattern": "^([0-9a-f]{2})+$",
+      "type": "string"
     },
     "InputBytes": {
       "maximum": 16384,
@@ -3154,6 +3203,26 @@
       ],
       "type": "object"
     },
+    "LocalPairCode": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/PairAccess"
+        },
+        "code": {
+          "$ref": "#/$defs/PairCode"
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/DecimalU64"
+        }
+      },
+      "required": [
+        "code",
+        "expiresAt",
+        "access"
+      ],
+      "type": "object"
+    },
     "LocalProfileSummary": {
       "additionalProperties": false,
       "properties": {
@@ -3851,6 +3920,40 @@
           "additionalProperties": false,
           "properties": {
             "type": {
+              "const": "pairStatus",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/PairStatus"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "pairCode",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/LocalPairCode"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
               "const": "rpc",
               "type": "string"
             },
@@ -4159,6 +4262,8 @@
         "workspace.get",
         "workspace.capabilities",
         "workspace.subscribe",
+        "workspace.recent",
+        "workspace.open",
         "terminal.create",
         "terminal.split",
         "terminal.rename",
@@ -4485,6 +4590,196 @@
       ],
       "type": "string"
     },
+    "PairAccess": {
+      "additionalProperties": false,
+      "description": "One access direction: what the viewing device may do on the sharing Host. A named preset\nalways carries exactly its capabilities; `custom` carries any non-empty closed set.",
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/CapabilitySet"
+        },
+        "preset": {
+          "$ref": "#/$defs/AccessPreset"
+        }
+      },
+      "required": [
+        "preset",
+        "capabilities"
+      ],
+      "type": "object"
+    },
+    "PairCheck": {
+      "maxLength": 8,
+      "minLength": 8,
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{8}$",
+      "type": "string"
+    },
+    "PairCode": {
+      "maxLength": 8,
+      "minLength": 8,
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{8}$",
+      "type": "string"
+    },
+    "PairId": {
+      "maxLength": 36,
+      "minLength": 36,
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      },
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "PairMemberKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "desktop",
+            "mobile",
+            "web"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "Remote Host CLI (`lomiremote`): shares only.",
+          "type": "string"
+        }
+      ]
+    },
+    "PairPeer": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/PairMemberKind"
+        },
+        "lastSeenAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalU64"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "$ref": "#/$defs/DeviceDisplayName"
+        },
+        "slot": {
+          "$ref": "#/$defs/PairSlot"
+        }
+      },
+      "required": [
+        "slot",
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    },
+    "PairSlot": {
+      "maximum": 2,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "PairStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalPairCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pair": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "PairView": {
+      "additionalProperties": false,
+      "properties": {
+        "check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairCheck"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "epoch": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "incoming": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairAccess"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "me": {
+          "$ref": "#/$defs/PairPeer"
+        },
+        "outgoing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairAccess"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pairId": {
+          "$ref": "#/$defs/PairId"
+        },
+        "partner": {
+          "$ref": "#/$defs/PairPeer"
+        },
+        "partnerDeviceFingerprint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IdentityFingerprintHex"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "partnerHostFingerprint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IdentityFingerprintHex"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "pairId",
+        "epoch",
+        "me",
+        "partner"
+      ],
+      "type": "object"
+    },
     "PaneId": {
       "maxLength": 36,
       "minLength": 36,
@@ -4503,6 +4798,45 @@
         "stopped",
         "lost"
       ],
+      "type": "string"
+    },
+    "RecentWorkspace": {
+      "additionalProperties": false,
+      "properties": {
+        "lastOpenedAt": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "name": {
+          "$ref": "#/$defs/DisplayText"
+        },
+        "recentId": {
+          "$ref": "#/$defs/RecentWorkspaceId"
+        },
+        "workspaceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "recentId",
+        "name",
+        "lastOpenedAt"
+      ],
+      "type": "object"
+    },
+    "RecentWorkspaceId": {
+      "maxLength": 36,
+      "minLength": 36,
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      },
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
       "type": "string"
     },
     "RefId": {
@@ -4741,6 +5075,40 @@
             },
             "params": {
               "$ref": "#/$defs/WorkspaceSnapshotMetadata"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "workspace.recent",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/WorkspaceRecentResult"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "workspace.open",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/WorkspaceOpenResult"
             }
           },
           "required": [
@@ -6308,6 +6676,40 @@
       },
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
       "type": "string"
+    },
+    "WorkspaceOpenResult": {
+      "additionalProperties": false,
+      "properties": {
+        "recentId": {
+          "$ref": "#/$defs/RecentWorkspaceId"
+        },
+        "workspaceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "recentId"
+      ],
+      "type": "object"
+    },
+    "WorkspaceRecentResult": {
+      "additionalProperties": false,
+      "properties": {
+        "entries": {
+          "$ref": "#/$defs/BoundedList14"
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "type": "object"
     },
     "WorkspaceSnapshotMetadata": {
       "additionalProperties": false,

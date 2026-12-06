@@ -6,20 +6,23 @@
 export type BoundedList = string[];
 export type DisplayText = string;
 export type Capability =
-  | "workspace.read"
-  | "terminal.observe"
-  | "terminal.control"
-  | "terminal.manage"
-  | "files.read"
-  | "files.write"
-  | "git.read"
-  | "git.write"
-  | "git.network"
-  | "git.execute"
-  | "chat.read"
-  | "chat.send"
-  | "chat.permissions.edit"
-  | "chat.permissions.full";
+  | (
+      | "workspace.read"
+      | "terminal.observe"
+      | "terminal.control"
+      | "terminal.manage"
+      | "files.read"
+      | "files.write"
+      | "git.read"
+      | "git.write"
+      | "git.network"
+      | "git.execute"
+      | "chat.read"
+      | "chat.send"
+      | "chat.permissions.edit"
+      | "chat.permissions.full"
+    )
+  | "workspace.open";
 /**
  * What this device may do there (ceiling of the workspace, limited by the device grant).
  */

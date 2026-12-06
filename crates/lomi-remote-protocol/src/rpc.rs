@@ -745,6 +745,10 @@ pub enum RpcCall {
     WorkspaceCapabilities(WorkspaceReadParams),
     #[serde(rename = "workspace.subscribe")]
     WorkspaceSubscribe(WorkspaceSubscribeParams),
+    #[serde(rename = "workspace.recent")]
+    WorkspaceRecent(crate::WorkspaceRecentParams),
+    #[serde(rename = "workspace.open")]
+    WorkspaceOpen(crate::WorkspaceOpenParams),
     #[serde(rename = "terminal.create")]
     TerminalCreate(TerminalCreateParams),
     #[serde(rename = "terminal.split")]
@@ -875,6 +879,10 @@ pub enum RpcResult {
     WorkspaceCapabilities(WorkspaceCapabilitiesResult),
     #[serde(rename = "workspace.subscribe")]
     WorkspaceSubscribe(WorkspaceSnapshotMetadata),
+    #[serde(rename = "workspace.recent")]
+    WorkspaceRecent(crate::WorkspaceRecentResult),
+    #[serde(rename = "workspace.open")]
+    WorkspaceOpen(crate::WorkspaceOpenResult),
     #[serde(rename = "terminal.create")]
     TerminalCreate(OperationReceipt),
     #[serde(rename = "terminal.split")]
@@ -1036,6 +1044,8 @@ impl RpcCall {
             Self::WorkspaceGet(_) => Method::WorkspaceGet,
             Self::WorkspaceCapabilities(_) => Method::WorkspaceCapabilities,
             Self::WorkspaceSubscribe(_) => Method::WorkspaceSubscribe,
+            Self::WorkspaceRecent(_) => Method::WorkspaceRecent,
+            Self::WorkspaceOpen(_) => Method::WorkspaceOpen,
             Self::TerminalCreate(_) => Method::TerminalCreate,
             Self::TerminalSplit(_) => Method::TerminalSplit,
             Self::TerminalRename(_) => Method::TerminalRename,
@@ -1165,6 +1175,8 @@ impl RpcResult {
             Self::WorkspaceGet(_) => Method::WorkspaceGet,
             Self::WorkspaceCapabilities(_) => Method::WorkspaceCapabilities,
             Self::WorkspaceSubscribe(_) => Method::WorkspaceSubscribe,
+            Self::WorkspaceRecent(_) => Method::WorkspaceRecent,
+            Self::WorkspaceOpen(_) => Method::WorkspaceOpen,
             Self::TerminalCreate(_) => Method::TerminalCreate,
             Self::TerminalSplit(_) => Method::TerminalSplit,
             Self::TerminalRename(_) => Method::TerminalRename,

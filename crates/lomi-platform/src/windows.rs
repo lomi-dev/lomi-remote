@@ -1935,6 +1935,8 @@ impl LocalClient {
                 };
                 matches!(self.subscriptions.get(id.as_str()), Some(StreamBinding::Workspace(expected)) if context.is_none_or(|value|expected == value))
             }
+            // shortcut: no `host.events` subscription is bound yet, so a Host event is unexpected; E1C binds it.
+            ipc::LocalStreamEvent::Host(_) => false,
         };
         if valid {
             Ok(())

@@ -6,6 +6,9 @@ export type DirectoryMessage =
     }
   | {
       change: DirectoryUpdate;
+    }
+  | {
+      "access.changed": AccessChanged;
     };
 /**
  * @maxItems 4
@@ -13,20 +16,23 @@ export type DirectoryMessage =
 export type BoundedList = string[];
 export type DisplayText = string;
 export type Capability =
-  | "workspace.read"
-  | "terminal.observe"
-  | "terminal.control"
-  | "terminal.manage"
-  | "files.read"
-  | "files.write"
-  | "git.read"
-  | "git.write"
-  | "git.network"
-  | "git.execute"
-  | "chat.read"
-  | "chat.send"
-  | "chat.permissions.edit"
-  | "chat.permissions.full";
+  | (
+      | "workspace.read"
+      | "terminal.observe"
+      | "terminal.control"
+      | "terminal.manage"
+      | "files.read"
+      | "files.write"
+      | "git.read"
+      | "git.write"
+      | "git.network"
+      | "git.execute"
+      | "chat.read"
+      | "chat.send"
+      | "chat.permissions.edit"
+      | "chat.permissions.full"
+    )
+  | "workspace.open";
 /**
  * What this device may do there (ceiling of the workspace, limited by the device grant).
  */
@@ -84,6 +90,11 @@ export type DirectoryChange =
   | {
       removed: WorkspaceId;
     };
+export type CapabilitySet1 = Capability[];
+/**
+ * Permission preset of one access direction. `Custom` is an explicit capability set.
+ */
+export type AccessPreset = "view" | "work" | "full" | "custom";
 
 export interface DirectorySnapshot {
   host: DirectoryHost;
@@ -220,4 +231,19 @@ export interface DirectoryAgent {
 export interface DirectoryUpdate {
   change: DirectoryChange;
   seq: number;
+}
+/**
+ * Sent by the Host right after the `Snapshot` and whenever this device's access changes.
+ */
+export interface AccessChanged {
+  access: PairAccess;
+  seq: number;
+}
+/**
+ * One access direction: what the viewing device may do on the sharing Host. A named preset
+ * always carries exactly its capabilities; `custom` carries any non-empty closed set.
+ */
+export interface PairAccess {
+  capabilities: CapabilitySet1;
+  preset: AccessPreset;
 }

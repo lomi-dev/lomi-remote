@@ -1663,6 +1663,15 @@
       ],
       "type": "string"
     },
+    "RecentWorkspaceId": {
+      "maxLength": 36,
+      "minLength": 36,
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      },
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
     "RefId": {
       "maxLength": 256,
       "minLength": 1,
@@ -1761,6 +1770,40 @@
             },
             "params": {
               "$ref": "#/$defs/WorkspaceSubscribeParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "workspace.recent",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/WorkspaceRecentParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "workspace.open",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/WorkspaceOpenParams"
             }
           },
           "required": [
@@ -3238,6 +3281,18 @@
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
       "type": "string"
     },
+    "WorkspaceOpenParams": {
+      "additionalProperties": false,
+      "properties": {
+        "recentId": {
+          "$ref": "#/$defs/RecentWorkspaceId"
+        }
+      },
+      "required": [
+        "recentId"
+      ],
+      "type": "object"
+    },
     "WorkspaceReadParams": {
       "additionalProperties": false,
       "properties": {
@@ -3248,6 +3303,10 @@
       "required": [
         "context"
       ],
+      "type": "object"
+    },
+    "WorkspaceRecentParams": {
+      "additionalProperties": false,
       "type": "object"
     },
     "WorkspaceSubscribeParams": {

@@ -236,6 +236,7 @@ pub(super) fn needs_control(method: Method) -> bool {
         | Method::ChatThreadCommands
         | Method::ChatTabsList
         | Method::CliUsage
+        | Method::WorkspaceRecent
         | Method::OperationStatus => false,
         Method::TerminalCreate
         | Method::TerminalSplit
@@ -275,6 +276,7 @@ pub(super) fn needs_control(method: Method) -> bool {
         | Method::ChatTabOpen
         | Method::ChatTabBind
         | Method::ChatTabClose
+        | Method::WorkspaceOpen
         | Method::OperationCancel => true,
     }
 }
@@ -283,6 +285,8 @@ pub(super) fn needs_control(method: Method) -> bool {
 pub(super) fn call_workspace(call: &RpcCall) -> Option<&WorkspaceId> {
     use RpcCall::*;
     Some(match call {
+        // Host-level calls (pairing.md, D6): no workspace of their own.
+        WorkspaceRecent(_) | WorkspaceOpen(_) => return None,
         WorkspaceGet(p) | WorkspaceCapabilities(p) | GitRepositories(p) => &p.context.workspace_id,
         WorkspaceSubscribe(p) => &p.context.workspace_id,
         FilesList(p) => &p.context.workspace_id,
@@ -393,7 +397,16 @@ mod tests {
         Method::ALL
             .iter()
             .copied()
-            .filter(|m| !matches!(m, Method::OperationStatus | Method::OperationCancel))
+            // Host-level pairing methods (D6) have no workspace; E1C covers them separately.
+            .filter(|m| {
+                !matches!(
+                    m,
+                    Method::OperationStatus
+                        | Method::OperationCancel
+                        | Method::WorkspaceRecent
+                        | Method::WorkspaceOpen
+                )
+            })
     }
     fn opens() -> Vec<OpenParams> {
         vec![
@@ -492,7 +505,7 @@ mod tests {
             }
             cells += 1;
         }
-        assert_eq!(cells, Method::ALL.len() - 2);
+        assert_eq!(cells, Method::ALL.len() - 4);
     }
 
     #[test]

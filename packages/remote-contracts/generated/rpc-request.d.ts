@@ -14,6 +14,14 @@ export type RpcCall =
       params: WorkspaceSubscribeParams;
     }
   | {
+      method: "workspace.recent";
+      params: WorkspaceRecentParams;
+    }
+  | {
+      method: "workspace.open";
+      params: WorkspaceOpenParams;
+    }
+  | {
       method: "terminal.create";
       params: TerminalCreateParams;
     }
@@ -258,6 +266,7 @@ export type RuntimeId = string;
 export type WorkspaceEpoch = string;
 export type WorkspaceId = string;
 export type EventCursor = string;
+export type RecentWorkspaceId = string;
 export type OperationId = string;
 export type HostProfileId = string;
 export type DisplayText = string;
@@ -386,6 +395,10 @@ export interface WorkspaceContext {
 export interface WorkspaceSubscribeParams {
   context: WorkspaceContext;
   cursor?: EventCursor | null;
+}
+export interface WorkspaceRecentParams {}
+export interface WorkspaceOpenParams {
+  recentId: RecentWorkspaceId;
 }
 export interface TerminalCreateParams {
   mutation: MutationContext;

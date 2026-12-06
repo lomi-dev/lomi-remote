@@ -5,23 +5,32 @@
       "type": "integer"
     },
     "Capability": {
-      "enum": [
-        "workspace.read",
-        "terminal.observe",
-        "terminal.control",
-        "terminal.manage",
-        "files.read",
-        "files.write",
-        "git.read",
-        "git.write",
-        "git.network",
-        "git.execute",
-        "chat.read",
-        "chat.send",
-        "chat.permissions.edit",
-        "chat.permissions.full"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "workspace.read",
+            "terminal.observe",
+            "terminal.control",
+            "terminal.manage",
+            "files.read",
+            "files.write",
+            "git.read",
+            "git.write",
+            "git.network",
+            "git.execute",
+            "chat.read",
+            "chat.send",
+            "chat.permissions.edit",
+            "chat.permissions.full"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "workspace.open",
+          "description": "Reopen one of the Host owner's recent workspaces (`workspace.recent`/`workspace.open`).",
+          "type": "string"
+        }
+      ]
     },
     "CapabilitySet": {
       "items": {

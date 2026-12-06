@@ -16,6 +16,10 @@ export type LocalStreamEvent =
   | {
       frame: FileWatchFrame;
       stream: "files";
+    }
+  | {
+      frame: LocalHostEvent;
+      stream: "host";
     };
 export type TerminalStreamFrame =
   | {
@@ -178,26 +182,31 @@ export type TabId = string;
 export type BoundedList2 = TerminalTab[];
 export type ConsumerAuthorizationId = string;
 export type Capability =
-  | "workspace.read"
-  | "terminal.observe"
-  | "terminal.control"
-  | "terminal.manage"
-  | "files.read"
-  | "files.write"
-  | "git.read"
-  | "git.write"
-  | "git.network"
-  | "git.execute"
-  | "chat.read"
-  | "chat.send"
-  | "chat.permissions.edit"
-  | "chat.permissions.full";
+  | (
+      | "workspace.read"
+      | "terminal.observe"
+      | "terminal.control"
+      | "terminal.manage"
+      | "files.read"
+      | "files.write"
+      | "git.read"
+      | "git.write"
+      | "git.network"
+      | "git.execute"
+      | "chat.read"
+      | "chat.send"
+      | "chat.permissions.edit"
+      | "chat.permissions.full"
+    )
+  | "workspace.open";
 export type CapabilitySet = Capability[];
 export type Effect = "none" | "committed" | "partial" | "unknown";
 export type Method =
   | "workspace.get"
   | "workspace.capabilities"
   | "workspace.subscribe"
+  | "workspace.recent"
+  | "workspace.open"
   | "terminal.create"
   | "terminal.split"
   | "terminal.rename"
@@ -305,6 +314,32 @@ export type FileWatchFrame =
       data: WorkspaceResync;
       type: "resyncRequired";
     };
+/**
+ * Host → local client events after `host.events`.
+ */
+export type LocalHostEvent =
+  | {
+      data: PairStatus;
+      event: "pair.changed";
+    }
+  | {
+      data: LocalWorkspaceOpenRequest;
+      event: "workspace.open";
+    };
+/**
+ * Permission preset of one access direction. `Custom` is an explicit capability set.
+ */
+export type AccessPreset = "view" | "work" | "full" | "custom";
+export type PairCode = string;
+export type PairCheck = string;
+export type PairMemberKind = ("desktop" | "mobile" | "web") | "host";
+export type DeviceDisplayName = string;
+export type PairSlot = number;
+export type PairId = string;
+export type IdentityFingerprintHex = string;
+export type LocalProjectName = string;
+export type RecentWorkspaceId = string;
+export type LocalRootPath = string;
 
 export interface TerminalSnapshotMetadata {
   chunkCount: ChunkCount;
@@ -487,4 +522,44 @@ export interface FileWatchAck {
   cursor: EventCursor;
   subscriptionId: SubscriptionId;
   throughSeq: DecimalU64;
+}
+export interface PairStatus {
+  code?: LocalPairCode | null;
+  pair?: PairView | null;
+}
+export interface LocalPairCode {
+  access: PairAccess;
+  code: PairCode;
+  expiresAt: DecimalU64;
+}
+/**
+ * One access direction: what the viewing device may do on the sharing Host. A named preset
+ * always carries exactly its capabilities; `custom` carries any non-empty closed set.
+ */
+export interface PairAccess {
+  capabilities: CapabilitySet;
+  preset: AccessPreset;
+}
+export interface PairView {
+  check?: PairCheck | null;
+  epoch: DecimalU64;
+  incoming?: PairAccess | null;
+  me: PairPeer;
+  outgoing?: PairAccess | null;
+  pairId: PairId;
+  partner: PairPeer;
+  partnerDeviceFingerprint?: IdentityFingerprintHex | null;
+  partnerHostFingerprint?: IdentityFingerprintHex | null;
+}
+export interface PairPeer {
+  kind: PairMemberKind;
+  lastSeenAt?: DecimalU64 | null;
+  name: DeviceDisplayName;
+  slot: PairSlot;
+}
+export interface LocalWorkspaceOpenRequest {
+  by: DeviceDisplayName;
+  name: LocalProjectName;
+  recentId: RecentWorkspaceId;
+  rootPath: LocalRootPath;
 }

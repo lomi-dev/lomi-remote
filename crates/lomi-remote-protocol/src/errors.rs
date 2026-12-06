@@ -47,6 +47,10 @@ codes! {
     OperationExpired => ("OPERATION_EXPIRED", "Operation receipt expired; inspect resource state.", 410),
     UpdateRequired => ("UPDATE_REQUIRED", "Client update required.", 426),
     ResourceExhausted => ("RESOURCE_EXHAUSTED", "Resource budget exceeded.", 429),
+    PairCodeInvalid => ("PAIR_CODE_INVALID", "Pairing code is invalid or expired.", 400),
+    PairExists => ("PAIR_EXISTS", "Account already has a device pair.", 409),
+    PairKindInvalid => ("PAIR_KIND_INVALID", "These devices cannot be paired.", 409),
+    ReauthRequired => ("REAUTH_REQUIRED", "Sign in again to continue.", 401),
     FreshnessRequired => ("FRESHNESS_REQUIRED", "Authority confirmation required.", 503),
     ServiceUnavailable => ("SERVICE_UNAVAILABLE", "Service unavailable.", 503),
     DeadlineExceeded => ("DEADLINE_EXCEEDED", "Request deadline exceeded.", 504)

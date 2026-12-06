@@ -10,6 +10,8 @@ pub enum HttpMethod {
     Get,
     Post,
     Put,
+    Patch,
+    Delete,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpSurface {
@@ -24,6 +26,9 @@ pub enum HttpSurface {
     ConsumerManagement,
     HostRevocationProof,
     HostEnrollmentRevocationProof,
+    /// A pair member (its Host credential or its device session) or the account session on
+    /// auth.lomi.dev (CSRF; DELETE also needs a sign-in at most 15 minutes old).
+    PairMemberOrAccount,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HttpRouteContract {
@@ -60,6 +65,13 @@ routes! {
     HostRevocationAck: Post, "/hosts/{hostId}/revocation-ack", HostRevocationProof;
     HostSelfRetirement: Post, "/hosts/{hostId}/retire", HostRevocationProof;
     HostEnrollmentRevocationAck: Post, "/hosts/{hostId}/enrollment-revocation-ack", HostEnrollmentRevocationProof;
+    PairCodeCreate: Post, "/pair/codes", HostAccess;
+    PairCodeCancel: Delete, "/pair/codes", HostAccess;
+    PairRedeem: Post, "/pair/redeem", ConsumerSession;
+    PairGet: Get, "/pair", PairMemberOrAccount;
+    PairAccessPut: Put, "/pair/access", HostAccess;
+    PairDelete: Delete, "/pair", PairMemberOrAccount;
+    DeviceRename: Patch, "/devices/me", ConsumerSession;
 }
 
 // Encodings are transport representations, never a replacement signature algorithm.
@@ -98,6 +110,9 @@ secret!(PublicKeyHex, 64, true, true);
 secret!(SignatureHex, 128, true, true);
 secret!(HostKeyCommitmentHex, 64, true, true);
 secret!(IdentityFingerprintHex, 64, true, true);
+// Pairing code derivatives (docs/specs/pairing.md): never logged, hence redacted Debug.
+secret!(PairLookupHex, 64, true, true);
+secret!(PairProofHex, 64, true, true);
 // Exact canonical CBOR produced by the existing crypto crate, hex encoded.
 // Decoding/validating its canonical schema and signature is an external crypto duty.
 secret!(CanonicalCryptoCborHex, 16384, true, false);

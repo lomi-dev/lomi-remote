@@ -1,5 +1,33 @@
 {
   "$defs": {
+    "AccessChanged": {
+      "description": "Sent by the Host right after the `Snapshot` and whenever this device's access changes.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/PairAccess"
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "access"
+      ],
+      "type": "object"
+    },
+    "AccessPreset": {
+      "description": "Permission preset of one access direction. `Custom` is an explicit capability set.",
+      "enum": [
+        "view",
+        "work",
+        "full",
+        "custom"
+      ],
+      "type": "string"
+    },
     "BoundedList": {
       "items": {
         "format": "ip",
@@ -9,23 +37,32 @@
       "type": "array"
     },
     "Capability": {
-      "enum": [
-        "workspace.read",
-        "terminal.observe",
-        "terminal.control",
-        "terminal.manage",
-        "files.read",
-        "files.write",
-        "git.read",
-        "git.write",
-        "git.network",
-        "git.execute",
-        "chat.read",
-        "chat.send",
-        "chat.permissions.edit",
-        "chat.permissions.full"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "workspace.read",
+            "terminal.observe",
+            "terminal.control",
+            "terminal.manage",
+            "files.read",
+            "files.write",
+            "git.read",
+            "git.write",
+            "git.network",
+            "git.execute",
+            "chat.read",
+            "chat.send",
+            "chat.permissions.edit",
+            "chat.permissions.full"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "workspace.open",
+          "description": "Reopen one of the Host owner's recent workspaces (`workspace.recent`/`workspace.open`).",
+          "type": "string"
+        }
+      ]
     },
     "CapabilitySet": {
       "items": {
@@ -551,6 +588,23 @@
       "type": "string",
       "x-lomi-maxUtf8Bytes": 4096
     },
+    "PairAccess": {
+      "additionalProperties": false,
+      "description": "One access direction: what the viewing device may do on the sharing Host. A named preset\nalways carries exactly its capabilities; `custom` carries any non-empty closed set.",
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/CapabilitySet"
+        },
+        "preset": {
+          "$ref": "#/$defs/AccessPreset"
+        }
+      },
+      "required": [
+        "preset",
+        "capabilities"
+      ],
+      "type": "object"
+    },
     "PaneId": {
       "maxLength": 36,
       "minLength": 36,
@@ -647,6 +701,19 @@
       },
       "required": [
         "change"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "What this device may do on this Host (pairing access); follows every `Snapshot` and every\naccess change. Workspace entries whose capabilities changed follow as `Change`s.",
+      "properties": {
+        "access.changed": {
+          "$ref": "#/$defs/AccessChanged"
+        }
+      },
+      "required": [
+        "access.changed"
       ],
       "type": "object"
     }

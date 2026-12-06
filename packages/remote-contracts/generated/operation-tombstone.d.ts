@@ -2,26 +2,31 @@
 
 export type ConsumerAuthorizationId = string;
 export type Capability =
-  | "workspace.read"
-  | "terminal.observe"
-  | "terminal.control"
-  | "terminal.manage"
-  | "files.read"
-  | "files.write"
-  | "git.read"
-  | "git.write"
-  | "git.network"
-  | "git.execute"
-  | "chat.read"
-  | "chat.send"
-  | "chat.permissions.edit"
-  | "chat.permissions.full";
+  | (
+      | "workspace.read"
+      | "terminal.observe"
+      | "terminal.control"
+      | "terminal.manage"
+      | "files.read"
+      | "files.write"
+      | "git.read"
+      | "git.write"
+      | "git.network"
+      | "git.execute"
+      | "chat.read"
+      | "chat.send"
+      | "chat.permissions.edit"
+      | "chat.permissions.full"
+    )
+  | "workspace.open";
 export type CapabilitySet = Capability[];
 export type OperationId = string;
 export type Method =
   | "workspace.get"
   | "workspace.capabilities"
   | "workspace.subscribe"
+  | "workspace.recent"
+  | "workspace.open"
   | "terminal.create"
   | "terminal.split"
   | "terminal.rename"

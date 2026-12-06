@@ -1029,6 +1029,10 @@ pub struct DirectoryUpdate {
 pub enum DirectoryMessage {
     Snapshot(DirectorySnapshot),
     Change(DirectoryUpdate),
+    /// What this device may do on this Host (pairing access); follows every `Snapshot` and every
+    /// access change. Workspace entries whose capabilities changed follow as `Change`s.
+    #[serde(rename = "access.changed")]
+    AccessChanged(crate::AccessChanged),
 }
 impl DirectoryMessage {
     pub fn encode(&self) -> Result<Vec<u8>, TunnelError> {
