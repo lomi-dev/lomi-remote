@@ -33,6 +33,7 @@ use crate::session::{
     SessionResponse,
 };
 use crate::tunnel::{self, Tunnel};
+use lomi_remote_crypto::pairing::{self, PairCode, PairKey};
 use lomi_remote_crypto::{Identity, Role, SignedBundle};
 use lomi_remote_protocol::tunnel::{DirectoryMessage, Hello};
 use serde_json::{Value, json};
@@ -205,33 +206,52 @@ fn key_at(p: &[u8]) -> Key {
 
 fn dispatch(h: u32, op: &str, args: &[u8], payload: &[u8]) -> R {
     let mut a = parse_args(args)?;
+    let out = dispatch_args(h, op, &mut a, payload);
+    // A secret the operation did not take (bad handle, early error) is wiped here.
+    for k in ["code", "input", "random"] {
+        if let Some(Value::String(s)) = a.get_mut(k) {
+            s.zeroize();
+        }
+    }
+    out
+}
+
+fn dispatch_args(h: u32, op: &str, a: &mut Object, payload: &[u8]) -> R {
     match op {
         "version" => Ok(crate::version().as_bytes().to_vec()),
         "frame.decode" => {
-            let f = decode_frame(payload, dir_of(&a)?, MAX_FRAME_BYTES).map_err(frame_err)?;
+            let f = decode_frame(payload, dir_of(a)?, MAX_FRAME_BYTES).map_err(frame_err)?;
             Ok(to_bytes(&frame_to_json(&f)))
         }
         "frame.canonical" => {
-            let f = decode_frame(payload, dir_of(&a)?, MAX_FRAME_BYTES).map_err(frame_err)?;
+            let f = decode_frame(payload, dir_of(a)?, MAX_FRAME_BYTES).map_err(frame_err)?;
             encode_frame(&f, MAX_FRAME_BYTES).map_err(frame_err)
         }
-        "session.request" => session_request(&a),
+        "session.request" => session_request(a),
         "session.parse" => {
-            let status = u16::try_from(arg_u64(&a, "status")?).map_err(|_| fail("badArgs"))?;
+            let status = u16::try_from(arg_u64(a, "status")?).map_err(|_| fail("badArgs"))?;
             let o = session::parse_session_response(status, payload).map_err(session_err)?;
             Ok(to_bytes(&outcome_json(&o)))
         }
-        "link.new" => link_new(&a),
+        "link.new" => link_new(a),
         "directory.new" => insert(Slot::Dir(Box::new(
-            Directory::new(arg_str(&a, "accountId")?, arg_str(&a, "deviceId")?)
-                .with_pins(pins_arg(&a)?),
+            Directory::new(arg_str(a, "accountId")?, arg_str(a, "deviceId")?)
+                .with_pair(pair_arg(a)?),
         ))),
-        "directory.open" => directory_open(&a, payload),
-        "device.create" => device_create(&mut a),
-        "device.bundle" => device_bundle(&a, payload),
-        "device.signRegistration" => device_sign_registration(&a, payload),
-        "tunnel.new" => tunnel_new(&a, payload),
-        "race.new" => race_new(&a, payload),
+        "pair.parseCode" => {
+            let input = take_secret(a, "input")?;
+            let code = pairing::parse_code(&input).ok_or_else(|| fail("invalidCode"))?;
+            Ok(to_bytes(
+                &json!({ "code": code.as_str(), "display": code.display() }),
+            ))
+        }
+        "pair.prepare" => pair_prepare(a),
+        "directory.open" => directory_open(a, payload),
+        "device.create" => device_create(a),
+        "device.bundle" => device_bundle(a, payload),
+        "device.signRegistration" => device_sign_registration(a, payload),
+        "tunnel.new" => tunnel_new(a, payload),
+        "race.new" => race_new(a, payload),
         // The Host's `directory` stream message (postcard) as JSON for the platform UI.
         "directory.decodeMessage" => {
             let m = DirectoryMessage::decode(payload).map_err(|_| fail("malformed"))?;
@@ -243,11 +263,11 @@ fn dispatch(h: u32, op: &str, args: &[u8], payload: &[u8]) -> R {
             Ok(out)
         }
         // A client `terminal` message (postcard) to send with `tunnel.send` on a terminal stream.
-        "terminal.encode" => terminal_encode(&a, payload),
-        _ if op.starts_with("tunnel.") => tunnel_op(h, op, &a, payload),
-        _ if op.starts_with("race.") => race_op(h, op, &a),
-        _ if op.starts_with("link.") => link_op(h, op, &a, payload),
-        _ if op.starts_with("directory.") => directory_op(h, op, &a, payload),
+        "terminal.encode" => terminal_encode(a, payload),
+        _ if op.starts_with("tunnel.") => tunnel_op(h, op, a, payload),
+        _ if op.starts_with("race.") => race_op(h, op, a),
+        _ if op.starts_with("link.") => link_op(h, op, a, payload),
+        _ if op.starts_with("directory.") => directory_op(h, op, a, payload),
         _ => Err(fail("unknownOp")),
     }
 }
@@ -325,13 +345,17 @@ fn token_json(t: &RelayToken) -> Value {
 }
 
 fn host_entry_json(h: &HostEntry) -> Value {
-    json!({
+    let mut v = json!({
         "id": h.id, "name": h.name, "online": h.online,
         "accessEpoch": h.access_epoch, "runtimeGeneration": h.runtime_generation,
         "workspaces": h.workspaces.iter()
             .map(|w| json!({ "id": w.id, "name": w.name, "epoch": w.epoch }))
             .collect::<Vec<_>>(),
-    })
+    });
+    if let Some(a) = &h.access {
+        v["access"] = json!(a);
+    }
+    v
 }
 
 fn outcome_json(o: &SessionOutcome) -> Value {
@@ -361,6 +385,9 @@ fn outcome_json(o: &SessionOutcome) -> Value {
                 "hosts": r.hosts.iter().map(host_entry_json).collect::<Vec<_>>(),
                 "device": device,
             });
+            if let Some(p) = &r.pair {
+                v["pair"] = json!(p);
+            }
             if let Some(t) = &r.access_token {
                 v["accessToken"] = token_json(t);
             }
@@ -780,23 +807,61 @@ fn hex_arg<const N: usize>(a: &Object, k: &str) -> R<[u8; N]> {
     tunnel::unhex(arg_str(a, k)?).ok_or_else(|| fail("badArgs"))
 }
 
-/// Optional `pins: [{hostId, fingerprint}]` of `directory.new`.
-fn pins_arg(a: &Object) -> R<Vec<(String, [u8; 32])>> {
-    let Some(list) = a.get("pins") else {
-        return Ok(Vec::new());
-    };
-    list.as_array()
-        .ok_or_else(|| fail("badArgs"))?
-        .iter()
-        .map(|p| {
-            let id = p.get("hostId").and_then(Value::as_str);
-            let fp = p.get("fingerprint").and_then(Value::as_str);
-            match (id, fp.and_then(tunnel::unhex::<32>)) {
-                (Some(id), Some(fp)) => Ok((id.to_owned(), fp)),
-                _ => Err(fail("badArgs")),
-            }
-        })
-        .collect()
+/// Optional `pair` of `directory.new` (what `directory.wipe` returned).
+fn pair_arg(a: &Object) -> R<Option<directory::Pair>> {
+    match a.get("pair") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(o)) => directory::Pair::from_json(o)
+            .map(Some)
+            .map_err(|_| fail("badArgs")),
+        Some(_) => Err(fail("badArgs")),
+    }
+}
+
+/// Takes a secret string argument out of `a`, wiped when dropped.
+fn take_secret(a: &mut Object, k: &str) -> R<Zeroizing<String>> {
+    match a.remove(k) {
+        Some(Value::String(s)) => Ok(Zeroizing::new(s)),
+        _ => Err(fail("badArgs")),
+    }
+}
+
+/// `code`: the canonical code (`pair.parseCode`).
+fn code_arg(a: &mut Object) -> R<PairCode> {
+    let code = take_secret(a, "code")?;
+    PairCode::try_from(String::clone(&code)).map_err(|_| fail("invalidCode"))
+}
+
+/// Optional fingerprint (hex 64); absent or `null` = none.
+fn opt_fp_arg(a: &Object, k: &str) -> R<Option<[u8; 32]>> {
+    match a.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => pairing::hex32(s).map(Some).ok_or_else(|| fail("badArgs")),
+        Some(_) => Err(fail("badArgs")),
+    }
+}
+
+/// The redeemer's own keys: `deviceFingerprint`, optional `redeemerHostFingerprint`.
+fn redeemer_fps(a: &Object) -> R<([u8; 32], [u8; 32])> {
+    let device = opt_fp_arg(a, "deviceFingerprint")?.ok_or_else(|| fail("badArgs"))?;
+    Ok((
+        device,
+        opt_fp_arg(a, "redeemerHostFingerprint")?.unwrap_or(pairing::NONE),
+    ))
+}
+
+/// `pair.prepare {code, accountId, deviceFingerprint, redeemerHostFingerprint?}` →
+/// `{lookup, deviceProof}` for `POST /remote/pair/redeem`. `accountId`: UUID (dashes optional).
+fn pair_prepare(a: &mut Object) -> R {
+    let code = code_arg(a)?;
+    let account: [u8; 16] =
+        tunnel::unhex(&arg_str(a, "accountId")?.replace('-', "")).ok_or_else(|| fail("badArgs"))?;
+    let (device, host) = redeemer_fps(a)?;
+    let key = PairKey::derive(&code, &account);
+    Ok(to_bytes(&json!({
+        "lookup": tunnel::hex(&key.lookup()),
+        "deviceProof": tunnel::hex(&key.device_proof(&device, &host)),
+    })))
 }
 
 fn bundle_arg(a: &Object, k: &str) -> R<SignedBundle> {
@@ -1177,6 +1242,7 @@ fn dir_err(e: directory::Error) -> Fail {
         Auth => fail("auth"),
         Malformed => fail("malformed"),
         Mismatch => fail("mismatch"),
+        ProofMismatch => fail("proofMismatch"),
     }
 }
 
@@ -1207,12 +1273,18 @@ fn effect(e: directory::Effect) -> Vec<u8> {
         directory::Effect::Unchanged => "unchanged",
         directory::Effect::Changed => "changed",
         directory::Effect::Revoked => "revoked",
+        directory::Effect::PairRevoked => "pairRevoked",
     }}))
 }
 
 fn snapshot(d: &Directory) -> Value {
     json!({
         "wiped": d.is_wiped(),
+        "pair": d.pair().map(|p| json!({
+            "pairId": p.pair_id, "epoch": p.epoch.to_string(), "check": p.check,
+            "partnerName": p.partner_name, "partnerKind": p.partner_kind, "hostId": p.host_id,
+            "hostFingerprint": p.host_fingerprint.map(|f| tunnel::fingerprint_display(&f)),
+        })),
         "hosts": d.hosts().map(|h| {
             let mut v = json!({
                 "id": h.id, "name": h.name, "online": h.online,
@@ -1225,6 +1297,9 @@ fn snapshot(d: &Directory) -> Value {
                     .map(|w| json!({ "id": w.id, "name": w.name, "epoch": w.epoch, "chats": w.chats, "terminals": w.terminals }))
                     .collect::<Vec<_>>(),
             });
+            if let Some(a) = &h.access {
+                v["access"] = json!(a);
+            }
             // Only while the Host advertises a listener the pin vouches for.
             if let Some(e) = &h.direct {
                 v["direct"] = json!({
@@ -1237,7 +1312,7 @@ fn snapshot(d: &Directory) -> Value {
     })
 }
 
-fn directory_op(h: u32, op: &str, a: &Object, payload: &[u8]) -> R {
+fn directory_op(h: u32, op: &str, a: &mut Object, payload: &[u8]) -> R {
     with_dir(h, |d| {
         Ok(match op {
             "directory.applySession" => {
@@ -1274,22 +1349,31 @@ fn directory_op(h: u32, op: &str, a: &Object, payload: &[u8]) -> R {
             "directory.rememberPath" => to_bytes(&json!({ "changed": d.remember_path(
                 arg_str(a, "hostId")?, arg_str(a, "network")?,
                 Path::parse(arg_str(a, "path")?).ok_or_else(|| fail("badArgs"))?) })),
-            "directory.acceptHostKey" => {
-                let changed = d
-                    .accept_host_key(arg_str(a, "hostId")?, arg_str(a, "fingerprint")?)
-                    .map_err(|e| match e {
-                        directory::Error::Mismatch => fail("fingerprintMismatch"),
-                        e => dir_err(e),
-                    })?;
-                to_bytes(&json!({ "changed": changed }))
+            // Payload: the `POST /remote/pair/redeem` 200 body. `proofMismatch`: DELETE the pair.
+            "directory.applyPairRedeem" => {
+                let code = code_arg(a)?;
+                let (device, host) = redeemer_fps(a)?;
+                let check = d
+                    .apply_pair_redeem(&code, &device, &host, payload)
+                    .map_err(dir_err)?;
+                to_bytes(&json!({ "check": check.as_str(), "display":
+                    format!("{}-{}", &check.as_str()[..4], &check.as_str()[4..]) }))
             }
+            // Desktop only: the pair as the desktop's own Host verified it (local IPC `PairView`).
+            "directory.trustPair" => effect(
+                d.trust_pair(
+                    arg_str(a, "pairId")?,
+                    arg_str(a, "epoch")?.parse().map_err(|_| fail("badArgs"))?,
+                    opt_fp_arg(a, "hostFingerprint")?,
+                    a.get("check").and_then(Value::as_str),
+                )
+                .map_err(dir_err)?,
+            ),
             "directory.snapshot" => to_bytes(&snapshot(d)),
-            // Replies with the Host pins that survive the wipe (`directory.new` `pins` takes them).
+            // Replies with the pair that survives the wipe (`directory.new` `pair` takes it).
             "directory.wipe" => {
                 d.wipe();
-                to_bytes(&json!({ "pins": d.retained_pins().iter()
-                    .map(|(id, f)| json!({ "hostId": id, "fingerprint": tunnel::hex(f) }))
-                    .collect::<Vec<_>>() }))
+                to_bytes(&json!({ "pair": d.retained_pair().map(directory::Pair::to_json) }))
             }
             // Payload: `key_id u32 BE | key[32] | nonce[24]`.
             "directory.seal" => {

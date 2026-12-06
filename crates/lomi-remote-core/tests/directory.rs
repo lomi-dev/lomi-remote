@@ -3,7 +3,7 @@
 use lomi_remote_core::directory::{Directory, Effect, Error, Key, NONCE_LEN};
 use lomi_remote_core::json;
 use lomi_remote_core::session::{SessionOutcome, parse_session_response};
-use lomi_remote_core::tunnel::{fingerprint_display, unhex};
+use lomi_remote_core::tunnel::unhex;
 use serde_json::Value;
 
 const ACC: &str = "acc-1";
@@ -11,6 +11,17 @@ const DEV: &str = "dev-1";
 const EP1: &str = "11111111-1111-4111-8111-111111111111";
 const EP2: &str = "22222222-2222-4222-8222-222222222222";
 const N: [u8; NONCE_LEN] = [7; NONCE_LEN];
+const PAIR: &str = "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60";
+const FP1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const FP2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+/// A directory that trusts the pair whose Host key is `FP1` (its id is learned from the first
+/// server entry that carries that key).
+fn paired() -> Directory {
+    let mut d = Directory::new(ACC, DEV);
+    d.trust_pair(PAIR, 1, unhex::<32>(FP1), None).unwrap();
+    d
+}
 
 fn key(id: u32, b: u8) -> Key {
     Key::new(id, [b; 32])
@@ -22,8 +33,14 @@ fn host(id: &str, epoch: u64, generation: u64, online: bool, ws: &[&str]) -> Str
         .map(|w| format!(r#"{{"workspaceId":"{w}","workspaceEpoch":"{EP1}"}}"#))
         .collect();
     format!(
-        r#"{{"hostId":"{id}","online":{online},"accessEpoch":"{epoch}","runtimeGeneration":"{generation}","workspaces":[{}]}}"#,
+        r#"{{"hostId":"{id}","hostFingerprint":"{FP1}","online":{online},"accessEpoch":"{epoch}","runtimeGeneration":"{generation}","workspaces":[{}]}}"#,
         ws.join(",")
+    )
+}
+
+fn pair_json(id: &str) -> String {
+    format!(
+        r#""pair":{{"pairId":"{id}","epoch":"1","you":2,"partner":{{"slot":1,"kind":"host","name":"woro-server","lastSeenAt":null}}}},"#
     )
 }
 
@@ -32,12 +49,21 @@ fn session(
     device: &str,
     hosts: &[String],
 ) -> lomi_remote_core::session::SessionResponse {
+    session_with(account, device, &pair_json(PAIR), hosts)
+}
+
+fn session_with(
+    account: &str,
+    device: &str,
+    pair: &str,
+    hosts: &[String],
+) -> lomi_remote_core::session::SessionResponse {
     let dev = match device {
         "revoked" => r#"{"state":"revoked"}"#.to_owned(),
         d => format!(r#"{{"state":"registered","deviceId":"{d}"}}"#),
     };
     let body = format!(
-        r#"{{"account":{{"id":"{account}"}},"sessionExpiresAt":1795000000000,"relay":{{"token":"t","expiresAt":1795000000000}},"hosts":[{}],"device":{dev}}}"#,
+        r#"{{"account":{{"id":"{account}"}},"sessionExpiresAt":1795000000000,"relay":{{"token":"t","expiresAt":1795000000000}},{pair}"hosts":[{}],"device":{dev}}}"#,
         hosts.join(",")
     );
     match parse_session_response(200, body.as_bytes()).unwrap() {
@@ -54,15 +80,8 @@ fn event(data: &str) -> lomi_remote_core::json::Object {
 }
 
 fn loaded() -> Directory {
-    let mut d = Directory::new(ACC, DEV);
-    let r = session(
-        ACC,
-        DEV,
-        &[
-            host("h2", 3, 5, true, &["w1"]),
-            host("h1", 1, 1, false, &["a", "b"]),
-        ],
-    );
+    let mut d = paired();
+    let r = session(ACC, DEV, &[host("h1", 1, 1, false, &["a", "b"])]);
     assert_eq!(d.apply_session(&r), Ok(Effect::Changed));
     d
 }
@@ -70,37 +89,33 @@ fn loaded() -> Directory {
 #[test]
 fn session_merge_is_authoritative_and_monotonic() {
     let mut d = loaded();
-    assert_eq!(
-        d.hosts().map(|h| h.id.as_str()).collect::<Vec<_>>(),
-        ["h1", "h2"]
-    );
+    assert_eq!(d.hosts().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["h1"]);
     // Same data again: nothing to store.
     assert_eq!(
-        d.apply_session(&session(
-            ACC,
-            DEV,
-            &[
-                host("h2", 3, 5, true, &["w1"]),
-                host("h1", 1, 1, false, &["a", "b"])
-            ]
-        )),
+        d.apply_session(&session(ACC, DEV, &[host("h1", 1, 1, false, &["a", "b"])])),
         Ok(Effect::Unchanged)
     );
-    // Stale entry for h2 is ignored, h1 is dropped by the server, h3 appears.
+    // Newer generation wins; a stale entry (older generation) is ignored; another Host is not listed.
     let r = session(
         ACC,
         DEV,
-        &[host("h2", 3, 4, false, &[]), host("h3", 1, 1, true, &[])],
+        &[host("h1", 1, 5, true, &["a"]), host("h3", 1, 1, true, &[])],
     );
     assert_eq!(d.apply_session(&r), Ok(Effect::Changed));
+    assert!(d.host("h3").is_none());
+    assert_eq!(
+        d.apply_session(&session(ACC, DEV, &[host("h1", 1, 4, false, &[])])),
+        Ok(Effect::Unchanged)
+    );
+    assert!(d.host("h1").unwrap().online);
+    assert_eq!(d.host("h1").unwrap().runtime_generation, 5);
+    // The server dropping the Host removes it.
+    d.apply_session(&session(ACC, DEV, &[])).unwrap();
     assert!(d.host("h1").is_none());
-    assert!(d.host("h2").unwrap().online);
-    assert_eq!(d.host("h2").unwrap().runtime_generation, 5);
-    assert!(d.host("h3").is_some());
     // Newer epoch with lower generation wins (generation restarts per epoch).
-    d.apply_session(&session(ACC, DEV, &[host("h2", 4, 1, false, &["x"])]))
+    d.apply_session(&session(ACC, DEV, &[host("h1", 4, 1, false, &["x"])]))
         .unwrap();
-    assert_eq!(d.host("h2").unwrap().access_epoch, 4);
+    assert_eq!(d.host("h1").unwrap().access_epoch, 4);
 }
 
 #[test]
@@ -155,7 +170,8 @@ fn events_presence_inventory_revoke() {
         Ok(Effect::Changed)
     );
     assert_eq!(d.host("h1").unwrap().workspaces.len(), 3);
-    assert!(d.host("h2").is_none() && d.host("h4").is_some());
+    // Only the pair partner is listed.
+    assert!(d.host("h2").is_none() && d.host("h4").is_none());
     // Host revoked at epoch 1: removed, and an old snapshot cannot bring it back.
     assert_eq!(
         d.apply_event(
@@ -188,7 +204,7 @@ fn seal_open_roundtrip_is_deterministic() {
     let mut d = d;
     d.apply_event(
         "host.revoked",
-        &event(r#"{"hostId":"h2","accessEpoch":"3"}"#),
+        &event(r#"{"hostId":"h1","accessEpoch":"3"}"#),
     )
     .unwrap();
     let k = key(1, 9);
@@ -292,29 +308,15 @@ fn names_survive_snapshots_and_offline_hosts_keep_workspaces() {
     );
     assert!(d.set_workspace_name("h1", "a", "lomi") && !d.set_workspace_name("h1", "nope", "x"));
     // A nameless snapshot (what the server sends) keeps names; h1 goes offline with no workspaces listed.
-    let r = session(
-        ACC,
-        DEV,
-        &[
-            host("h2", 3, 5, true, &["w1"]),
-            host("h1", 1, 2, false, &[]),
-        ],
-    );
+    let r = session(ACC, DEV, &[host("h1", 1, 2, false, &[])]);
     assert_eq!(d.apply_session(&r), Ok(Effect::Changed));
     let h1 = d.host("h1").unwrap();
     assert_eq!(h1.name.as_deref(), Some("Mac"));
     assert!(!h1.online && h1.workspaces.len() == 2);
     assert_eq!(h1.workspaces[0].name.as_deref(), Some("lomi"));
     // Back online with workspace "a" gone and "c" new: the online list is authoritative.
-    d.apply_session(&session(
-        ACC,
-        DEV,
-        &[
-            host("h2", 3, 5, true, &["w1"]),
-            host("h1", 1, 3, true, &["b", "c"]),
-        ],
-    ))
-    .unwrap();
+    d.apply_session(&session(ACC, DEV, &[host("h1", 1, 3, true, &["b", "c"])]))
+        .unwrap();
     let ids: Vec<_> = d
         .host("h1")
         .unwrap()
@@ -334,10 +336,10 @@ fn names_survive_snapshots_and_offline_hosts_keep_workspaces() {
 fn workspace_epoch_is_identity_not_order() {
     let ws = |epoch: &str| {
         format!(
-            r#"{{"hostId":"h1","online":true,"accessEpoch":"1","runtimeGeneration":"1","workspaces":[{{"workspaceId":"w","workspaceEpoch":"{epoch}"}}]}}"#
+            r#"{{"hostId":"h1","hostFingerprint":"{FP1}","online":true,"accessEpoch":"1","runtimeGeneration":"1","workspaces":[{{"workspaceId":"w","workspaceEpoch":"{epoch}"}}]}}"#
         )
     };
-    let mut d = Directory::new(ACC, DEV);
+    let mut d = paired();
     d.apply_session(&session(ACC, DEV, &[ws(EP1)])).unwrap();
     d.set_workspace_name("h1", "w", "keep");
     // Same epoch: name kept, nothing to store.
@@ -391,18 +393,21 @@ const H2: &str = "22222222-2222-4222-8222-222222222222";
 
 #[test]
 fn server_link_events_from_vectors() {
-    let mut d = Directory::new(ACC, DEV);
+    let mut d = paired();
     let apply = |d: &mut Directory, n: &str| {
         let (name, data) = vector_event(n);
         d.apply_event(&name, &data)
     };
-    // Full snapshot with `seq`: H1 online with a workspace, H2 offline without any.
+    // The vectors carry no key, so the partner id (H1) is learned from a session first.
+    d.apply_session(&session(ACC, DEV, &[host(H1, 3, 7, true, &[])]))
+        .unwrap();
+    // Full snapshot with `seq`: H1 online with a workspace; H2 (offline, not the partner) is not listed.
     assert_eq!(
         apply(&mut d, "event-inventory-changed"),
         Ok(Effect::Changed)
     );
     assert_eq!(d.host(H1).unwrap().workspaces[0].epoch, EP1);
-    assert!(!d.host(H2).unwrap().online && d.host(H2).unwrap().workspaces.is_empty());
+    assert!(d.host(H2).is_none());
     assert_eq!(
         apply(&mut d, "event-inventory-changed"),
         Ok(Effect::Unchanged)
@@ -421,7 +426,7 @@ fn server_link_events_from_vectors() {
         apply(&mut d, "event-inventory-changed"),
         Ok(Effect::Unchanged)
     );
-    assert!(d.host(H1).is_none() && d.host(H2).is_some());
+    assert!(d.host(H1).is_none() && d.host(H2).is_none());
     // device.revoked is for Hosts: no effect here. authority.fresh too.
     assert_eq!(apply(&mut d, "event-device-revoked"), Ok(Effect::Unchanged));
     assert_eq!(
@@ -435,16 +440,9 @@ fn server_link_events_from_vectors() {
 
 #[test]
 fn ready_state_is_availability_only() {
-    let mut d = Directory::new(ACC, DEV);
-    d.apply_session(&session(
-        ACC,
-        DEV,
-        &[
-            host("h1", 3, 7, true, &["a"]),
-            host("h2", 1, 1, true, &["b"]),
-        ],
-    ))
-    .unwrap();
+    let mut d = paired();
+    d.apply_session(&session(ACC, DEV, &[host("h1", 3, 7, true, &["a"])]))
+        .unwrap();
     d.set_host_name("h1", "Mac");
     let state = |hosts: &str| event(&format!(r#"{{"hosts":[{hosts}]}}"#));
     let e = |id: &str, on: bool, ep: u32, g: u32| {
@@ -452,20 +450,19 @@ fn ready_state_is_availability_only() {
             r#"{{"hostId":"{id}","online":{on},"accessEpoch":"{ep}","runtimeGeneration":"{g}"}}"#
         )
     };
-    // h1 went offline, h2 is no longer published, h3 is new (no workspaces yet).
+    // h1 went offline; h3 is new but not the partner: not listed.
     let s = state(&format!("{},{}", e("h1", false, 3, 8), e("h3", true, 1, 1)));
     assert_eq!(d.apply_ready_state(&s), Ok(Effect::Changed));
     let h1 = d.host("h1").unwrap();
     assert!(!h1.online && h1.workspaces.len() == 1 && h1.name.as_deref() == Some("Mac"));
-    assert!(d.host("h2").is_none());
-    assert!(d.host("h3").unwrap().workspaces.is_empty());
+    assert!(d.host("h3").is_none());
     assert_eq!(d.apply_ready_state(&s), Ok(Effect::Unchanged));
     // A stale READY (older generation) does not move h1 back; malformed leaves the directory alone.
     let before = d.clone();
     assert_eq!(
         d.apply_ready_state(&state(&e("h1", true, 3, 2))),
-        Ok(Effect::Changed)
-    ); // h3 dropped
+        Ok(Effect::Unchanged)
+    );
     assert!(!d.host("h1").unwrap().online);
     let mut d2 = before.clone();
     assert_eq!(
@@ -473,6 +470,9 @@ fn ready_state_is_availability_only() {
         Err(Error::Malformed)
     );
     assert_eq!(d2, before);
+    // h1 no longer published: removed.
+    assert_eq!(d.apply_ready_state(&state("")), Ok(Effect::Changed));
+    assert!(d.host("h1").is_none());
 }
 
 #[test]
@@ -487,18 +487,20 @@ fn v1_blob_is_refused_by_version() {
     );
 }
 
-// ---- Host key pinning (trust on first use) ----
+// ---- Host key (pairing: the server never sets or replaces it) ----
 
 fn fp_host(id: &str, fp: &str) -> String {
-    host(id, 1, 1, true, &[]).replacen('{', &format!(r#"{{"hostFingerprint":"{fp}","#), 1)
+    host(id, 1, 1, true, &[]).replace(FP1, fp)
+}
+
+/// An entry without `hostFingerprint`.
+fn bare_host(id: &str) -> String {
+    host(id, 1, 1, true, &[]).replace(&format!(r#""hostFingerprint":"{FP1}","#), "")
 }
 
 fn inventory(hosts: &[String]) -> lomi_remote_core::json::Object {
     event(&format!(r#"{{"hosts":[{}]}}"#, hosts.join(",")))
 }
-
-const FP1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-const FP2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 
 fn pin(d: &Directory, id: &str) -> (Option<String>, bool) {
     let (fp, m) = d.host_pin(id);
@@ -506,18 +508,15 @@ fn pin(d: &Directory, id: &str) -> (Option<String>, bool) {
 }
 
 #[test]
-fn first_report_pins_equal_is_quiet_and_a_different_one_is_a_mismatch() {
-    let mut d = Directory::new(ACC, DEV);
-    // No fingerprint from the server: nothing pinned.
-    d.apply_session(&session(ACC, DEV, &[host("h1", 1, 1, true, &[])]))
-        .unwrap();
+fn trusted_key_is_quiet_and_a_different_server_value_is_pending_never_adopted() {
+    let mut d = paired();
+    // No Host entry yet: the id is unknown, nothing to report.
     assert_eq!(pin(&d, "h1"), (None, false));
-    // First report pins.
-    let ev = |fp| {
-        d.clone()
-            .apply_event("inventory.changed", &inventory(&[fp_host("h1", fp)]))
-    };
-    assert_eq!(ev(FP1), Ok(Effect::Changed));
+    // An entry without a key does not teach the id.
+    d.apply_session(&session(ACC, DEV, &[bare_host("h1")]))
+        .unwrap();
+    assert!(d.hosts().next().is_none());
+    // The entry with the trusted key does.
     d.apply_event("inventory.changed", &inventory(&[fp_host("h1", FP1)]))
         .unwrap();
     assert_eq!(pin(&d, "h1"), (Some(FP1.into()), false));
@@ -526,76 +525,107 @@ fn first_report_pins_equal_is_quiet_and_a_different_one_is_a_mismatch() {
         d.apply_event("inventory.changed", &inventory(&[fp_host("h1", FP1)])),
         Ok(Effect::Unchanged)
     );
-    // A report without the field does not touch the pin.
+    // A report without the field does not touch the key.
     assert_eq!(
-        d.apply_event(
-            "inventory.changed",
-            &inventory(&[host("h1", 1, 1, true, &[])])
-        ),
+        d.apply_event("inventory.changed", &inventory(&[bare_host("h1")])),
         Ok(Effect::Unchanged)
     );
-    // Different: not overwritten, flagged, `changed` emitted once.
+    // Different: not adopted, flagged, `changed` emitted once.
     assert_eq!(
         d.apply_session(&session(ACC, DEV, &[fp_host("h1", FP2)])),
         Ok(Effect::Changed)
     );
     assert_eq!(pin(&d, "h1"), (Some(FP1.into()), true));
-    assert_eq!(
-        d.apply_session(&session(ACC, DEV, &[fp_host("h1", FP2)])),
-        Ok(Effect::Unchanged)
-    );
-    // The accept adopts the latest server value.
-    let shown = |fp: &str| fingerprint_display(&unhex::<32>(fp).unwrap());
     assert_eq!(d.pending_fingerprint("h1"), unhex::<32>(FP2));
-    // A stale or foreign value is refused and changes nothing.
-    assert_eq!(d.accept_host_key("h1", &shown(FP1)), Err(Error::Mismatch));
-    assert_eq!(pin(&d, "h1"), (Some(FP1.into()), true));
-    assert_eq!(d.accept_host_key("h1", &shown(FP2)), Ok(true));
-    assert_eq!(pin(&d, "h1"), (Some(FP2.into()), false));
-    assert_eq!(d.accept_host_key("h1", &shown(FP2)), Ok(false));
-    // A pin survives the Host dropping out of a snapshot and coming back with another key.
-    d.apply_session(&session(ACC, DEV, &[])).unwrap();
-    d.apply_session(&session(ACC, DEV, &[fp_host("h1", FP1)]))
-        .unwrap();
-    assert_eq!(pin(&d, "h1"), (Some(FP2.into()), true));
-    // Reporting the pinned value again clears the mismatch.
     assert_eq!(
         d.apply_session(&session(ACC, DEV, &[fp_host("h1", FP2)])),
+        Ok(Effect::Unchanged)
+    );
+    // The Host dropping out of a snapshot and coming back with another key stays pending.
+    d.apply_session(&session(ACC, DEV, &[])).unwrap();
+    d.apply_session(&session(ACC, DEV, &[fp_host("h1", FP2)]))
+        .unwrap();
+    assert_eq!(pin(&d, "h1"), (Some(FP1.into()), true));
+    // Reporting the trusted value again clears the mismatch.
+    assert_eq!(
+        d.apply_session(&session(ACC, DEV, &[fp_host("h1", FP1)])),
         Ok(Effect::Changed)
     );
-    assert_eq!(pin(&d, "h1"), (Some(FP2.into()), false));
+    assert_eq!(pin(&d, "h1"), (Some(FP1.into()), false));
 }
 
 #[test]
-fn pins_are_sealed_and_blobs_without_pins_open_unpinned() {
-    let mut d = loaded();
-    let old = d.seal(&key(1, 9), N).unwrap(); // no pins: the plaintext is the old shape
-    d.apply_session(&session(ACC, DEV, &[fp_host("h1", FP1)]))
+fn without_a_pair_or_when_the_server_ends_it_no_host_is_listed() {
+    // No pair: the server's Host entries are not adopted.
+    let mut d = Directory::new(ACC, DEV);
+    d.apply_session(&session(ACC, DEV, &[host("h1", 1, 1, true, &[])]))
         .unwrap();
+    assert!(d.hosts().next().is_none() && d.pair().is_none());
+    assert_eq!(pin(&d, "h1"), (None, false));
+    // A pair without a verified key lists nothing either.
+    let mut d = Directory::new(ACC, DEV);
+    d.trust_pair(PAIR, 1, None, None).unwrap();
+    d.apply_session(&session(ACC, DEV, &[host("h1", 1, 1, true, &[])]))
+        .unwrap();
+    assert!(d.hosts().next().is_none());
+    // The server reporting no pair, or another one, ends ours.
+    for pair in [
+        String::new(),
+        pair_json("6c1f7d2b-9a3e-4d4c-8b8f-2e3d4c5b6a71"),
+    ] {
+        let mut d = loaded();
+        assert!(d.hosts().next().is_some());
+        let r = session_with(ACC, DEV, &pair, &[host("h1", 1, 1, true, &[])]);
+        assert_eq!(d.apply_session(&r), Ok(Effect::PairRevoked));
+        assert!(d.hosts().next().is_none() && d.pair().is_none());
+    }
+    // `pair.revoked` for our pair ends it; for another it is ignored.
+    let mut d = loaded();
+    assert_eq!(
+        d.apply_event(
+            "pair.revoked",
+            &event(r#"{"pairId":"6c1f7d2b-9a3e-4d4c-8b8f-2e3d4c5b6a71"}"#)
+        ),
+        Ok(Effect::Unchanged)
+    );
+    assert_eq!(
+        d.apply_event("pair.revoked", &event(&format!(r#"{{"pairId":"{PAIR}"}}"#))),
+        Ok(Effect::PairRevoked)
+    );
+    assert!(d.hosts().next().is_none() && d.pair().is_none());
+}
+
+#[test]
+fn the_pair_and_a_pending_key_are_sealed_and_blobs_without_a_pair_open_unpaired() {
+    let old = Directory::new(ACC, DEV).seal(&key(1, 9), N).unwrap(); // no pair: the old plaintext shape
+    let mut d = loaded();
     d.apply_session(&session(ACC, DEV, &[fp_host("h1", FP2)]))
         .unwrap();
     let blob = d.seal(&key(1, 9), N).unwrap();
     let back = Directory::open(&blob, ACC, DEV, &[key(1, 9)], 0).unwrap();
     assert_eq!(back, d);
     assert_eq!(pin(&back, "h1"), (Some(FP1.into()), true));
-    let back = Directory::open(&old, ACC, DEV, &[key(1, 9)], 0).unwrap();
+    assert_eq!(back.pair().unwrap().pair_id, PAIR);
+    let mut back = Directory::open(&old, ACC, DEV, &[key(1, 9)], 0).unwrap();
+    assert!(back.pair().is_none());
     assert_eq!(pin(&back, "h1"), (None, false));
-    // The next session pins.
-    let mut back = back;
+    // The server's value is not pinned by the next session.
     back.apply_session(&session(ACC, DEV, &[fp_host("h1", FP2)]))
         .unwrap();
-    assert_eq!(pin(&back, "h1"), (Some(FP2.into()), false));
+    assert_eq!(pin(&back, "h1"), (None, false));
+    assert!(back.hosts().next().is_none());
 }
 
 #[test]
-fn host_bundle_pins_its_fingerprint_and_must_agree_with_hostfingerprint() {
+fn host_bundle_counts_as_its_fingerprint_and_must_agree_with_hostfingerprint() {
     use lomi_remote_crypto::{Identity, Role};
     let id = Identity::generate([1; 16], [2; 16], Role::Host, 1).unwrap();
     let b = id.public_bundle();
     let fp = lomi_remote_core::tunnel::hex(&b.bundle.fingerprint().unwrap());
-    let with = |extra: String| host("h1", 1, 1, true, &[]).replacen('{', &format!("{{{extra},"), 1);
+    let with = |extra: String| bare_host("h1").replacen('{', &format!("{{{extra},"), 1);
     let bundle = format!(r#""hostBundle":{}"#, serde_json::to_string(&b).unwrap());
     let mut d = Directory::new(ACC, DEV);
+    d.trust_pair(PAIR, 1, unhex::<32>(&fp), None).unwrap();
     d.apply_session(&session(ACC, DEV, &[with(bundle.clone())]))
         .unwrap();
     assert_eq!(pin(&d, "h1"), (Some(fp.clone()), false));
@@ -642,9 +672,9 @@ fn host_chat_sessions_are_cached_sealed_and_follow_the_workspace_epoch() {
         "sessionEpoch": EP1, "lastActivityAt": 1795000000000u64}]);
     let ws = format!(r#"{{"workspaceId":"{EP2}","workspaceEpoch":"{EP1}"}}"#);
     let body = format!(
-        r#"{{"hostId":"h1","online":true,"accessEpoch":"1","runtimeGeneration":"1","workspaces":[{ws}]}}"#
+        r#"{{"hostId":"h1","hostFingerprint":"{FP1}","online":true,"accessEpoch":"1","runtimeGeneration":"1","workspaces":[{ws}]}}"#
     );
-    let mut d = Directory::new(ACC, DEV);
+    let mut d = paired();
     d.apply_session(&session(ACC, DEV, std::slice::from_ref(&body)))
         .unwrap();
     assert_eq!(
@@ -697,41 +727,26 @@ fn host_chat_sessions_are_cached_sealed_and_follow_the_workspace_epoch() {
     assert_eq!(d.apply_host_directory("h1", &[0xff]), Err(Error::Malformed));
 }
 
-// Regression for audit H3-2 (inverts poc/H3-2): a wipe keeps the Host pins, so the next session
-// cannot pin whatever the server reports; a different value stays pending.
+// Regression for audit H3-2 (inverts poc/H3-2): a wipe keeps the pair (and so the Host key), so
+// the next session cannot adopt whatever the server reports; a different value stays pending.
 #[test]
-fn pins_survive_a_wipe_and_a_new_server_key_stays_pending() {
-    const FP1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-    const FP2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
-    let with_fp = |fp: &str| {
-        let body = format!(
-            r#"{{"account":{{"id":"{ACC}"}},"sessionExpiresAt":1795000000000,"relay":{{"token":"t","expiresAt":1795000000000}},"hosts":[{{"hostFingerprint":"{fp}","hostId":"h1","online":true,"accessEpoch":"1","runtimeGeneration":"1","workspaces":[]}}],"device":{{"state":"registered","deviceId":"{DEV}"}}}}"#
-        );
-        match parse_session_response(200, body.as_bytes()).unwrap() {
-            SessionOutcome::Full(r) => *r,
-            SessionOutcome::Degraded { .. } => panic!("degraded"),
-        }
-    };
-    let pin = |d: &Directory| {
-        let (fp, mismatch) = d.host_pin("h1");
-        (fp.map(|f| lomi_remote_core::tunnel::hex(&f)), mismatch)
-    };
-    let mut d = Directory::new(ACC, DEV);
-    d.apply_session(&with_fp(FP1)).unwrap();
-    d.apply_session(&with_fp(FP2)).unwrap(); // pending in the old directory, dropped by the wipe
+fn the_pair_survives_a_wipe_and_a_new_server_key_stays_pending() {
+    let mut d = loaded();
+    d.apply_session(&session(ACC, DEV, &[fp_host("h1", FP2)]))
+        .unwrap(); // pending in the old directory, dropped by the wipe
     d.wipe();
     assert!(d.hosts().next().is_none());
-    // the next login: a new directory that takes the retained pins
-    let mut next = Directory::new(ACC, DEV).with_pins(d.retained_pins());
-    next.apply_session(&with_fp(FP2)).unwrap();
-    assert_eq!(
-        pin(&next),
-        (Some(FP1.into()), true),
-        "not silently re-pinned"
-    );
+    // the next login: a new directory that takes the retained pair
+    let mut next = Directory::new(ACC, DEV).with_pair(d.retained_pair().cloned());
+    next.apply_session(&session(ACC, DEV, &[fp_host("h1", FP2)]))
+        .unwrap();
+    assert_eq!(pin(&next, "h1"), (Some(FP1.into()), true), "not adopted");
     assert_eq!(next.pending_fingerprint("h1"), unhex(FP2));
-    // without the retained pins the server would pick the key (the old behaviour)
+    // without the retained pair the server's Host is not listed at all
     let mut fresh = Directory::new(ACC, DEV);
-    fresh.apply_session(&with_fp(FP2)).unwrap();
-    assert_eq!(pin(&fresh), (Some(FP2.into()), false));
+    fresh
+        .apply_session(&session(ACC, DEV, &[fp_host("h1", FP2)]))
+        .unwrap();
+    assert!(fresh.hosts().next().is_none());
+    assert_eq!(pin(&fresh, "h1"), (None, false));
 }

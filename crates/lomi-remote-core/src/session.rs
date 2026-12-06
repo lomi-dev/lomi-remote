@@ -10,6 +10,7 @@
 //! Unknown fields in the response are ignored; missing or mistyped ones are an error.
 
 use crate::json::{self, Object};
+use lomi_remote_protocol::{PairAccess, SessionPairSummary};
 use serde_json::Value;
 
 pub const SESSION_PATH: &str = "/remote/session";
@@ -85,8 +86,12 @@ pub struct HostEntry {
     pub runtime_generation: String,
     pub workspaces: Vec<Workspace>,
     /// Host key fingerprint the server reports (`hostFingerprint`, or computed from a verified
-    /// `hostBundle`); absent on servers that do not send it. Input for pinning only.
+    /// `hostBundle`); absent on servers that do not send it. Compared with the key verified at
+    /// pairing, never pinned from here.
     pub fingerprint: Option<[u8; 32]>,
+    /// What this device may do on the Host (server mirror of the Host's record): `preset` and
+    /// `capabilities` of the entry, both or neither.
+    pub access: Option<PairAccess>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +108,8 @@ pub struct SessionResponse {
     pub session_expires_at: u64,
     pub relay: RelayToken,
     pub hosts: Vec<HostEntry>,
+    /// The account's pair as the server sees it (`null` or absent: no pair).
+    pub pair: Option<SessionPairSummary>,
     pub device: DeviceState,
     /// Mobile only: new access token and rotated refresh credential for the platform to store.
     pub access_token: Option<RelayToken>,
@@ -215,9 +222,22 @@ fn host_fingerprint(h: &Object) -> R<Option<[u8; 32]>> {
     }
 }
 
+fn access(h: &Object) -> R<Option<PairAccess>> {
+    match (h.get("preset"), h.get("capabilities")) {
+        (None | Some(Value::Null), None | Some(Value::Null)) => Ok(None),
+        (Some(p), Some(c)) => {
+            serde_json::from_value(serde_json::json!({"preset": p, "capabilities": c}))
+                .map(Some)
+                .map_err(|_| SessionError::Malformed)
+        }
+        _ => Err(SessionError::Malformed),
+    }
+}
+
 /// One Host entry, as in the startup response and in `inventory.changed` events.
 pub(crate) fn parse_host(h: &Object) -> R<HostEntry> {
     Ok(HostEntry {
+        access: access(h)?,
         fingerprint: host_fingerprint(h)?,
         id: string(h, "hostId")?,
         name: opt_string(h, "name")?,
@@ -320,6 +340,12 @@ pub fn parse_session_response(status: u16, body: &[u8]) -> R<SessionOutcome> {
         session_expires_at: uint(&root, "sessionExpiresAt")?,
         relay: token(object(&root, "relay")?)?,
         hosts,
+        pair: match root.get("pair") {
+            None | Some(Value::Null) => None,
+            Some(p) => {
+                Some(serde_json::from_value(p.clone()).map_err(|_| SessionError::Malformed)?)
+            }
+        },
         device: match string(device, "state")?.as_str() {
             "unregistered" => DeviceState::Unregistered,
             "registered" => DeviceState::Registered {

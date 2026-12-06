@@ -14,20 +14,21 @@
 //! updates one known Host; the READY state lists the published Hosts without
 //! workspaces ([`Directory::apply_ready_state`]). `revoked` wipes the directory.
 //!
-//! Host key pinning (trust on first use): the first fingerprint the server reports for a Host
-//! (`hostFingerprint` or `hostBundle`) is pinned. A later different value never replaces the pin:
-//! it is kept as the pending value, the Host shows `pinMismatch` and the merge reports `Changed`,
-//! until [`Directory::accept_host_key`] (explicit user decision) adopts it. The server reporting
-//! the pinned value again clears the mismatch. Pins live apart from the Host list, so a Host that
-//! drops out of a snapshot and comes back keeps its pin. `wipe` keeps the pins too (audit H3-2): the
-//! platform takes them with [`Directory::retained_pins`] and hands them to the next directory
-//! ([`Directory::with_pins`]), so a logout does not give the server a new first contact. Only the
-//! sealed blob and its key are destroyed; where the platform has no store that outlives the wipe,
-//! the pins last as long as that platform keeps them in memory.
+//! Pairing (`docs/specs/pairing.md`): the directory holds the account's [`Pair`] and lists only
+//! the partner's Host. The partner Host key is pinned only from a pairing MAC: `hostProof`
+//! verified here ([`Directory::apply_pair_redeem`]) or `deviceProof` verified by the desktop's own
+//! Host ([`Directory::trust_pair`]); the server never sets or replaces it. A different value from
+//! the server is kept as pending (`pinMismatch`, no tunnel) and never adopted: a new key means
+//! pairing again. Without a pair, or when the server reports no pair or another one, the
+//! directory lists no Host ([`Effect::PairRevoked`]). `access.changed` from the Host updates the
+//! Host's [`PairAccess`] in place. `wipe` keeps the pair (a logout revokes it on the server; a
+//! lock does not): the platform takes it with [`Directory::retained_pair`] and hands it to the
+//! next directory ([`Directory::with_pair`]).
 //!
-//! Blob format v2 (the optional `pins` plaintext key was added without a version bump: older
-//! blobs open with no pins and pin on the next session; v1 had decimal workspace epochs; a v1
-//! blob is refused with [`Error::Version`] and must be discarded) (all integers big endian):
+//! Blob format v2 (the optional `pair` plaintext key was added without a version bump; blobs
+//! from before pairing open without a pair, and their trust-on-first-use `pins` are ignored; v1
+//! had decimal workspace epochs; a v1 blob is refused with [`Error::Version`] and must be
+//! discarded) (all integers big endian):
 //! `"LRDR" | version u8 | key_id u32 | nonce[24] | XChaCha20-Poly1305(plaintext) + tag[16]`.
 //! Associated data: header (first 9 bytes) | len u32 | account id | len u32 | device id.
 //! Plaintext: strict JSON in a fixed key order with Hosts sorted by id, so equal
@@ -41,11 +42,15 @@
 use crate::direct::{self, Endpoints, Path};
 use crate::json::{self, Object};
 use crate::session::{DeviceState, HostEntry, SessionResponse, parse_host};
+use crate::tunnel::{hex, unhex};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use lomi_remote_crypto::pairing::{self, Fingerprint, PairCheck, PairCode, PairKey};
+use lomi_remote_crypto::{Role, SignedBundle};
 use lomi_remote_protocol::tunnel::{
     DirectoryChange, DirectoryChat, DirectoryMessage, DirectoryTerminal,
 };
+use lomi_remote_protocol::{PairAccess, PairMemberRecord, PairRedeemResult, PairSlot};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use zeroize::{Zeroize, Zeroizing};
@@ -101,6 +106,9 @@ pub enum Error {
     Malformed,
     /// The response belongs to another account or device.
     Mismatch,
+    /// Pairing: `hostProof`, the Host bundle or a member key does not match the code. Call
+    /// `DELETE /remote/pair` and ask for a new code.
+    ProofMismatch,
 }
 
 /// What a merge did.
@@ -111,6 +119,9 @@ pub enum Effect {
     Changed,
     /// Access was revoked: the directory is already wiped; destroy the key and the stored blob.
     Revoked,
+    /// The pair ended (revoked, or the server reports none or another one): the partner and its
+    /// Host are gone. Close the tunnels to it and store the directory again.
+    PairRevoked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +149,9 @@ pub struct Host {
     /// Where the Host takes direct connections, as it said so itself inside a tunnel (never from
     /// the server) and only while its listener id matches the pinned key.
     pub direct: Option<Endpoints>,
+    /// What this device may do there: from the session (server mirror) or, newer, the Host's own
+    /// `access.changed`.
+    pub access: Option<PairAccess>,
 }
 
 impl Host {
@@ -146,11 +160,92 @@ impl Host {
     }
 }
 
-/// Pinned Host key and the different value the server reported since, if any.
+/// The account's pair as this device verified it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Pin {
-    fingerprint: [u8; 32],
-    pending: Option<[u8; 32]>,
+pub struct Pair {
+    pub pair_id: String,
+    pub epoch: u64,
+    /// The D4 value both devices show, when known.
+    pub check: Option<String>,
+    /// The partner's display name and kind (`desktop`, `host`, ...), for the UI.
+    pub partner_name: Option<String>,
+    pub partner_kind: Option<String>,
+    /// The partner Host's key, verified by a pairing MAC; `None` while it shares from no Host.
+    pub host_fingerprint: Option<Fingerprint>,
+    /// The partner Host's id: from the redeem response, or the first server entry that reports
+    /// the verified key.
+    pub host_id: Option<String>,
+    /// Another key the server reported for that Host since; never trusted.
+    pending: Option<Fingerprint>,
+}
+
+impl Pair {
+    /// Blob and bridge JSON (`directory.wipe` / `directory.new`).
+    pub fn to_json(&self) -> Value {
+        let mut o = Map::new();
+        o.insert("pairId".into(), self.pair_id.clone().into());
+        o.insert("epoch".into(), self.epoch.to_string().into());
+        let mut opt = |k: &str, v: Option<String>| {
+            if let Some(v) = v {
+                o.insert(k.into(), v.into());
+            }
+        };
+        opt("check", self.check.clone());
+        opt("partnerName", self.partner_name.clone());
+        opt("partnerKind", self.partner_kind.clone());
+        opt("hostFingerprint", self.host_fingerprint.map(|f| hex(&f)));
+        opt("hostId", self.host_id.clone());
+        opt("pending", self.pending.map(|f| hex(&f)));
+        Value::Object(o)
+    }
+
+    pub fn from_json(o: &Object) -> Result<Self, Error> {
+        let fp = |k: &str| -> Result<Option<Fingerprint>, Error> {
+            opt_str(o, k)?
+                .map(|s| unhex(&s).ok_or(Error::Malformed))
+                .transpose()
+        };
+        let p = Pair {
+            pair_id: str_of(o, "pairId")?.to_owned(),
+            epoch: dec(str_of(o, "epoch")?)?,
+            check: opt_str(o, "check")?,
+            partner_name: opt_str(o, "partnerName")?,
+            partner_kind: opt_str(o, "partnerKind")?,
+            host_fingerprint: fp("hostFingerprint")?,
+            host_id: opt_str(o, "hostId")?,
+            pending: fp("pending")?,
+        };
+        if p.check
+            .as_ref()
+            .is_some_and(|c| PairCheck::try_from(c.clone()).is_err())
+            || (p.host_id.is_some() && p.host_fingerprint.is_none())
+        {
+            return Err(Error::Malformed);
+        }
+        Ok(p)
+    }
+}
+
+fn member(r: &PairRedeemResult, slot: PairSlot) -> Result<&PairMemberRecord, Error> {
+    r.pair
+        .members
+        .0
+        .iter()
+        .find(|m| m.slot == slot)
+        .ok_or(Error::Malformed)
+}
+
+/// A member's fingerprint as sent by the server; absent = [`pairing::NONE`].
+fn member_fp(
+    f: Option<&lomi_remote_protocol::IdentityFingerprintHex>,
+) -> Result<Fingerprint, Error> {
+    f.map_or(Ok(pairing::NONE), |f| {
+        pairing::hex32(f.expose_wire()).ok_or(Error::Malformed)
+    })
+}
+
+fn uuid_bytes(s: &str) -> Result<[u8; 16], Error> {
+    unhex(&s.replace('-', "")).ok_or(Error::Malformed)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,7 +255,7 @@ pub struct Directory {
     hosts: BTreeMap<String, Host>,
     /// Highest revoked epoch per Host id; entries at or below it are ignored.
     revoked: BTreeMap<String, u64>,
-    pins: BTreeMap<String, Pin>,
+    pair: Option<Pair>,
     /// The path that last completed a tunnel, per `(host id, network)`; the network is an opaque
     /// label from the platform (for example a hash of the Wi-Fi's gateway).
     paths: BTreeMap<(String, String), Path>,
@@ -214,6 +309,7 @@ fn to_host(e: HostEntry) -> Result<Host, Error> {
         online: e.online,
         workspaces,
         direct: None,
+        access: e.access,
     })
 }
 
@@ -224,7 +320,7 @@ impl Directory {
             device_id: device_id.into(),
             hosts: BTreeMap::new(),
             revoked: BTreeMap::new(),
-            pins: BTreeMap::new(),
+            pair: None,
             paths: BTreeMap::new(),
             wiped: false,
         }
@@ -243,64 +339,177 @@ impl Directory {
         self.wiped
     }
 
-    /// Logout / revoke / lock: drops everything but the pinned Host keys and refuses further
-    /// sealing. A pending server value is dropped (never trusted). The platform must also
-    /// destroy the key and the stored blob.
+    /// Logout / revoke / lock: drops everything but the pair and refuses further sealing. A
+    /// pending server value is dropped (never trusted). The platform must also destroy the key
+    /// and the stored blob.
     pub fn wipe(&mut self) {
         self.hosts.clear();
         self.revoked.clear();
-        self.pins.values_mut().for_each(|p| p.pending = None);
+        if let Some(p) = &mut self.pair {
+            p.pending = None;
+        }
         self.paths.clear();
         self.wiped = true;
     }
 
-    /// The pinned `(host id, fingerprint)` pairs, to carry across a wipe.
-    pub fn retained_pins(&self) -> Vec<(String, [u8; 32])> {
-        self.pins
-            .iter()
-            .map(|(id, p)| (id.clone(), p.fingerprint))
-            .collect()
+    /// The verified pair, to carry across a wipe.
+    pub fn retained_pair(&self) -> Option<&Pair> {
+        self.pair.as_ref()
     }
 
-    /// Starts from pins kept across a wipe; a different value from the server stays pending.
-    pub fn with_pins(mut self, pins: impl IntoIterator<Item = (String, [u8; 32])>) -> Self {
-        for (id, fingerprint) in pins {
-            self.pins.insert(
-                id,
-                Pin {
-                    fingerprint,
-                    pending: None,
-                },
-            );
-        }
+    /// Starts from a pair kept across a wipe.
+    pub fn with_pair(mut self, pair: Option<Pair>) -> Self {
+        self.pair = pair;
         self
     }
 
-    /// Trust on first use for one server report; returns whether the stored state changed.
-    fn observe_fingerprint(&mut self, host_id: &str, reported: Option<[u8; 32]>) -> bool {
-        let Some(fp) = reported else { return false };
-        let Some(pin) = self.pins.get_mut(host_id) else {
-            self.pins.insert(
-                host_id.to_owned(),
-                Pin {
-                    fingerprint: fp,
-                    pending: None,
-                },
-            );
-            return true;
-        };
-        let pending = (fp != pin.fingerprint).then_some(fp);
-        let changed = pin.pending != pending;
-        pin.pending = pending;
-        changed
+    pub fn pair(&self) -> Option<&Pair> {
+        self.pair.as_ref()
     }
 
-    /// The pinned fingerprint and whether the server now reports another one. The platform gives
-    /// the fingerprint to `tunnel.new`, never the server's value.
+    /// The pinned fingerprint (the partner Host's verified key) and whether the server now
+    /// reports another one. The platform gives the fingerprint to `tunnel.new`, never the
+    /// server's value.
     pub fn host_pin(&self, host_id: &str) -> (Option<[u8; 32]>, bool) {
-        self.pins.get(host_id).map_or((None, false), |p| {
-            (Some(p.fingerprint), p.pending.is_some())
-        })
+        match &self.pair {
+            Some(p) if p.host_id.as_deref() == Some(host_id) => {
+                (p.host_fingerprint, p.pending.is_some())
+            }
+            _ => (None, false),
+        }
+    }
+
+    /// Redeemer: checks the `POST /remote/pair/redeem` response (`body`) against the code the
+    /// user entered and this device's own keys, then pins the creator's Host key. Checks
+    /// `hostProof` (constant time), the Host bundle's signature, account and id, and that the
+    /// server recorded this device's keys. Returns the D4 check value. Every failure but
+    /// [`Error::Wiped`] is [`Error::ProofMismatch`] (the server holds a pair this device could
+    /// not verify): nothing changed; call `DELETE /remote/pair`.
+    pub fn apply_pair_redeem(
+        &mut self,
+        code: &PairCode,
+        device_fp: &Fingerprint,
+        redeemer_host_fp: &Fingerprint,
+        body: &[u8],
+    ) -> Result<PairCheck, Error> {
+        self.live()?;
+        self.verify_pair_redeem(code, device_fp, redeemer_host_fp, body)
+            .map_err(|_| Error::ProofMismatch)
+    }
+
+    fn verify_pair_redeem(
+        &mut self,
+        code: &PairCode,
+        device_fp: &Fingerprint,
+        redeemer_host_fp: &Fingerprint,
+        body: &[u8],
+    ) -> Result<PairCheck, Error> {
+        let text = std::str::from_utf8(body)
+            .ok()
+            .filter(|_| body.len() <= crate::session::MAX_RESPONSE_BYTES)
+            .ok_or(Error::Malformed)?;
+        let value = json::parse(text).map_err(|_| Error::Malformed)?;
+        let r: PairRedeemResult = serde_json::from_value(value).map_err(|_| Error::Malformed)?;
+        if r.pair.you != Some(PairSlot::REDEEMER) {
+            return Err(Error::Malformed);
+        }
+        let (creator, me) = (
+            member(&r, PairSlot::CREATOR)?,
+            member(&r, PairSlot::REDEEMER)?,
+        );
+        let host_id = String::from(creator.host_id.ok_or(Error::Malformed)?);
+        let bundle: SignedBundle =
+            serde_json::from_value(r.host_bundle.clone()).map_err(|_| Error::Malformed)?;
+        let host_fp = bundle
+            .bundle
+            .fingerprint()
+            .map_err(|_| Error::ProofMismatch)?;
+        let creator_device_fp = member_fp(creator.device_fingerprint.as_ref())?;
+        let proof = pairing::hex32(r.host_proof.expose_wire()).ok_or(Error::Malformed)?;
+        let account = uuid_bytes(&self.account_id)?;
+        let genuine = bundle.verify(&host_fp).is_ok()
+            && bundle.bundle.role == Role::Host
+            && bundle.bundle.account_id == account
+            && bundle.bundle.subject_id == uuid_bytes(&host_id)?
+            && member_fp(creator.host_fingerprint.as_ref())? == host_fp
+            && member_fp(me.device_fingerprint.as_ref())? == *device_fp
+            && member_fp(me.host_fingerprint.as_ref())? == *redeemer_host_fp
+            && PairKey::derive(code, &account).verify_host_proof(
+                &host_fp,
+                &creator_device_fp,
+                &proof,
+            );
+        if !genuine {
+            return Err(Error::ProofMismatch);
+        }
+        let check = pairing::check(&host_fp, &creator_device_fp, device_fp, redeemer_host_fp);
+        self.hosts.retain(|id, _| *id == host_id);
+        self.paths.retain(|(h, _), _| *h == host_id);
+        self.pair = Some(Pair {
+            pair_id: String::from(r.pair.pair_id),
+            epoch: r.pair.epoch.0,
+            check: Some(check.as_str().to_owned()),
+            partner_name: Some(creator.name.as_str().to_owned()),
+            partner_kind: Some(json_name(serde_json::to_value(creator.kind))),
+            host_fingerprint: Some(host_fp),
+            host_id: Some(host_id),
+            pending: None,
+        });
+        Ok(check)
+    }
+
+    /// Desktop: adopts the pair as the desktop's own Host verified it (`pair.changed` /
+    /// `PairStatus` over local IPC: `partnerHostFingerprint` is MAC-verified there). The partner
+    /// Host id is learned from the first server entry that reports this key. A different
+    /// `pair_id` replaces the pair; the same one only updates what changed and never drops a
+    /// known key (`None` keeps it).
+    pub fn trust_pair(
+        &mut self,
+        pair_id: &str,
+        epoch: u64,
+        host_fingerprint: Option<Fingerprint>,
+        check: Option<&str>,
+    ) -> Result<Effect, Error> {
+        self.live()?;
+        if check.is_some_and(|c| PairCheck::try_from(c.to_owned()).is_err()) {
+            return Err(Error::Malformed);
+        }
+        let pair = self.pair.as_ref().filter(|p| p.pair_id == pair_id);
+        // Within one pair a key is never dropped (a Host status from before `pair.trust` has none).
+        let host_fingerprint = host_fingerprint.or_else(|| pair.and_then(|p| p.host_fingerprint));
+        let same = pair.filter(|p| p.host_fingerprint == host_fingerprint);
+        let next = Pair {
+            pair_id: pair_id.to_owned(),
+            epoch: pair.map_or(epoch, |p| p.epoch.max(epoch)),
+            check: check
+                .map(str::to_owned)
+                .or_else(|| pair.and_then(|p| p.check.clone())),
+            partner_name: pair.and_then(|p| p.partner_name.clone()),
+            partner_kind: pair.and_then(|p| p.partner_kind.clone()),
+            host_fingerprint,
+            host_id: same.and_then(|p| p.host_id.clone()),
+            pending: same.and_then(|p| p.pending),
+        };
+        if self.pair.as_ref() == Some(&next) {
+            return Ok(Effect::Unchanged);
+        }
+        let host_id = next.host_id.clone();
+        self.hosts
+            .retain(|id, _| host_id.as_deref() == Some(id.as_str()));
+        self.paths
+            .retain(|(h, _), _| host_id.as_deref() == Some(h.as_str()));
+        self.pair = Some(next);
+        Ok(Effect::Changed)
+    }
+
+    /// Drops the pair and its Host (`pair.revoked`, or the server has none or another one).
+    fn end_pair(&mut self) -> Effect {
+        if self.pair.take().is_none() && self.hosts.is_empty() {
+            return Effect::Unchanged;
+        }
+        self.hosts.clear();
+        self.paths.clear();
+        Effect::PairRevoked
     }
 
     /// What the Host advertised for the direct path, if its listener id matches the pin.
@@ -336,33 +545,10 @@ impl Directory {
 
     /// The server's pending fingerprint for the Host, if it differs from the pin.
     pub fn pending_fingerprint(&self, host_id: &str) -> Option<[u8; 32]> {
-        self.pins.get(host_id)?.pending
-    }
-
-    /// The user accepts the Host's new key after comparing it with the Host: `shown` is the
-    /// [`crate::tunnel::fingerprint_display`] form of the pending value. Pins only on an exact
-    /// match, so a value the server swapped since it was displayed changes nothing. `Ok(false)`
-    /// when there is nothing to accept, `Err(Mismatch)` when `shown` is not the pending value.
-    pub fn accept_host_key(&mut self, host_id: &str, shown: &str) -> Result<bool, Error> {
-        self.live()?;
-        let Some(p) = self.pins.get_mut(host_id) else {
-            return Ok(false);
-        };
-        let Some(n) = p.pending else {
-            return Ok(false);
-        };
-        let norm: String = shown
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        let want: String = crate::tunnel::fingerprint_display(&n).split(' ').collect();
-        if norm != want {
-            return Err(Error::Mismatch);
-        }
-        p.fingerprint = n;
-        p.pending = None;
-        Ok(true)
+        self.pair
+            .as_ref()
+            .filter(|p| p.host_id.as_deref() == Some(host_id))?
+            .pending
     }
 
     fn live(&self) -> Result<(), Error> {
@@ -388,6 +574,7 @@ impl Directory {
             }
             h.name = h.name.or_else(|| old.name.clone());
             h.direct = old.direct.clone();
+            h.access = h.access.or_else(|| old.access.clone());
             if !h.online {
                 // The server lists no workspaces for an offline Host: keep the last known ones.
                 h.workspaces = old.workspaces.clone();
@@ -432,6 +619,7 @@ impl Directory {
     pub fn apply_host_directory(&mut self, host_id: &str, message: &[u8]) -> Result<bool, Error> {
         self.live()?;
         let message = DirectoryMessage::decode(message).map_err(|_| Error::Malformed)?;
+        let pin = self.host_pin(host_id).0;
         let Some(host) = self.hosts.get_mut(host_id) else {
             return Ok(false);
         };
@@ -439,7 +627,6 @@ impl Directory {
         if let DirectoryMessage::Snapshot(s) = &message {
             // Only a listing bound to the pinned key counts; none (or another key's) clears it.
             let id = crate::tunnel::unhex::<16>(&host_id.replace('-', ""));
-            let pin = self.pins.get(host_id).map(|p| p.fingerprint);
             let direct = s
                 .host
                 .direct
@@ -504,8 +691,11 @@ impl Directory {
                     }
                 }
             }
-            // shortcut: pairing access is not tracked yet; E1D applies it (pairing.md, access.changed).
-            DirectoryMessage::AccessChanged(_) => {}
+            // The tunnel stays open; the platform re-renders controls from `access`.
+            DirectoryMessage::AccessChanged(a) => {
+                changed |= host.access.as_ref() != Some(&a.access);
+                host.access = Some(a.access);
+            }
         }
         Ok(changed)
     }
@@ -523,9 +713,35 @@ impl Directory {
                 })
     }
 
+    /// Keeps only the partner Host's entry and records a different key the server reports for it
+    /// as pending. The id is (re)learned from an entry reporting the verified key whenever the
+    /// known id is not listed, so one bogus entry cannot hide the Host for good (the tunnel checks
+    /// the pinned key, not the id).
+    fn partner_entries(&mut self, mut entries: Vec<HostEntry>) -> Vec<HostEntry> {
+        let Some(p) = self.pair.as_mut() else {
+            return Vec::new();
+        };
+        let Some(fp) = p.host_fingerprint else {
+            return Vec::new();
+        };
+        if !entries
+            .iter()
+            .any(|e| p.host_id.as_deref() == Some(e.id.as_str()))
+            && let Some(e) = entries.iter().find(|e| e.fingerprint == Some(fp))
+        {
+            p.host_id = Some(e.id.clone());
+        }
+        entries.retain(|e| p.host_id.as_deref() == Some(e.id.as_str()));
+        if let Some(e) = entries.first() {
+            p.pending = e.fingerprint.filter(|f| *f != fp);
+        }
+        entries
+    }
+
     /// Server snapshot: entries are merged monotonically, Hosts missing from it are removed.
     fn merge_snapshot(&mut self, entries: Vec<HostEntry>) -> Result<Effect, Error> {
-        let fps: Vec<_> = entries.iter().map(|e| e.fingerprint).collect();
+        let before_pair = self.pair.clone();
+        let entries = self.partner_entries(entries);
         let hosts = entries
             .into_iter()
             .map(to_host)
@@ -536,14 +752,9 @@ impl Directory {
         }
         let before = self.hosts.len();
         self.hosts.retain(|id, _| seen.contains(id));
-        let mut changed = self.hosts.len() != before;
-        for (h, fp) in hosts.into_iter().zip(fps) {
-            let id = h.id.clone();
+        let mut changed = self.hosts.len() != before || self.pair != before_pair;
+        for h in hosts {
             changed |= self.upsert(h);
-            // A Host refused as revoked is not in the list: its report is not trusted either.
-            if self.hosts.contains_key(&id) {
-                changed |= self.observe_fingerprint(&id, fp);
-            }
         }
         Ok(if changed {
             Effect::Changed
@@ -569,9 +780,24 @@ impl Directory {
             _ => {}
         }
         let mut next = self.clone();
+        // The server is the source of truth for the pair: none or another one ends ours (a new
+        // pair is adopted only through `apply_pair_redeem` / `trust_pair`).
+        let mut ended = Effect::Unchanged;
+        match (&r.pair, &mut next.pair) {
+            (Some(s), Some(p)) if String::from(s.pair_id) == p.pair_id => {
+                p.epoch = p.epoch.max(s.epoch.0);
+                p.partner_name = Some(s.partner.name.as_str().to_owned());
+                p.partner_kind = Some(json_name(serde_json::to_value(s.partner.kind)));
+            }
+            _ => ended = next.end_pair(),
+        }
         let e = next.merge_snapshot(r.hosts.clone())?;
         *self = next;
-        Ok(e)
+        Ok(if ended == Effect::PairRevoked {
+            ended
+        } else {
+            e
+        })
     }
 
     /// Merges the link's READY `state` (`{hosts: [{hostId, online, accessEpoch,
@@ -598,12 +824,16 @@ impl Directory {
                 runtime_generation: dec(str_of(o, "runtimeGeneration")?)?,
                 workspaces: Vec::new(),
                 direct: None,
+                access: None,
             });
         }
         let mut seen = std::collections::BTreeSet::new();
         if !hosts.iter().all(|h| seen.insert(h.id.clone())) {
             return Err(Error::Malformed);
         }
+        let partner = self.pair.as_ref().and_then(|p| p.host_id.clone());
+        hosts.retain(|h| partner.as_deref() == Some(h.id.as_str()));
+        seen.retain(|id| partner.as_deref() == Some(id.as_str()));
         let mut next = self.clone();
         let before = next.hosts.len();
         next.hosts.retain(|id, _| seen.contains(id));
@@ -632,6 +862,14 @@ impl Directory {
             "revoked" => {
                 self.wipe();
                 return Ok(Effect::Revoked);
+            }
+            "pair.revoked" => {
+                let id = str_of(data, "pairId")?;
+                if next.pair.as_ref().is_some_and(|p| p.pair_id == id) {
+                    next.end_pair()
+                } else {
+                    Effect::Unchanged
+                }
             }
             "inventory.changed" => {
                 let list = data
@@ -696,6 +934,9 @@ impl Directory {
             o.insert("online".into(), h.online.into());
             o.insert("epoch".into(), h.access_epoch.to_string().into());
             o.insert("generation".into(), h.runtime_generation.to_string().into());
+            if let Some(a) = &h.access {
+                o.insert("access".into(), serde_json::to_value(a).unwrap_or_default());
+            }
             if let Some(d) = &h.direct {
                 o.insert(
                     "direct".into(),
@@ -741,20 +982,8 @@ impl Directory {
         }
         root.insert("hosts".into(), hosts.collect::<Vec<_>>().into());
         root.insert("revoked".into(), revoked.collect::<Vec<_>>().into());
-        if !self.pins.is_empty() {
-            let pins = self.pins.iter().map(|(id, p)| {
-                let mut o = Map::new();
-                o.insert("id".into(), id.clone().into());
-                o.insert(
-                    "fingerprint".into(),
-                    crate::tunnel::hex(&p.fingerprint).into(),
-                );
-                if let Some(n) = &p.pending {
-                    o.insert("pending".into(), crate::tunnel::hex(n).into());
-                }
-                Value::Object(o)
-            });
-            root.insert("pins".into(), pins.collect::<Vec<_>>().into());
+        if let Some(p) = &self.pair {
+            root.insert("pair".into(), p.to_json());
         }
         // Serializing strings, bools and arrays cannot fail.
         serde_json::to_vec(&Value::Object(root)).unwrap_or_default()
@@ -784,6 +1013,11 @@ impl Directory {
                     .ok_or(Error::Malformed)?,
                 access_epoch: dec(str_of(&h, "epoch")?)?,
                 runtime_generation: dec(str_of(&h, "generation")?)?,
+                // Absent in blobs written before pairing.
+                access: h
+                    .get("access")
+                    .map(|a| serde_json::from_value(a.clone()).map_err(|_| Error::Malformed))
+                    .transpose()?,
                 // Absent in blobs written before the direct path.
                 direct: match h.get("direct") {
                     None => None,
@@ -856,24 +1090,14 @@ impl Directory {
                 }
             }
         }
-        // Absent in blobs written before pinning.
-        if root.contains_key("pins") {
-            let fp = |o: &Object, k: &str| -> Result<[u8; 32], Error> {
-                crate::tunnel::unhex(str_of(o, k)?).ok_or(Error::Malformed)
-            };
-            for p in list(&root, "pins")? {
-                let pin = Pin {
-                    fingerprint: fp(&p, "fingerprint")?,
-                    pending: p
-                        .contains_key("pending")
-                        .then(|| fp(&p, "pending"))
-                        .transpose()?,
-                };
-                if d.pins.insert(str_of(&p, "id")?.to_owned(), pin).is_some() {
-                    return Err(Error::Malformed);
-                }
-            }
+        // Absent in blobs written before pairing (their trust-on-first-use `pins` are ignored).
+        if let Some(p) = root.get("pair") {
+            d.pair = Some(Pair::from_json(p.as_object().ok_or(Error::Malformed)?)?);
         }
+        // Only the partner's Host is ever listed (a blob from before pairing lists none).
+        let partner = d.pair.as_ref().and_then(|p| p.host_id.clone());
+        d.hosts
+            .retain(|id, _| partner.as_deref() == Some(id.as_str()));
         Ok(d)
     }
 
@@ -938,6 +1162,13 @@ impl Directory {
         );
         Self::from_plaintext(account_id, device_id, &plain)
     }
+}
+
+/// The serde (JSON) name of a protocol enum value, e.g. `PairMemberKind::Desktop` → `desktop`.
+fn json_name(v: serde_json::Result<Value>) -> String {
+    v.ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 fn aad(header: &[u8], account: &str, device: &str) -> Vec<u8> {

@@ -18,6 +18,7 @@ const WALL0: u64 = 1_794_999_000_000;
 const ACCOUNT: [u8; 16] = [0xa1; 16];
 const HOST_ID: [u8; 16] = [0xb2; 16];
 const DEVICE_ID: [u8; 16] = [0xc3; 16];
+const PAIR_ID: &str = "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60";
 const NET: &str = "home-wifi";
 
 #[derive(Debug, Clone)]
@@ -279,7 +280,7 @@ fn snapshot_with(direct: Value) -> Vec<u8> {
 }
 
 impl Rig {
-    /// A ready link, a directory that pinned the Host key, and (unless `addresses` is empty) the
+    /// A ready link, a directory that trusts the pair's Host key, and (unless `addresses` is empty) the
     /// Host's direct listing applied the way a `directory` stream message does.
     fn new(addresses: &[&str]) -> Self {
         let device = Identity::generate(ACCOUNT, DEVICE_ID, Role::Device, 1).unwrap();
@@ -297,9 +298,17 @@ impl Rig {
             json!({"accountId": "acc", "deviceId": "dev"}),
             &[],
         ));
+        call(
+            dir,
+            "directory.trustPair",
+            json!({"pairId": PAIR_ID, "epoch": "1", "hostFingerprint": hex(&fp)}),
+            &[],
+        );
         let body = json!({
             "account": {"id": "acc"}, "sessionExpiresAt": WALL0 + 1,
             "relay": {"token": "t", "expiresAt": WALL0 + 1},
+            "pair": {"pairId": PAIR_ID, "epoch": "1", "you": 2,
+                "partner": {"slot": 1, "kind": "host", "name": "woro-server", "lastSeenAt": null}},
             "hosts": [{"hostId": uuid_text(&HOST_ID), "online": true, "accessEpoch": "1",
                 "runtimeGeneration": "1", "workspaces": [], "hostFingerprint": hex(&fp)}],
             "device": {"state": "registered", "deviceId": "dev"},

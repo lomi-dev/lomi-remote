@@ -215,25 +215,41 @@ fd7a:115c:a1e0::/48 are dropped, and refused again when dialled).
   the claim until the snapshot is out. There is no ack message: credit is the acknowledgement.
 * Message 4 (the Host's first transport message) is a postcard `HostGreeting`, not a frame batch.
 
-Directory: `directory.new {accountId, deviceId}`; `directory.open {accountId, deviceId, minKeyId}`;
+Directory: `directory.new {accountId, deviceId, pair?}`; `directory.open {accountId, deviceId, minKeyId}`;
 `directory.applySession` (payload = the 200 response body), `applyReadyState {state}`,
-`applyEvent {name, data}` (all return `{effect: unchanged | changed | revoked}`), `setHostName`,
-`setWorkspaceName`, `snapshot` (Hosts for the UI, each with `pinMismatch`, `pinFingerprint` and, while mismatched, `pendingFingerprint`), `wipe`, `seal`.
+`applyEvent {name, data}` (all return `{effect: unchanged | changed | revoked | pairRevoked}`), `setHostName`,
+`setWorkspaceName`, `snapshot` (`{wiped, pair, hosts}`; `pair` = `null` or `{pairId, epoch, check, partnerName,
+partnerKind, hostId, hostFingerprint}`; Hosts each with `pinMismatch`, `pinFingerprint`, while mismatched
+`pendingFingerprint`, and `access` = `{preset, capabilities}` when known), `wipe` (returns `{pair}` for the next
+`directory.new`), `seal`.
 
-Host key pinning (trust on first use, `src/directory.rs`). A Host entry of the session response or of
-`inventory.changed` may carry `hostFingerprint` (hex 64) and/or `hostBundle` (`SignedBundle` JSON, verified
-against itself; both present must agree, else `malformed`); absent is fine. The first value is pinned.
-An equal value changes nothing. A different value never replaces the pin: the Host gets `pinMismatch: true`
-in `snapshot` and the call returns `effect: changed` (once); the server reporting the pinned value again
-clears it. `directory.hostPin {hostId}` returns `{fingerprint: hex | null, mismatch}`.
-`directory.acceptHostKey {hostId, fingerprint}` (after the user compared the key with the Host) pins the pending
-value only when `fingerprint` equals the current `pendingFingerprint`; any other value fails with
-`fingerprintMismatch` and changes nothing. It returns `{changed}`; store the directory again when it is true.
-Display format of `pinFingerprint`, `pendingFingerprint` and the Host CLI (`lomiremote devices list`,
-`Host key:`): the first 16 bytes of the fingerprint as lowercase hex in eight groups of four separated by
-spaces (`0123 4567 89ab cdef 0123 4567 89ab cdef`); spaces and case are ignored when comparing. Pins are kept apart from the Host list (a Host
-that leaves a snapshot keeps its pin) and are sealed in the blob as an optional `pins` entry; blobs without it
-still open (format version unchanged) and pin on the next session. `tunnel.new` enforces the result (above).
+Pairing (`docs/specs/pairing.md`, `src/directory.rs`). The directory lists **only the pair partner's Host** and
+pins its key **only from a pairing MAC**, never from the server:
+
+* `pair.parseCode {input}` (stateless): a typed code (case, `-`, spaces, `O/I/L` mix-ups) or any of the three
+  links (`https://remote.lomi.dev/pair#…`, `lomi://pair?code=…`, `https://mobile.lomi.dev/pair#…`) →
+  `{code, display}`; error `invalidCode`.
+* `pair.prepare {code, accountId, deviceFingerprint, redeemerHostFingerprint?}` (stateless) → `{lookup,
+  deviceProof}` (hex) for `POST /remote/pair/redeem`. `accountId` is the account UUID; `redeemerHostFingerprint`
+  only on a desktop with an embedded Host.
+* `directory.applyPairRedeem {code, deviceFingerprint, redeemerHostFingerprint?}` + payload = the redeem 200
+  body: verifies `hostProof` (constant time), the Host bundle (signature, account, Host id, equal to the
+  creator's recorded key) and that the server recorded this device's keys; then pins the creator's Host and
+  stores the pair. Returns `{check, display}` (D4 value to show). Error `proofMismatch`: nothing changed; call
+  `DELETE /remote/pair` and ask for a new code.
+* `directory.trustPair {pairId, epoch, hostFingerprint?, check?}` (desktop only): the pair as the desktop's own
+  Host verified it (`PairView` from `pair.changed` over local IPC). The partner Host id is learned from the
+  first server entry reporting that key. Within one pair a known key is never dropped.
+* The session's `pair` is authoritative: `null`/absent or another `pairId` ends ours (`pairRevoked`), as does
+  the feed event `pair.revoked` with our `pairId` (`directory.applyEvent`). On `pairRevoked` close the tunnels
+  and races to that Host (the relay closes the circuits too) and store the directory.
+* A different key reported for the partner Host sets `pinMismatch`/`pendingFingerprint` and is never adopted
+  (no `acceptHostKey`): `tunnel.new` fails `hostKeyChanged`; the remedy is pairing again.
+* Access: the session's `preset` + `capabilities` per Host, and the Host's `access.changed` on the `directory`
+  stream (`directory.applyHostDirectory`, `{changed: true}`) update `hosts[].access` without touching the
+  tunnel. The blob keeps the pair and access (optional keys, no version bump; pre-pairing `pins` are ignored).
+* Secret args: the code travels in `args` of `pair.parseCode`, `pair.prepare` and `directory.applyPairRedeem`;
+  the core wipes its copies (the WASM `call` takes `args` by value) and the JS wrapper wipes the encoded args.
 
 Device identity (stateless, handle 0; the core has no RNG, so the platform supplies the seed bytes).
 `accountId` and `deviceId` are 32 hex chars. The seed blob is the 97-byte `tunnel.new` payload and goes to the

@@ -751,9 +751,13 @@
           }
         },
         {
-          "op": "directory.applySession",
+          "op": "directory.trustPair",
           "on": "d",
-          "payload": "utf8:{\"account\":{\"id\":\"acc-1\",\"email\":\"a@example.test\"},\"sessionExpiresAt\":1795000000000,\"relay\":{\"token\":\"TTTTTTTTabcdefghijklmnopqrstuvwxyz0123456789_-\",\"expiresAt\":1794003600000},\"hosts\":[{\"hostId\":\"11111111-1111-4111-8111-111111111111\",\"online\":true,\"accessEpoch\":\"3\",\"runtimeGeneration\":\"7\",\"workspaces\":[{\"workspaceId\":\"22222222-2222-4222-8222-222222222222\",\"workspaceEpoch\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\"}]}],\"device\":{\"state\":\"registered\",\"deviceId\":\"dev-1\"},\"futureField\":{\"ignored\":true}}",
+          "args": {
+            "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
+            "epoch": "1",
+            "hostFingerprint": "1111111111111111111111111111111111111111111111111111111111111111"
+          },
           "expect": {
             "json": {
               "effect": "changed"
@@ -763,7 +767,17 @@
         {
           "op": "directory.applySession",
           "on": "d",
-          "payload": "utf8:{\"account\":{\"id\":\"acc-1\",\"email\":\"a@example.test\"},\"sessionExpiresAt\":1795000000000,\"relay\":{\"token\":\"TTTTTTTTabcdefghijklmnopqrstuvwxyz0123456789_-\",\"expiresAt\":1794003600000},\"hosts\":[{\"hostId\":\"11111111-1111-4111-8111-111111111111\",\"online\":true,\"accessEpoch\":\"3\",\"runtimeGeneration\":\"7\",\"workspaces\":[{\"workspaceId\":\"22222222-2222-4222-8222-222222222222\",\"workspaceEpoch\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\"}]}],\"device\":{\"state\":\"registered\",\"deviceId\":\"dev-1\"},\"futureField\":{\"ignored\":true}}",
+          "payload": "utf8:{\"account\":{\"id\":\"acc-1\",\"email\":\"a@example.test\"},\"sessionExpiresAt\":1795000000000,\"relay\":{\"token\":\"TTTTTTTTabcdefghijklmnopqrstuvwxyz0123456789_-\",\"expiresAt\":1794003600000},\"pair\":{\"pairId\":\"5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60\",\"epoch\":\"1\",\"you\":2,\"partner\":{\"slot\":1,\"kind\":\"host\",\"name\":\"Studio Host\",\"lastSeenAt\":null}},\"hosts\":[{\"hostId\":\"11111111-1111-4111-8111-111111111111\",\"online\":true,\"accessEpoch\":\"3\",\"runtimeGeneration\":\"7\",\"workspaces\":[{\"workspaceId\":\"22222222-2222-4222-8222-222222222222\",\"workspaceEpoch\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\"}],\"hostFingerprint\":\"1111111111111111111111111111111111111111111111111111111111111111\"}],\"device\":{\"state\":\"registered\",\"deviceId\":\"dev-1\"},\"futureField\":{\"ignored\":true}}",
+          "expect": {
+            "json": {
+              "effect": "changed"
+            }
+          }
+        },
+        {
+          "op": "directory.applySession",
+          "on": "d",
+          "payload": "utf8:{\"account\":{\"id\":\"acc-1\",\"email\":\"a@example.test\"},\"sessionExpiresAt\":1795000000000,\"relay\":{\"token\":\"TTTTTTTTabcdefghijklmnopqrstuvwxyz0123456789_-\",\"expiresAt\":1794003600000},\"pair\":{\"pairId\":\"5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60\",\"epoch\":\"1\",\"you\":2,\"partner\":{\"slot\":1,\"kind\":\"host\",\"name\":\"Studio Host\",\"lastSeenAt\":null}},\"hosts\":[{\"hostId\":\"11111111-1111-4111-8111-111111111111\",\"online\":true,\"accessEpoch\":\"3\",\"runtimeGeneration\":\"7\",\"workspaces\":[{\"workspaceId\":\"22222222-2222-4222-8222-222222222222\",\"workspaceEpoch\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\"}],\"hostFingerprint\":\"1111111111111111111111111111111111111111111111111111111111111111\"}],\"device\":{\"state\":\"registered\",\"deviceId\":\"dev-1\"},\"futureField\":{\"ignored\":true}}",
           "expect": {
             "json": {
               "effect": "unchanged"
@@ -776,13 +790,22 @@
           "expect": {
             "json": {
               "wiped": false,
+              "pair": {
+                "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
+                "epoch": "1",
+                "check": null,
+                "partnerName": "Studio Host",
+                "partnerKind": "host",
+                "hostId": "11111111-1111-4111-8111-111111111111",
+                "hostFingerprint": "1111 1111 1111 1111 1111 1111 1111 1111"
+              },
               "hosts": [
                 {
                   "id": "11111111-1111-4111-8111-111111111111",
                   "name": null,
                   "online": true,
                   "pinMismatch": false,
-                  "pinFingerprint": null,
+                  "pinFingerprint": "1111 1111 1111 1111 1111 1111 1111 1111",
                   "pendingFingerprint": null,
                   "accessEpoch": "3",
                   "runtimeGeneration": "7",
@@ -818,7 +841,7 @@
           "on": "d",
           "payload": "hex:000000010101010101010101010101010101010101010101010101010101010101010101070707070707070707070707070707070707070707070707",
           "expect": {
-            "hex": "4c5244520200000001070707070707070707070707070707070707070707070707e60ee087cebe3b5630b20b3bc576cb9e7e9da05a2245183acc728dacbba188496533d17a8ae0bebbb5f64ad7ee5d230df35f98dd53585a38cf680b05028cffa93228532cf3be19726d7bf2b62b40ec0156ed2eea35d4679df59f4f6cdcdeaab85abaaa0b39d2516382f0f899ca5eee40f5aefff6a1176fca55ef08dfbb62739b15d854fed99c1b98a9f36170aa46f50e734cdb3e82bd7b15e3a3b9e3d7f46cd28c95261e8a04af9bc3b5e153291af5b552faace94505c56c01e8dc7e74c2d82fc5ca5c6e9da47b7c662c53218fee94f5de07ea9eac2611ab76631c8ba504ce5b0f5fbdae635b2527e80495c4bd22e9ff1996987ddc01db5f028a029867"
+            "hex": "4c5244520200000001070707070707070707070707070707070707070707070707e60ee087cebe3b5630b20b3bc576cb9e7e9da05a2245183acc728dacbba188496533d17a8ae0bebbb5f64ad7ee5d230df35f98dd53585a38cf680b05028cffa93228532cf3be19726d7bf2b62b40ec0156ed2eea35d4679df59f4f6cdcdeaab85abaaa0b39d2516382f0f899ca5eee40f5aefff6a1176fca55ef08dfbb62739b15d854fed99c1b98a9f36170aa46f50e734cdb3e82bd7b15e3a3b9e3d7f46cd28c95261e8a04af9bc3b5e153291af5b552faace94505c56c01e8dc7e74c2d82fc5ca5c6e9da47b7c662c53218fee94f5de07ea9eac2611ab76631c8ba504ce5b0f5fbdae635b2527e80495c4ec80e42d40dd371299ae63f263d4a83abbb2c1107f44285428680a60a4b2c09ad394c36a7928c7cacfd9f798b6d446ddc9faa8850c4882629ed8f0e1260215ccd2bedbeae36e3c8a690f2579b515bf3bea66ca9c99304a713c263fe77777a197beac1566b068070cb7b6ca75599820a8134b58c732691f371eeb5df2cb0f48dbf2144631429c96d1f0483f75c5faefa64aaac93067a8be78d213c40cd84c7e7daa7d5a873e492ba814c195ea04bfeba90d8c3041ff1b2fdd5f5c5458665982c3ed965cc5895ca20fc5ec524e44868b60966372c9487be7fa18a1a74b59f85bb69f04854c35a2b4d37914b8b28dd6c701fa00e6da19ff0ca6d2d0d4857f75e2ca248ab4dce012fda1af61eb83"
           }
         },
         {
@@ -837,13 +860,22 @@
           "expect": {
             "json": {
               "wiped": false,
+              "pair": {
+                "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
+                "epoch": "1",
+                "check": null,
+                "partnerName": "Studio Host",
+                "partnerKind": "host",
+                "hostId": "11111111-1111-4111-8111-111111111111",
+                "hostFingerprint": "1111 1111 1111 1111 1111 1111 1111 1111"
+              },
               "hosts": [
                 {
                   "id": "11111111-1111-4111-8111-111111111111",
                   "name": "Studio",
                   "online": true,
                   "pinMismatch": false,
-                  "pinFingerprint": null,
+                  "pinFingerprint": "1111 1111 1111 1111 1111 1111 1111 1111",
                   "pendingFingerprint": null,
                   "accessEpoch": "3",
                   "runtimeGeneration": "7",
@@ -959,9 +991,23 @@
           }
         },
         {
+          "op": "directory.trustPair",
+          "on": "d",
+          "args": {
+            "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
+            "epoch": "1",
+            "hostFingerprint": "1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          "expect": {
+            "json": {
+              "effect": "changed"
+            }
+          }
+        },
+        {
           "op": "directory.applySession",
           "on": "d",
-          "payload": "utf8:{\"account\":{\"id\":\"acc-1\",\"email\":\"a@example.test\"},\"sessionExpiresAt\":1795000000000,\"relay\":{\"token\":\"TTTTTTTTabcdefghijklmnopqrstuvwxyz0123456789_-\",\"expiresAt\":1794003600000},\"hosts\":[{\"hostId\":\"11111111-1111-4111-8111-111111111111\",\"online\":true,\"accessEpoch\":\"3\",\"runtimeGeneration\":\"7\",\"workspaces\":[{\"workspaceId\":\"22222222-2222-4222-8222-222222222222\",\"workspaceEpoch\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\"}]}],\"device\":{\"state\":\"registered\",\"deviceId\":\"dev-1\"},\"futureField\":{\"ignored\":true}}",
+          "payload": "utf8:{\"account\":{\"id\":\"acc-1\",\"email\":\"a@example.test\"},\"sessionExpiresAt\":1795000000000,\"relay\":{\"token\":\"TTTTTTTTabcdefghijklmnopqrstuvwxyz0123456789_-\",\"expiresAt\":1794003600000},\"pair\":{\"pairId\":\"5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60\",\"epoch\":\"1\",\"you\":2,\"partner\":{\"slot\":1,\"kind\":\"host\",\"name\":\"Studio Host\",\"lastSeenAt\":null}},\"hosts\":[{\"hostId\":\"11111111-1111-4111-8111-111111111111\",\"online\":true,\"accessEpoch\":\"3\",\"runtimeGeneration\":\"7\",\"workspaces\":[{\"workspaceId\":\"22222222-2222-4222-8222-222222222222\",\"workspaceEpoch\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\"}],\"hostFingerprint\":\"1111111111111111111111111111111111111111111111111111111111111111\"}],\"device\":{\"state\":\"registered\",\"deviceId\":\"dev-1\"},\"futureField\":{\"ignored\":true}}",
           "expect": {
             "json": {
               "effect": "changed"
@@ -995,13 +1041,22 @@
           "expect": {
             "json": {
               "wiped": false,
+              "pair": {
+                "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
+                "epoch": "1",
+                "check": null,
+                "partnerName": "Studio Host",
+                "partnerKind": "host",
+                "hostId": "11111111-1111-4111-8111-111111111111",
+                "hostFingerprint": "1111 1111 1111 1111 1111 1111 1111 1111"
+              },
               "hosts": [
                 {
                   "id": "11111111-1111-4111-8111-111111111111",
                   "name": null,
                   "online": false,
                   "pinMismatch": false,
-                  "pinFingerprint": null,
+                  "pinFingerprint": "1111 1111 1111 1111 1111 1111 1111 1111",
                   "pendingFingerprint": null,
                   "accessEpoch": "3",
                   "runtimeGeneration": "8",
@@ -1062,6 +1117,15 @@
           "expect": {
             "json": {
               "wiped": true,
+              "pair": {
+                "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
+                "epoch": "1",
+                "check": null,
+                "partnerName": "Studio Host",
+                "partnerKind": "host",
+                "hostId": "11111111-1111-4111-8111-111111111111",
+                "hostFingerprint": "1111 1111 1111 1111 1111 1111 1111 1111"
+              },
               "hosts": []
             }
           }
@@ -1364,6 +1428,532 @@
           "expect": {
             "error": {
               "code": "badArgs"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "pairing",
+      "steps": [
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "https://mobile.lomi.dev/pair#K7Q4M2XD"
+          },
+          "expect": {
+            "json": {
+              "code": "K7Q4M2XD",
+              "display": "K7Q4-M2XD"
+            }
+          }
+        },
+        {
+          "op": "pair.prepare",
+          "args": {
+            "code": "K7Q4M2XD",
+            "accountId": "6f1c2b3a-4d5e-4f60-8a71-92b3c4d5e6f7",
+            "deviceFingerprint": "8f19b5654b541d8e28b2d0a5c3dda1175a05d54f312ab5b924f9b4a2f053ab40",
+            "redeemerHostFingerprint": null
+          },
+          "expect": {
+            "json": {
+              "lookup": "1975fad51e4fcbcf8d74744d6717eb09364e2c70f5a51a9e5422774cbcb84560",
+              "deviceProof": "c38126864065a8ba262a5be09543c8d57a4ccd3d50d9a1d6c4548d115a39e08a"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "https://mobile.lomi.dev/pair#28T5CY4T"
+          },
+          "expect": {
+            "json": {
+              "code": "28T5CY4T",
+              "display": "28T5-CY4T"
+            }
+          }
+        },
+        {
+          "op": "pair.prepare",
+          "args": {
+            "code": "28T5CY4T",
+            "accountId": "0b8f6a52-1c3d-4e5f-9a0b-1c2d3e4f5a6b",
+            "deviceFingerprint": "96e0436a77a0f50816d803225376447d50b048ea52b3397be473bd12cf784e3f",
+            "redeemerHostFingerprint": "c9d780e604e26d77f6d5918b73bd9ec737629a2cbee8b8ff66d077a166c94597"
+          },
+          "expect": {
+            "json": {
+              "lookup": "0e715a0ee25a4536ffaddccc9da6aa3e115afe76ad7686dae64b4909bb30f469",
+              "deviceProof": "73fe984bdc1e7c7fec6bcce0da613bbfec7c17f6065e4782453615781f13136f"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "https://mobile.lomi.dev/pair#VTPVXVR1"
+          },
+          "expect": {
+            "json": {
+              "code": "VTPVXVR1",
+              "display": "VTPV-XVR1"
+            }
+          }
+        },
+        {
+          "op": "pair.prepare",
+          "args": {
+            "code": "VTPVXVR1",
+            "accountId": "d3b07384-d113-4ec4-9f1b-2c6a7e8f9a0b",
+            "deviceFingerprint": "7fa3b497d8b3cfdbe672ad0fa3c3bcf3efb853ad520b99988d0986993826affe",
+            "redeemerHostFingerprint": null
+          },
+          "expect": {
+            "json": {
+              "lookup": "3c7aed1d724d038ef408a29c29b92231a1f11344125458a3a9fef10a39d03fbd",
+              "deviceProof": "9934b168a0cc661118d6e606f0cd35005efbe0b5e2a7882ae7f2b870fd4815f9"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "https://mobile.lomi.dev/pair#B9D5MPJT"
+          },
+          "expect": {
+            "json": {
+              "code": "B9D5MPJT",
+              "display": "B9D5-MPJT"
+            }
+          }
+        },
+        {
+          "op": "pair.prepare",
+          "args": {
+            "code": "B9D5MPJT",
+            "accountId": "c157a790-2b4c-4d6e-8f01-a2b3c4d5e6f8",
+            "deviceFingerprint": "7c3d099afb3cf7a9791d5640a82c042e365b2176720bcad6a7ba553a08c9dffc",
+            "redeemerHostFingerprint": "3f50d95b5b7f6dccb48811d3b4e1127af6d0c7bccbf523a8fee7c6236e8cb033"
+          },
+          "expect": {
+            "json": {
+              "lookup": "22cbba75f98f7485b02bd255b9f2e55bdb264b4396aea6c7bae799372d47f41d",
+              "deviceProof": "48318a4fa6a53041bc1863a37aa333207366153bb7697697713c74311d6939e7"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "https://mobile.lomi.dev/pair#00000000"
+          },
+          "expect": {
+            "json": {
+              "code": "00000000",
+              "display": "0000-0000"
+            }
+          }
+        },
+        {
+          "op": "pair.prepare",
+          "args": {
+            "code": "00000000",
+            "accountId": "00000000-0000-4000-8000-000000000001",
+            "deviceFingerprint": "210a9bc02f6a41d5b6bffcc1d49c7595a6893475ef9defc9e1e77c3445f0a6ee",
+            "redeemerHostFingerprint": null
+          },
+          "expect": {
+            "json": {
+              "lookup": "eb65c16ecd2c2aca61eda95e7b81bfa1d474f79bbba5a8db557666574795833c",
+              "deviceProof": "da5f0805fc8a757d72b2d2757cb3ac45b809f654b6108990fda0400a512b17b0"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "https://mobile.lomi.dev/pair#ZZZZZZZZ"
+          },
+          "expect": {
+            "json": {
+              "code": "ZZZZZZZZ",
+              "display": "ZZZZ-ZZZZ"
+            }
+          }
+        },
+        {
+          "op": "pair.prepare",
+          "args": {
+            "code": "ZZZZZZZZ",
+            "accountId": "ffffffff-ffff-4fff-bfff-fffffffffffe",
+            "deviceFingerprint": "ea28660336c03ce68009c2ac320da9c83933ba5f2d6e0138e34db704e5abc107",
+            "redeemerHostFingerprint": null
+          },
+          "expect": {
+            "json": {
+              "lookup": "620f4fade5c7ec17f2f590a40b2d843f0d609ec604ceaa40af1a6f0302f7ee73",
+              "deviceProof": "14d2338f57722593711d6cdec9e3d4330c79f8b9b5ae708a431022b46d104aec"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "K7Q4M2XD"
+          },
+          "expect": {
+            "json": {
+              "code": "K7Q4M2XD",
+              "display": "K7Q4-M2XD"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "K7Q4-M2XD"
+          },
+          "expect": {
+            "json": {
+              "code": "K7Q4M2XD",
+              "display": "K7Q4-M2XD"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "k7q4-m2xd"
+          },
+          "expect": {
+            "json": {
+              "code": "K7Q4M2XD",
+              "display": "K7Q4-M2XD"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": " K7Q4 M2XD "
+          },
+          "expect": {
+            "json": {
+              "code": "K7Q4M2XD",
+              "display": "K7Q4-M2XD"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "KOQ4-LIXD"
+          },
+          "expect": {
+            "json": {
+              "code": "K0Q411XD",
+              "display": "K0Q4-11XD"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "koq4lixd"
+          },
+          "expect": {
+            "json": {
+              "code": "K0Q411XD",
+              "display": "K0Q4-11XD"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "K7Q4M2XU"
+          },
+          "expect": {
+            "error": {
+              "code": "invalidCode"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "K7Q4M2X"
+          },
+          "expect": {
+            "error": {
+              "code": "invalidCode"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "K7Q4M2XD0"
+          },
+          "expect": {
+            "error": {
+              "code": "invalidCode"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "K7Q4_M2XD"
+          },
+          "expect": {
+            "error": {
+              "code": "invalidCode"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": "K7Q4–M2XD"
+          },
+          "expect": {
+            "error": {
+              "code": "invalidCode"
+            }
+          }
+        },
+        {
+          "op": "pair.parseCode",
+          "args": {
+            "input": ""
+          },
+          "expect": {
+            "error": {
+              "code": "invalidCode"
+            }
+          }
+        },
+        {
+          "op": "directory.new",
+          "as": "d",
+          "args": {
+            "accountId": "6f1c2b3a-4d5e-4f60-8a71-92b3c4d5e6f7",
+            "deviceId": "9c8b7a6f-5e4d-4c3b-8a2f-1e0d9c8b7a6f"
+          }
+        },
+        {
+          "op": "directory.applyPairRedeem",
+          "on": "d",
+          "args": {
+            "code": "K7Q4M2XE",
+            "deviceFingerprint": "263a4dbe41488fb87214b0032339dbb9f0c8da14c16dfcf13084bf3c2552eca5",
+            "redeemerHostFingerprint": "3d8ba5584fc65cfc39834deca9b80d7846c40414777eb53690ac56362f9da210"
+          },
+          "payload": "utf8:{\"pair\":{\"pairId\":\"5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60\",\"epoch\":\"1\",\"createdAt\":\"1765031300000\",\"you\":2,\"members\":[{\"slot\":1,\"kind\":\"desktop\",\"name\":\"woro-macbook\",\"deviceId\":\"0c0c0c0c-0c0c-4c0c-8c0c-0c0c0c0c0c0c\",\"hostId\":\"a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d\",\"deviceFingerprint\":\"42a9705d16f3a3ea245f16561bc5bbf01406444b5b264a56fd953dfe431e5db2\",\"hostFingerprint\":\"6adc47f09cc1d20d1bbc6d4c8008b39345de645ba9a3dd55b47fc9c73709a887\",\"lastSeenAt\":\"1765031290000\"},{\"slot\":2,\"kind\":\"desktop\",\"name\":\"woro-linux\",\"deviceId\":\"9c8b7a6f-5e4d-4c3b-8a2f-1e0d9c8b7a6f\",\"hostId\":\"b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2\",\"deviceFingerprint\":\"263a4dbe41488fb87214b0032339dbb9f0c8da14c16dfcf13084bf3c2552eca5\",\"hostFingerprint\":\"3d8ba5584fc65cfc39834deca9b80d7846c40414777eb53690ac56362f9da210\",\"lastSeenAt\":\"1765031300000\"}],\"access\":[]},\"hostBundle\":{\"bundle\":{\"version\":1,\"account_id\":[111,28,43,58,77,94,79,96,138,113,146,179,196,213,230,247],\"subject_id\":[161,178,195,212,229,246,74,123,140,157,14,31,42,59,76,93],\"role\":\"host\",\"key_version\":1,\"identity_key\":[96,161,62,37,64,54,150,76,83,219,188,170,120,169,105,111,36,250,155,241,92,255,254,240,231,144,78,121,239,162,93,181],\"channel_key\":[112,133,107,100,42,196,48,221,22,205,167,27,186,195,205,31,209,13,12,1,47,155,213,103,66,255,68,38,31,55,62,123],\"mailbox_key\":[233,58,127,240,184,181,105,38,11,33,218,106,215,177,174,50,227,211,97,31,203,1,174,245,53,242,189,85,68,147,248,15]},\"signature\":[174,37,25,170,157,44,156,48,121,59,109,44,119,97,198,67,160,22,64,99,1,69,242,209,183,243,232,133,111,87,108,59,153,231,120,15,206,82,6,83,105,212,239,73,44,219,187,50,157,185,235,141,158,3,84,243,66,47,141,56,28,235,123,13]},\"hostProof\":\"6405e3a29a803a0b1fd417fef77bd555f8a681751f07789cb969e932c1340b0e\"}",
+          "expect": {
+            "error": {
+              "code": "proofMismatch"
+            }
+          }
+        },
+        {
+          "op": "directory.applyPairRedeem",
+          "on": "d",
+          "args": {
+            "code": "K7Q4M2XD",
+            "deviceFingerprint": "263a4dbe41488fb87214b0032339dbb9f0c8da14c16dfcf13084bf3c2552eca5",
+            "redeemerHostFingerprint": "3d8ba5584fc65cfc39834deca9b80d7846c40414777eb53690ac56362f9da210"
+          },
+          "payload": "utf8:{\"pair\":{\"pairId\":\"5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60\",\"epoch\":\"1\",\"createdAt\":\"1765031300000\",\"you\":2,\"members\":[{\"slot\":1,\"kind\":\"desktop\",\"name\":\"woro-macbook\",\"deviceId\":\"0c0c0c0c-0c0c-4c0c-8c0c-0c0c0c0c0c0c\",\"hostId\":\"a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d\",\"deviceFingerprint\":\"42a9705d16f3a3ea245f16561bc5bbf01406444b5b264a56fd953dfe431e5db2\",\"hostFingerprint\":\"6adc47f09cc1d20d1bbc6d4c8008b39345de645ba9a3dd55b47fc9c73709a887\",\"lastSeenAt\":\"1765031290000\"},{\"slot\":2,\"kind\":\"desktop\",\"name\":\"woro-linux\",\"deviceId\":\"9c8b7a6f-5e4d-4c3b-8a2f-1e0d9c8b7a6f\",\"hostId\":\"b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2\",\"deviceFingerprint\":\"263a4dbe41488fb87214b0032339dbb9f0c8da14c16dfcf13084bf3c2552eca5\",\"hostFingerprint\":\"3d8ba5584fc65cfc39834deca9b80d7846c40414777eb53690ac56362f9da210\",\"lastSeenAt\":\"1765031300000\"}],\"access\":[]},\"hostBundle\":{\"bundle\":{\"version\":1,\"account_id\":[111,28,43,58,77,94,79,96,138,113,146,179,196,213,230,247],\"subject_id\":[161,178,195,212,229,246,74,123,140,157,14,31,42,59,76,93],\"role\":\"host\",\"key_version\":1,\"identity_key\":[96,161,62,37,64,54,150,76,83,219,188,170,120,169,105,111,36,250,155,241,92,255,254,240,231,144,78,121,239,162,93,181],\"channel_key\":[112,133,107,100,42,196,48,221,22,205,167,27,186,195,205,31,209,13,12,1,47,155,213,103,66,255,68,38,31,55,62,123],\"mailbox_key\":[233,58,127,240,184,181,105,38,11,33,218,106,215,177,174,50,227,211,97,31,203,1,174,245,53,242,189,85,68,147,248,15]},\"signature\":[174,37,25,170,157,44,156,48,121,59,109,44,119,97,198,67,160,22,64,99,1,69,242,209,183,243,232,133,111,87,108,59,153,231,120,15,206,82,6,83,105,212,239,73,44,219,187,50,157,185,235,141,158,3,84,243,66,47,141,56,28,235,123,13]},\"hostProof\":\"6405e3a29a803a0b1fd417fef77bd555f8a681751f07789cb969e932c1340b0e\"}",
+          "expect": {
+            "json": {
+              "check": "2DF7AMQD",
+              "display": "2DF7-AMQD"
+            }
+          }
+        },
+        {
+          "op": "directory.hostPin",
+          "on": "d",
+          "args": {
+            "hostId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+          },
+          "expect": {
+            "json": {
+              "fingerprint": "6adc47f09cc1d20d1bbc6d4c8008b39345de645ba9a3dd55b47fc9c73709a887",
+              "mismatch": false
+            }
+          }
+        },
+        {
+          "op": "directory.applySession",
+          "on": "d",
+          "payload": "utf8:{\"account\":{\"id\":\"6f1c2b3a-4d5e-4f60-8a71-92b3c4d5e6f7\"},\"sessionExpiresAt\":1767623300000,\"relay\":{\"token\":\"t\",\"expiresAt\":1765035500000},\"pair\":{\"pairId\":\"5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60\",\"epoch\":\"2\",\"you\":2,\"partner\":{\"slot\":1,\"kind\":\"desktop\",\"name\":\"woro-macbook\",\"lastSeenAt\":null}},\"hosts\":[{\"hostId\":\"a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d\",\"online\":true,\"accessEpoch\":\"4\",\"runtimeGeneration\":\"7\",\"workspaces\":[{\"workspaceId\":\"11111111-1111-4111-8111-111111111111\",\"workspaceEpoch\":\"22222222-2222-4222-8222-222222222222\"}],\"hostFingerprint\":\"6adc47f09cc1d20d1bbc6d4c8008b39345de645ba9a3dd55b47fc9c73709a887\",\"name\":\"woro-macbook\",\"kind\":\"desktop\",\"preset\":\"work\",\"capabilities\":[\"workspace.read\",\"terminal.observe\",\"terminal.control\",\"terminal.manage\",\"files.read\",\"files.write\",\"git.read\",\"git.write\",\"chat.read\",\"chat.send\",\"workspace.open\"]},{\"hostId\":\"b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2\",\"online\":true,\"accessEpoch\":\"4\",\"runtimeGeneration\":\"7\",\"workspaces\":[{\"workspaceId\":\"11111111-1111-4111-8111-111111111111\",\"workspaceEpoch\":\"22222222-2222-4222-8222-222222222222\"}],\"hostFingerprint\":\"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881\",\"name\":\"woro-macbook\",\"kind\":\"desktop\",\"preset\":\"full\",\"capabilities\":[\"workspace.read\",\"terminal.observe\",\"terminal.control\",\"terminal.manage\",\"files.read\",\"files.write\",\"git.read\",\"git.write\",\"git.network\",\"git.execute\",\"chat.read\",\"chat.send\",\"chat.permissions.edit\",\"chat.permissions.full\",\"workspace.open\"]}],\"device\":{\"state\":\"registered\",\"deviceId\":\"9c8b7a6f-5e4d-4c3b-8a2f-1e0d9c8b7a6f\"}}",
+          "expect": {
+            "json": {
+              "effect": "changed"
+            }
+          }
+        },
+        {
+          "op": "directory.snapshot",
+          "on": "d",
+          "expect": {
+            "json": {
+              "wiped": false,
+              "pair": {
+                "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
+                "epoch": "2",
+                "check": "2DF7AMQD",
+                "partnerName": "woro-macbook",
+                "partnerKind": "desktop",
+                "hostId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+                "hostFingerprint": "6adc 47f0 9cc1 d20d 1bbc 6d4c 8008 b393"
+              },
+              "hosts": [
+                {
+                  "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+                  "name": "woro-macbook",
+                  "online": true,
+                  "pinMismatch": false,
+                  "pinFingerprint": "6adc 47f0 9cc1 d20d 1bbc 6d4c 8008 b393",
+                  "pendingFingerprint": null,
+                  "accessEpoch": "4",
+                  "runtimeGeneration": "7",
+                  "workspaces": [
+                    {
+                      "id": "11111111-1111-4111-8111-111111111111",
+                      "name": null,
+                      "epoch": "22222222-2222-4222-8222-222222222222",
+                      "chats": [],
+                      "terminals": []
+                    }
+                  ],
+                  "access": {
+                    "preset": "work",
+                    "capabilities": [
+                      "workspace.read",
+                      "terminal.observe",
+                      "terminal.control",
+                      "terminal.manage",
+                      "files.read",
+                      "files.write",
+                      "git.read",
+                      "git.write",
+                      "chat.read",
+                      "chat.send",
+                      "workspace.open"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "op": "directory.applyHostDirectory",
+          "on": "d",
+          "args": {
+            "hostId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+          },
+          "payload": "hex:020c0005000104060a",
+          "expect": {
+            "json": {
+              "changed": true
+            }
+          }
+        },
+        {
+          "op": "directory.snapshot",
+          "on": "d",
+          "expect": {
+            "json": {
+              "wiped": false,
+              "pair": {
+                "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
+                "epoch": "2",
+                "check": "2DF7AMQD",
+                "partnerName": "woro-macbook",
+                "partnerKind": "desktop",
+                "hostId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+                "hostFingerprint": "6adc 47f0 9cc1 d20d 1bbc 6d4c 8008 b393"
+              },
+              "hosts": [
+                {
+                  "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+                  "name": "woro-macbook",
+                  "online": true,
+                  "pinMismatch": false,
+                  "pinFingerprint": "6adc 47f0 9cc1 d20d 1bbc 6d4c 8008 b393",
+                  "pendingFingerprint": null,
+                  "accessEpoch": "4",
+                  "runtimeGeneration": "7",
+                  "workspaces": [
+                    {
+                      "id": "11111111-1111-4111-8111-111111111111",
+                      "name": null,
+                      "epoch": "22222222-2222-4222-8222-222222222222",
+                      "chats": [],
+                      "terminals": []
+                    }
+                  ],
+                  "access": {
+                    "preset": "view",
+                    "capabilities": [
+                      "workspace.read",
+                      "terminal.observe",
+                      "files.read",
+                      "git.read",
+                      "chat.read"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "op": "directory.applyEvent",
+          "on": "d",
+          "args": {
+            "name": "pair.revoked",
+            "data": {
+              "seq": "9180",
+              "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
+              "epoch": "4",
+              "revokedBy": "account"
+            }
+          },
+          "expect": {
+            "json": {
+              "effect": "pairRevoked"
+            }
+          }
+        },
+        {
+          "op": "directory.snapshot",
+          "on": "d",
+          "expect": {
+            "json": {
+              "wiped": false,
+              "pair": null,
+              "hosts": []
+            }
+          }
+        },
+        {
+          "op": "directory.hostPin",
+          "on": "d",
+          "args": {
+            "hostId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+          },
+          "expect": {
+            "json": {
+              "fingerprint": null,
+              "mismatch": false
             }
           }
         }

@@ -87,8 +87,8 @@ mod android {
         payload: &JByteArray,
     ) -> Option<jbyteArray> {
         let op: String = env.get_string(op).ok()?.into();
-        let args = env.convert_byte_array(args).ok()?;
-        // The payload can carry directory keys: wipe our copy on every path.
+        // Args can carry a seed or a pairing code, the payload directory keys: wipe our copies.
+        let args = Zeroizing::new(env.convert_byte_array(args).ok()?);
         let payload = Zeroizing::new(env.convert_byte_array(payload).ok()?);
         let out = catch_unwind(|| bridge::call(handle as u32, &op, &args, &payload)).ok()?;
         Some(env.byte_array_from_slice(&out).ok()?.into_raw())

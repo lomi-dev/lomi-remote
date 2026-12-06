@@ -260,7 +260,10 @@ impl FakeHost {
 
 // ---- rig ----
 
-/// A directory that pinned `fingerprint` for the Host on its first session.
+const PAIR_ID: &str = "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60";
+
+/// A directory that trusts the pair whose Host key is `fingerprint`; the first session teaches
+/// it the Host id.
 fn pinned_directory(fingerprint: &str) -> u32 {
     let dir = handle(&call(
         0,
@@ -268,6 +271,12 @@ fn pinned_directory(fingerprint: &str) -> u32 {
         json!({"accountId": "acc", "deviceId": "dev"}),
         &[],
     ));
+    call(
+        dir,
+        "directory.trustPair",
+        json!({"pairId": PAIR_ID, "epoch": "1", "hostFingerprint": fingerprint}),
+        &[],
+    );
     apply_session(dir, fingerprint);
     dir
 }
@@ -276,6 +285,8 @@ fn apply_session(dir: u32, fingerprint: &str) -> Vec<u8> {
     let body = json!({
         "account": {"id": "acc"}, "sessionExpiresAt": WALL0 + 1,
         "relay": {"token": "t", "expiresAt": WALL0 + 1},
+        "pair": {"pairId": PAIR_ID, "epoch": "1", "you": 2,
+            "partner": {"slot": 1, "kind": "host", "name": "woro-server", "lastSeenAt": null}},
         "hosts": [{"hostId": lomi_remote_core::tunnel::uuid_text(&HOST_ID), "online": true,
             "accessEpoch": "1", "runtimeGeneration": "1", "workspaces": [],
             "hostFingerprint": fingerprint}],
@@ -878,28 +889,13 @@ fn tunnel_new_is_refused_on_a_host_key_change_or_without_a_pin() {
     let r = apply_session(rig.dir, &"11".repeat(32));
     assert_eq!(r, br#"{"effect":"changed"}"#);
     assert_eq!(code(try_new(rig.dir, &fp)), "hostKeyChanged");
-    // After the user accepts it, the new pin is the one to pass.
-    let h = lomi_remote_core::tunnel::uuid_text(&HOST_ID);
-    let accept = |shown: &str| {
-        let args = json!({"hostId": h, "fingerprint": shown});
-        bridge::call(
-            rig.dir,
-            "directory.acceptHostKey",
-            &serde_json::to_vec(&args).unwrap(),
-            &[],
-        )
-    };
-    // A stale (old pin) or foreign value is refused and the pin stays.
-    let foreign = lomi_remote_core::tunnel::fingerprint_display(&[0x22; 32]);
-    assert_eq!(code(accept(&foreign)), "fingerprintMismatch");
+    // The server's value is never adopted: passing it is refused too, as is the trusted one.
+    assert_eq!(code(try_new(rig.dir, &"11".repeat(32))), "hostKeyChanged");
     assert_eq!(code(try_new(rig.dir, &fp)), "hostKeyChanged");
-    assert_eq!(
-        accept(&lomi_remote_core::tunnel::fingerprint_display(&[0x11; 32]))[0],
-        0
-    );
-    assert_eq!(code(try_new(rig.dir, &fp)), "pinMismatch");
-    // The gate passed (the tunnel itself would fail its handshake: the bundle is the old key).
-    let ok = try_new(rig.dir, &"11".repeat(32));
+    // The server reporting the trusted key again clears it.
+    assert_eq!(apply_session(rig.dir, &fp), br#"{"effect":"changed"}"#);
+    // The gate passed.
+    let ok = try_new(rig.dir, &fp);
     assert_eq!(ok[0], 0);
     bridge::free(handle(&ok[1..]));
     bridge::free(empty);

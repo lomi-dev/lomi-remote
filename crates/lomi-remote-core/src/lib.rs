@@ -32,13 +32,14 @@ pub fn version() -> &'static str {
 mod browser {
     use wasm_bindgen::prelude::*;
 
-    /// See [`crate::bridge::call`]; `args` is a JSON object, `payload` raw bytes. The payload is
-    /// taken by value so that the copy the glue made in linear memory (it can hold a seed or
-    /// directory keys) is wiped before it is freed.
+    /// See [`crate::bridge::call`]; `args` is a JSON object, `payload` raw bytes. Both are taken
+    /// by value so that the copies the glue made in linear memory (they can hold a seed, a
+    /// pairing code or directory keys) are wiped before they are freed.
     #[wasm_bindgen]
-    pub fn call(handle: u32, op: &str, args: &[u8], payload: Vec<u8>) -> Vec<u8> {
+    pub fn call(handle: u32, op: &str, args: Vec<u8>, payload: Vec<u8>) -> Vec<u8> {
+        let args = zeroize::Zeroizing::new(args);
         let payload = zeroize::Zeroizing::new(payload);
-        crate::bridge::call(handle, op, args, &payload)
+        crate::bridge::call(handle, op, &args, &payload)
     }
 
     #[wasm_bindgen]
