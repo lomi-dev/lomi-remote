@@ -21,6 +21,7 @@ pub use host_key_enrollment::{
     HOST_KEY_COMMITMENT_DOMAIN,
 };
 mod mailbox;
+pub mod pairing;
 mod tunnel;
 pub use tunnel::{
     Sas, Tunnel, TunnelHandshake, TunnelPath, TunnelPrologue, MAX_HELLO_PAYLOAD,
