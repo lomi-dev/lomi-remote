@@ -33,10 +33,11 @@ mod terminal_move;
 pub use terminal_move::{TerminalMoveError, TerminalMoveLayout, plan_terminal_move};
 
 #[cfg(any(unix, windows))]
-mod device_grants;
 mod host_metadata;
 #[cfg(any(unix, windows))]
-pub use device_grants::*;
+mod pairing;
+#[cfg(any(unix, windows))]
+pub use pairing::*;
 
 mod cloud_publication;
 pub use cloud_publication::*;
@@ -466,16 +467,17 @@ fn read_cloud_history(db: &Connection) -> Result<Option<bool>> {
     .transpose()
 }
 #[cfg(target_os = "linux")]
-const VERSION: i64 = 18;
+const VERSION: i64 = 19;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-const VERSION: i64 = 16;
+const VERSION: i64 = 17;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
-const VERSION: i64 = 16;
-/// Schema that introduced `device_grants` (the last migration of each platform).
+const VERSION: i64 = 17;
+/// Schema that replaced `device_grants` with the pairing record and recent
+/// workspaces (the last migration of each platform).
 #[cfg(target_os = "linux")]
-const DEVICE_GRANTS_SCHEMA: i64 = 18;
+const PAIRING_SCHEMA: i64 = 19;
 #[cfg(all(any(unix, windows), not(target_os = "linux")))]
-const DEVICE_GRANTS_SCHEMA: i64 = 16;
+const PAIRING_SCHEMA: i64 = 17;
 /// Schema that introduced `projects.chat_level`.
 #[cfg(target_os = "linux")]
 const CHAT_LEVEL_SCHEMA: i64 = 17;
@@ -506,8 +508,6 @@ pub enum StoreError {
     SchemaVersion,
     Backup,
     PurgeInProgress,
-    /// The Host already stores the maximum number of device grants.
-    DeviceGrantsFull,
 }
 pub type Result<T> = std::result::Result<T, StoreError>;
 
@@ -1613,18 +1613,24 @@ PRAGMA user_version=6;",
             tx.commit()?;
         }
         #[cfg(any(unix, windows))]
-        if version < DEVICE_GRANTS_SCHEMA {
+        if version < PAIRING_SCHEMA {
             if version != 0 {
-                // Adds the device-grant table; no existing table changes.
+                // Drops the device grants and their metadata; adds the pairing
+                // record and recent workspaces.
                 migration_backup(
                     &db,
-                    &path.with_extension(format!("before-v{DEVICE_GRANTS_SCHEMA}.sqlite")),
-                    DEVICE_GRANTS_SCHEMA - 1,
+                    &path.with_extension(format!("before-v{PAIRING_SCHEMA}.sqlite")),
+                    // The chat-level step above may just have raised the version.
+                    version.max(CHAT_LEVEL_SCHEMA),
                 )?;
             }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(device_grants::SCHEMA)?;
-            tx.execute_batch(&format!("PRAGMA user_version={DEVICE_GRANTS_SCHEMA};"))?;
+            tx.execute_batch(
+                "DROP TABLE IF EXISTS device_grants;
+                 DELETE FROM metadata WHERE key GLOB 'device_tombstone:*' OR key='device_consent_mode';",
+            )?;
+            tx.execute_batch(pairing::SCHEMA)?;
+            tx.execute_batch(&format!("PRAGMA user_version={PAIRING_SCHEMA};"))?;
             tx.commit()?;
         }
         #[cfg(any(unix, windows))]
@@ -7073,9 +7079,9 @@ mod schema_16_migration_tests {
 
     #[test]
     fn schema_15_to_16_preserves_all_tables_rows_and_identity() {
-        // Schemas 17 and 18 only add projects.chat_level and device_grants; this
-        // fixture rewinds to 15 and removes the column again before migrating.
-        assert_eq!(PROFILE_SCHEMA_VERSION, 18);
+        // Schemas 17-19 only add projects.chat_level and the pairing tables (and drop
+        // device_grants); this fixture rewinds to 15 and removes the column again.
+        assert_eq!(PROFILE_SCHEMA_VERSION, 19);
         let profile = private_test_profile();
         let lock =
             lomi_platform::unix::OwnerLock::acquire(&profile.0).expect("acquire test owner lock");
@@ -7147,12 +7153,12 @@ mod schema_16_migration_tests {
                 |row| row.get(0),
             )
             .expect("read preservation marker");
-        assert_eq!(after_version, 18);
-        // `projects` gained the schema-17 column and `device_grants` is new.
+        assert_eq!(after_version, 19);
+        // `projects` gained the schema-17 column; the pairing tables exist before and after.
         let others = |rows: Vec<Vec<rusqlite::types::Value>>| {
             rows.into_iter()
                 .filter(|row| {
-                    !matches!(row.get(2), Some(rusqlite::types::Value::Text(t)) if t == "projects" || t == "device_grants")
+                    !matches!(row.get(2), Some(rusqlite::types::Value::Text(t)) if t == "projects")
                 })
                 .collect::<Vec<_>>()
         };
@@ -7163,7 +7169,7 @@ mod schema_16_migration_tests {
         );
         let others_rows = |rows: Vec<(String, Vec<Vec<rusqlite::types::Value>>)>| {
             rows.into_iter()
-                .filter(|(name, _)| name != "projects" && name != "device_grants")
+                .filter(|(name, _)| name != "projects")
                 .collect::<Vec<_>>()
         };
         assert_eq!(
