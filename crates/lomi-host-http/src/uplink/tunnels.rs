@@ -2,7 +2,7 @@
 //!
 //! The uplink thread feeds relay events and DATA bytes in, reads [`Out`] back and writes them to
 //! the link; time comes in as `now` (monotonic ms). One circuit carries one Noise tunnel:
-//! `Hs` (message 1 -> 2, then 3 with `hello`) -> `Pending` (approval, 120 s) -> `Live` (streams).
+//! `Hs` (message 1 -> 2, then 3 with `hello`) -> `Live` (streams).
 //! A tunnel that fails, times out or is closed by anyone leaves the table; `Out::Close` asks the
 //! relay to drop the circuit unless the relay itself said so (`circuit.closed`) or the link is gone.
 //!
@@ -18,10 +18,11 @@ use lomi_remote_crypto::{
     TunnelPrologue,
 };
 use lomi_remote_protocol::tunnel::{
-    APPROVAL_DEADLINE_MS, ApprovalPending, Event, FRAME_HEADER_LEN, FrameType, Hello, HostGreeting,
-    MAX_FRAME_DATA, MAX_LOGICAL_MESSAGE, OpenParams, Side, StaleEpoch, StreamClass, StreamTable,
-    TunnelError, TunnelFrame, Welcome, decode_frames,
+    Event, FRAME_HEADER_LEN, FrameType, Hello, HostGreeting, MAX_FRAME_DATA, MAX_LOGICAL_MESSAGE,
+    OpenParams, Side, StaleEpoch, StreamClass, StreamTable, TunnelError, TunnelFrame, Welcome,
+    decode_frames,
 };
+use lomi_remote_protocol::{PairAccessChangedEvent, PairCreatedEvent, PairRevokedEvent};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -58,6 +59,8 @@ pub struct AttestedDevice {
     pub fingerprint: [u8; 32],
     pub auth_epoch: u64,
     pub expires_at: u64,
+    /// The pair the relay attested for this circuit (`None`: the attestation carried none).
+    pub pair_id: Option<Id>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +73,6 @@ pub enum Admission {
     Welcome {
         level: Level,
     },
-    Pending,
     /// The Host's current epochs; the device retries once.
     Stale {
         epochs: StaleEpoch,
@@ -78,12 +80,11 @@ pub enum Admission {
     Refuse,
 }
 /// Decides about a device whose bundle, key and attestation already checked out. P3a.10 supplies
-/// the real one. A `Welcome` or `Pending` for a `hello.authEpoch` that differs from the attested
+/// the real one. A `Welcome` for a `hello.authEpoch` that differs from the attested
 /// epoch is turned into a close by the engine.
 pub trait Policy: Send {
     fn admit(&self, device: &AttestedDevice, hello: &Hello, code: &str) -> Admission;
-    /// What the engine calls: like `admit`, but for a policy that has to find the circuit again
-    /// (approvals, control requests).
+    /// What the engine calls: like `admit`, but for a policy that has to find the circuit again.
     fn admit_circuit(
         &self,
         _circuit: CircuitId,
@@ -129,6 +130,8 @@ pub enum DeviceEvent {
         devices: Option<Vec<DeviceEntry>>,
     },
     Changed(DeviceEntry),
+    /// A pairing change from the account feed (spec section 8.1).
+    Pair(PairEvent),
     Revoked {
         device_id: Id,
         fingerprint: Option<[u8; 32]>,
@@ -136,6 +139,13 @@ pub enum DeviceEvent {
     HostRevoked,
     /// `authority.fresh`: the relay vouches for the account's device list right now.
     Fresh,
+}
+/// `pair.created`, `pair.revoked` and `pair.access_changed`, decoded strictly by the protocol DTOs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairEvent {
+    Created(PairCreatedEvent),
+    Revoked(PairRevokedEvent),
+    AccessChanged(PairAccessChangedEvent),
 }
 impl DeviceEvent {
     /// `devices.changed` without a `deviceId` (the older `grant.changed` shape) is `None`, and so
@@ -150,9 +160,15 @@ impl DeviceEvent {
                     Some(v) => Some(unhex(v.as_str()?)?),
                 },
             }),
+            "pair.created" => pair(data).map(|e| Self::Pair(PairEvent::Created(e))),
+            "pair.revoked" => pair(data).map(|e| Self::Pair(PairEvent::Revoked(e))),
+            "pair.access_changed" => pair(data).map(|e| Self::Pair(PairEvent::AccessChanged(e))),
             _ => None,
         }
     }
+}
+fn pair<T: serde::de::DeserializeOwned>(data: &Object) -> Option<T> {
+    serde_json::from_value(Value::Object(data.clone())).ok()
 }
 /// Which tunnels must go after a [`DeviceEvent`].
 pub type Closing = Box<dyn Fn(&AttestedDevice) -> bool>;
@@ -286,22 +302,10 @@ pub enum Command {
     CloseTunnel {
         circuit: CircuitId,
     },
-    Approve {
-        circuit: CircuitId,
-        level: Level,
-    },
     /// Sets the level of every live tunnel of the device (control confirmed on the Host).
     SetLevel {
         fingerprint: [u8; 32],
         level: Level,
-    },
-    Deny {
-        circuit: CircuitId,
-    },
-    /// Tells the device the owner is asked to confirm control (`Control` frame on stream 0).
-    /// The engine reveals the tunnel's own SAS (audit H3-1); the device derives the code.
-    ControlPending {
-        circuit: CircuitId,
     },
     /// Closes every tunnel of the device (the owner revoked it on the Host).
     CloseDevice {
@@ -313,12 +317,7 @@ impl Command {
     fn is_control(&self) -> bool {
         matches!(
             self,
-            Self::CloseDevice { .. }
-                | Self::Deny { .. }
-                | Self::CloseTunnel { .. }
-                | Self::SetLevel { .. }
-                | Self::Approve { .. }
-                | Self::ControlPending { .. }
+            Self::CloseDevice { .. } | Self::CloseTunnel { .. } | Self::SetLevel { .. }
         )
     }
     fn size(&self) -> usize {
@@ -343,7 +342,7 @@ impl Handle {
         }))
     }
     /// Refuses (hands the command back) while more than 8 MiB is waiting; control commands
-    /// (`CloseDevice`, `Deny`, `CloseTunnel`, `SetLevel`, `Approve`) are never refused.
+    /// (`CloseDevice`, `CloseTunnel`, `SetLevel`) are never refused.
     pub fn push(&self, c: Command) -> Result<(), Command> {
         {
             let mut q = self.0.queue.lock().unwrap_or_else(PoisonError::into_inner);
@@ -385,8 +384,6 @@ struct Queue {
 }
 struct Live {
     noise: Noise,
-    /// The Host's SAS secret of this tunnel, sent to the device for `ControlPending`.
-    reveal: [u8; 32],
     table: StreamTable,
     level: Level,
     /// OPEN, CREDIT and RESET: tiny, order-sensitive, always first.
@@ -521,7 +518,6 @@ impl Live {
 enum Phase {
     /// Noise handshake; `0` = waiting for message 1, `1` = for message 3.
     Hs(Box<TunnelHandshake>, u8),
-    Pending(Box<(Noise, Hello, [u8; 32])>),
     Live(Box<Live>),
     /// Transient while a phase is being taken apart.
     Gone,
@@ -577,6 +573,10 @@ fn parse_open(data: &Object) -> Option<(CircuitId, [u8; 16], AttestedDevice)> {
             fingerprint: unhex(&text(att, "fingerprint")?)?,
             auth_epoch: epoch(att.get("authEpoch")?)?,
             expires_at: att.get("expiresAt").and_then(Value::as_u64)?,
+            pair_id: match att.get("pairId") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(uuid(v.as_str()?)?),
+            },
         },
     ))
 }
@@ -884,33 +884,11 @@ impl Engine {
             self.finish(circuit, t, "closed", true);
         }
     }
-    pub fn deny(&mut self, circuit: CircuitId) {
-        if matches!(self.tunnels.get(&circuit), Some(t) if matches!(t.phase, Phase::Pending(_))) {
-            self.close_circuit_as(circuit, "denied");
-        }
-    }
     fn close_circuit_as(&mut self, circuit: CircuitId, why: &str) {
         if let Some(t) = self.tunnels.remove(&circuit) {
             self.finish(circuit, t, why, true);
         }
     }
-    /// Sends `Welcome` for a tunnel in `Pending`.
-    pub fn approve(&mut self, circuit: CircuitId, level: Level) {
-        let Some(mut t) = self.tunnels.remove(&circuit) else {
-            return;
-        };
-        if !matches!(t.phase, Phase::Pending(_)) {
-            self.tunnels.insert(circuit, t);
-            return;
-        }
-        let Phase::Pending(p) = std::mem::replace(&mut t.phase, Phase::Gone) else {
-            return;
-        };
-        let (noise, hello, reveal) = *p;
-        let r = self.welcome(circuit, &mut t, noise, &hello, level, reveal);
-        self.settle(circuit, t, r);
-    }
-
     pub fn tick(&mut self, now: u64) {
         let due: Vec<CircuitId> = self
             .tunnels
@@ -934,16 +912,6 @@ impl Engine {
             // A refused call (stale stream, full queue) is dropped: the peer went away or the
             // service is out of step.
             match c {
-                Command::Approve { circuit, level } => self.approve(circuit, level),
-                Command::Deny { circuit } => self.deny(circuit),
-                Command::ControlPending { circuit } => {
-                    if let Some(l) = self.live(circuit)
-                        && let Ok(f) = TunnelFrame::control_pending(l.reveal, APPROVAL_DEADLINE_MS)
-                    {
-                        l.urgent.push_back(f);
-                        touched.insert(circuit);
-                    }
-                }
                 Command::SetLevel { fingerprint, level } => self.set_level(&fingerprint, level),
                 Command::CloseTunnel { circuit } => self.close_circuit(circuit),
                 Command::CloseDevice { fingerprint } => {
@@ -1046,7 +1014,7 @@ impl Engine {
         circuit: CircuitId,
         t: &mut Tunnel,
         data: &[u8],
-        now: u64,
+        _now: u64,
     ) -> Result<(), &'static str> {
         const HS: &str = "handshake";
         match &mut t.phase {
@@ -1071,29 +1039,16 @@ impl Engine {
                     return Err(HS);
                 }
                 let sas = hs.sas().map_err(|_| HS)?;
-                let (code, reveal) = (sas.code().map_err(|_| HS)?, sas.reveal().map_err(|_| HS)?);
+                let code = sas.code().map_err(|_| HS)?;
                 let mut noise = hs.into_transport().map_err(|_| HS)?;
                 let verdict = self.policy.admit_circuit(circuit, &t.device, &hello, &code);
                 if hello.auth_epoch != t.device.auth_epoch
-                    && matches!(verdict, Admission::Welcome { .. } | Admission::Pending)
+                    && matches!(verdict, Admission::Welcome { .. })
                 {
                     return Err("staleEpoch");
                 }
                 match verdict {
-                    Admission::Welcome { level } => {
-                        self.welcome(circuit, t, noise, &hello, level, reveal)
-                    }
-                    Admission::Pending => {
-                        let g = HostGreeting::ApprovalPending(ApprovalPending {
-                            reveal,
-                            deadline_ms: APPROVAL_DEADLINE_MS,
-                        });
-                        self.greet(circuit, &mut noise, &g)?;
-                        t.deadline =
-                            Some((now + u64::from(APPROVAL_DEADLINE_MS), "approvalTimeout"));
-                        t.phase = Phase::Pending(Box::new((noise, hello, reveal)));
-                        Ok(())
-                    }
+                    Admission::Welcome { level } => self.welcome(circuit, t, noise, &hello, level),
                     Admission::Stale { epochs } => {
                         self.greet(circuit, &mut noise, &HostGreeting::StaleEpoch(epochs))?;
                         Err("staleEpoch") // the device retries on a new circuit
@@ -1102,7 +1057,7 @@ impl Engine {
                 }
             }
             // The device sends nothing before the greeting that opens the tunnel.
-            Phase::Pending(_) | Phase::Gone => Err("protocol"),
+            Phase::Gone => Err("protocol"),
             Phase::Live(live) => {
                 let plain = live.noise.decrypt(data).map_err(|_| "decrypt")?;
                 let frames = decode_frames(&plain).map_err(|_| "protocol")?;
@@ -1168,7 +1123,6 @@ impl Engine {
         mut noise: Noise,
         hello: &Hello,
         level: Level,
-        reveal: [u8; 32],
     ) -> Result<(), &'static str> {
         let g = HostGreeting::Welcome(Welcome {
             directory: hello.send_directory,
@@ -1176,7 +1130,6 @@ impl Engine {
         self.greet(circuit, &mut noise, &g)?;
         let mut live = Box::new(Live {
             noise,
-            reveal,
             table: StreamTable::new(Side::Host),
             level,
             urgent: VecDeque::new(),

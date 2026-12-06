@@ -34,6 +34,9 @@ pub enum Error {
     InvalidConfig,
     Remote(HostFailure),
     DataRemote(DataFailure),
+    /// A pairing route answered with this canonical `RemoteError` code (`REVISION_CONFLICT`,
+    /// `PAIR_EXISTS`, `SCOPE_DENIED`, `RESOURCE_EXHAUSTED`, ...); no text or details are kept.
+    PairRemote(ErrorCode),
     Request,
     Network,
     Timeout,
@@ -53,6 +56,7 @@ impl fmt::Display for Error {
             Self::InvalidConfig => "HOST_HTTP_CONFIG",
             Self::Remote(failure) => failure.safe_code(),
             Self::DataRemote(failure) => failure.safe_code(),
+            Self::PairRemote(_) => "HOST_HTTP_PAIR_REMOTE",
             Self::Request => "HOST_HTTP_REQUEST",
             Self::Network => "HOST_HTTP_NETWORK",
             Self::Timeout => "HOST_HTTP_TIMEOUT",
@@ -186,11 +190,7 @@ impl Transport {
         request: &HostRegisterParams,
         unconfirmed_access: &HostAccessCredential,
     ) -> Result<HostRegisterResult> {
-        self.post(
-            "/remote/hosts/register",
-            request,
-            Some(unconfirmed_access),
-        )
+        self.post("/remote/hosts/register", request, Some(unconfirmed_access))
     }
     /// A revoked credential can acknowledge its own revocation without granting
     /// access elsewhere. Callers must validate the returned host and epoch.

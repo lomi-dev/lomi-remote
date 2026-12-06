@@ -74,6 +74,7 @@ fn go_live(sh: &Shared, token: &str) {
         binding: binding(),
         token: Zeroizing::new(token.into()),
         offered_at: Instant::now(),
+        origin: None,
     });
     st.live = Some(Live {
         binding: binding(),
@@ -173,6 +174,50 @@ fn events_map_to_effects_and_close() {
         s.on_frame(reply_ok(77, json!({})))[..],
         [Effect::Close]
     ));
+}
+
+#[test]
+fn pair_events_reach_the_roster_and_malformed_ones_are_dropped() {
+    let mut s = Session::new(Zeroizing::new(TOKEN.into()));
+    let data = json!({"seq": "9180", "pairId": uuid(7), "epoch": "4", "revokedBy": "account"});
+    let Value::Object(data) = data else { panic!() };
+    let frame = Frame::Event {
+        name: "pair.revoked".into(),
+        data,
+    };
+    assert!(matches!(
+        s.on_frame(frame)[..],
+        [Effect::Device(tunnels::DeviceEvent::Pair(
+            tunnels::PairEvent::Revoked(_)
+        ))]
+    ));
+    // unknown fields and empty data are dropped without closing the link
+    let Value::Object(extra) =
+        json!({"seq": "1", "pairId": uuid(7), "epoch": "4", "revokedBy": "account", "x": 1})
+    else {
+        panic!()
+    };
+    for frame in [
+        Frame::Event {
+            name: "pair.revoked".into(),
+            data: extra,
+        },
+        event("pair.created"),
+        event("pair.access_changed"),
+    ] {
+        assert!(s.on_frame(frame).is_empty());
+    }
+}
+
+#[test]
+fn pairing_transport_exists_only_after_an_offer_and_an_origin() {
+    let sh = leaked();
+    assert!(pairing_transport_on(sh).is_none());
+    offer(sh, host_id(), &runtime_binding(), &access(TOKEN));
+    assert!(pairing_transport_on(sh).is_none(), "no origin yet");
+    lock(&sh.state).desired.as_mut().unwrap().origin = Some("https://localhost:8444".into());
+    let (_, token) = pairing_transport_on(sh).unwrap();
+    assert_eq!(token.expose_wire(), TOKEN);
 }
 
 #[test]

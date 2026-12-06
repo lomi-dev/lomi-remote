@@ -213,4 +213,67 @@ impl BudgetDataTransport<'_> {
             bound.publication(host, request, access)
         })
     }
+    pub fn pair_code_create(
+        &self,
+        request: &PairCodeCreateParams,
+        access: &HostAccessCredential,
+    ) -> Result<PairCodeCreateResult> {
+        budget::run(self.deadline, self.check, |state| {
+            let bound = DataTransport {
+                agent: self.inner.pooled.clone(),
+                pooled: self.inner.pooled.clone(),
+                budget: Some(state),
+                origin: RemoteApiOrigin(self.inner.origin.0.clone()),
+            };
+            bound.pair_code_create(request, access)
+        })
+    }
+    pub fn pair_code_cancel(&self, access: &HostAccessCredential) -> Result<PairCodeCancelResult> {
+        budget::run(self.deadline, self.check, |state| {
+            let bound = DataTransport {
+                agent: self.inner.pooled.clone(),
+                pooled: self.inner.pooled.clone(),
+                budget: Some(state),
+                origin: RemoteApiOrigin(self.inner.origin.0.clone()),
+            };
+            bound.pair_code_cancel(access)
+        })
+    }
+    pub fn pair_get(&self, access: &HostAccessCredential) -> Result<PairGetResult> {
+        budget::run(self.deadline, self.check, |state| {
+            let bound = DataTransport {
+                agent: self.inner.pooled.clone(),
+                pooled: self.inner.pooled.clone(),
+                budget: Some(state),
+                origin: RemoteApiOrigin(self.inner.origin.0.clone()),
+            };
+            bound.pair_get(access)
+        })
+    }
+    pub fn pair_access_put(
+        &self,
+        request: &PairAccessPutParams,
+        access: &HostAccessCredential,
+    ) -> Result<PairAccessPutResult> {
+        budget::run(self.deadline, self.check, |state| {
+            let bound = DataTransport {
+                agent: self.inner.pooled.clone(),
+                pooled: self.inner.pooled.clone(),
+                budget: Some(state),
+                origin: RemoteApiOrigin(self.inner.origin.0.clone()),
+            };
+            bound.pair_access_put(request, access)
+        })
+    }
+    pub fn pair_delete(&self, access: &HostAccessCredential) -> Result<PairDeleteResult> {
+        budget::run(self.deadline, self.check, |state| {
+            let bound = DataTransport {
+                agent: self.inner.pooled.clone(),
+                pooled: self.inner.pooled.clone(),
+                budget: Some(state),
+                origin: RemoteApiOrigin(self.inner.origin.0.clone()),
+            };
+            bound.pair_delete(access)
+        })
+    }
 }

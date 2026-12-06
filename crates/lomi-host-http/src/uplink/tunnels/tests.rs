@@ -1,6 +1,6 @@
 use super::{testing::*, *};
 use lomi_remote_core::tunnel::{hex, open_params};
-use lomi_remote_crypto::{Role, Sas};
+use lomi_remote_crypto::Role;
 use serde_json::json;
 
 const HASH: [u8; 32] = [7; 32];
@@ -93,7 +93,6 @@ struct Dev {
     circuit: CircuitId,
     noise: Noise,
     table: StreamTable,
-    sas: Sas,
 }
 impl Dev {
     fn send(&mut self, w: &mut World, frames: &[TunnelFrame], now: u64) {
@@ -179,14 +178,12 @@ fn handshake_as(
     }))
     .unwrap();
     let m3 = hs.write_message(&hello.encode().unwrap()).unwrap();
-    let sas = hs.sas().unwrap();
     let noise = hs.into_transport().unwrap();
     w.e.on_data(&[&circuit[..], &m3].concat(), now);
     let dev = Dev {
         circuit,
         noise,
         table: StreamTable::new(Side::Device),
-        sas,
     };
     (dev, w.e.take_out())
 }
@@ -200,28 +197,6 @@ fn open_dev(w: &mut World, n: u8) -> Dev {
 }
 fn log(w: &World) -> Vec<String> {
     w.log.lock().unwrap().clone()
-}
-
-#[test]
-fn control_pending_frame_carries_the_tunnel_reveal_to_the_device() {
-    let mut w = world();
-    let mut dev = open_dev(&mut w, 1);
-    w.handle
-        .push(Command::ControlPending {
-            circuit: dev.circuit,
-        })
-        .unwrap();
-    w.e.drain_commands();
-    let frames = dev.recv(&w.e.take_out()).concat();
-    let [f] = &frames[..] else {
-        panic!("{frames:?}")
-    };
-    assert_eq!((f.stream_id, f.kind), (0, FrameType::Control));
-    let p = f.as_control_pending().unwrap();
-    assert_eq!(dev.sas.code_from_reveal(&p.reveal).unwrap().len(), 6);
-    // the Host does not accept the frame from a device
-    let mut table = StreamTable::new(Side::Host);
-    assert!(table.on_frame(f).is_err());
 }
 
 #[test]
@@ -262,45 +237,6 @@ fn welcome_directory_and_echo() {
             .any(|f| f.stream_id == id && f.kind == FrameType::Data && f.data == b"hello")
     );
     assert_eq!(log(&w), ["open", "stream 1"]);
-}
-
-#[test]
-fn approval_pending_then_approve_deny_and_deadline() {
-    let mut w = world();
-    w.policy
-        .0
-        .lock()
-        .unwrap()
-        .extend([const { Admission::Pending }; 3]);
-    let (mut a, outs) = handshake(&mut w, &device(1), 1, 1, false, 1_000);
-    let HostGreeting::ApprovalPending(p) = greeting(&mut a, &outs) else {
-        panic!()
-    };
-    assert_eq!(a.sas.code_from_reveal(&p.reveal).unwrap().len(), 6);
-    assert!(a.sas.code_from_reveal(&[0; 32]).is_err());
-    assert_eq!(p.deadline_ms, 120_000);
-    assert_eq!(w.e.next_deadline(), Some(121_000));
-    // anything from the device before Welcome is a violation
-    let (mut b, outs) = handshake(&mut w, &device(2), 2, 1, false, 1_000);
-    greeting(&mut b, &outs);
-    let (mut c, outs) = handshake(&mut w, &device(3), 3, 1, false, 1_000);
-    greeting(&mut c, &outs);
-
-    w.e.approve([1; 16], Level::Control);
-    assert_eq!(greeting(&mut a, &w.e.take_out()), welcome());
-    w.e.deny([2; 16]);
-    assert_eq!(w.e.take_out(), [Out::Close { circuit: [2; 16] }]);
-    w.e.tick(120_999);
-    assert!(w.e.take_out().is_empty());
-    w.e.tick(121_000);
-    assert_eq!(w.e.take_out(), [Out::Close { circuit: [3; 16] }]);
-    assert_eq!(
-        log(&w),
-        ["open"],
-        "the service only hears about the approved tunnel"
-    );
-    w.e.approve([3; 16], Level::Read); // gone: nothing happens
-    assert!(w.e.take_out().is_empty());
 }
 
 #[test]
@@ -362,6 +298,20 @@ fn limits_per_device_devices_and_pending_handshakes() {
     assert_eq!(w.e.len(), MAX_HANDSHAKES);
     w.e.on_circuit_open(&event([99; 16], &device(5), 1), 0);
     assert_eq!(w.e.take_out(), [Out::Close { circuit: [99; 16] }]);
+}
+
+#[test]
+fn the_attested_pair_id_is_parsed_and_a_malformed_one_is_refused() {
+    let mut e = event([1; 16], &device(1), 1);
+    assert_eq!(parse_open(&e).unwrap().2.pair_id, None);
+    e["device"]["attestation"]["pairId"] = Value::Null;
+    assert_eq!(parse_open(&e).unwrap().2.pair_id, None);
+    e["device"]["attestation"]["pairId"] = dashed(&[7; 16]).into();
+    assert_eq!(parse_open(&e).unwrap().2.pair_id, Some([7; 16]));
+    e["device"]["attestation"]["pairId"] = "nope".into();
+    assert!(parse_open(&e).is_none());
+    e["device"]["attestation"]["pairId"] = 5.into();
+    assert!(parse_open(&e).is_none());
 }
 
 #[test]
@@ -520,9 +470,7 @@ fn fingerprint(id: &Identity) -> [u8; 32] {
 #[test]
 fn closing_by_device_reaches_every_phase_at_once_and_only_that_device() {
     let mut w = world();
-    w.policy.0.lock().unwrap().push_back(Admission::Pending);
-    let (mut p, outs) = handshake(&mut w, &device(1), 1, 1, false, 0);
-    greeting(&mut p, &outs);
+    w.e.on_circuit_open(&event([1; 16], &device(1), 1), 0); // still in the handshake
     let mut live = open_dev(&mut w, 2);
     open_dev(&mut w, 3);
     assert_eq!(w.e.len(), 3);
@@ -535,7 +483,7 @@ fn closing_by_device_reaches_every_phase_at_once_and_only_that_device() {
     live.send(&mut w, &[open, data], 1);
     assert!(w.e.take_out().is_empty());
     assert!(!log(&w).iter().any(|l| l.starts_with("stream")));
-    // one still waiting for approval
+    // one still in the handshake
     w.e.close_where("deviceRevoked", |d| d.device_id == [1; 16]);
     assert_eq!(w.e.take_out(), [Out::Close { circuit: [1; 16] }]);
     assert_eq!(w.e.len(), 1);
@@ -671,8 +619,6 @@ fn control_commands_pass_a_full_inbox_and_a_refused_send_reports_writable() {
     assert!(h.push(big()).is_err(), "data is refused when full");
     for c in [
         Command::CloseTunnel { circuit: [1; 16] },
-        Command::Deny { circuit: [1; 16] },
-        Command::ControlPending { circuit: [1; 16] },
         Command::CloseDevice {
             fingerprint: [1; 32],
         },
@@ -753,6 +699,7 @@ fn attested(d: &Identity) -> AttestedDevice {
         fingerprint: b.fingerprint().unwrap(),
         auth_epoch: 1,
         expires_at: u64::MAX / 2,
+        pair_id: None,
     }
 }
 

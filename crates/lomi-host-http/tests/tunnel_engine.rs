@@ -411,12 +411,6 @@ impl Rig {
 fn welcoming() -> Box<dyn Policy> {
     Box::new(Scripted::default())
 }
-fn pending() -> (Box<dyn Policy>, Scripted) {
-    let p = Scripted::default();
-    p.0.lock().unwrap().push_back(Admission::Pending);
-    (Box::new(p.clone()), p)
-}
-
 #[test]
 fn open_rpc_directory_and_a_terminal_message_larger_than_the_windows() {
     let mut rig = Rig::new(welcoming(), 1);
@@ -450,52 +444,6 @@ fn open_rpc_directory_and_a_terminal_message_larger_than_the_windows() {
     // closing the stream: no error on either side
     let r = rig.op("tunnel.closeStream", json!({"stream": 1}), &[]);
     assert!(states(&r).is_empty());
-}
-
-#[test]
-fn approval_pending_shows_equal_codes_then_approve_welcomes() {
-    let (policy, _) = pending();
-    let mut rig = Rig::new(policy, 1);
-    rig.now = 1_000;
-    let r = rig.start(1);
-    // the device checks the Host's code against its own and closes on a mismatch
-    let e = &ev_of(&r, "tunnelState").last().unwrap().clone();
-    assert_eq!(
-        (e["state"].as_str(), e["deadline"].as_u64()),
-        (Some("approvalPending"), Some(121_000))
-    );
-    assert_eq!(e["code"].as_str().unwrap().len(), 6);
-    assert_eq!(rig.engine.next_deadline(), Some(121_000));
-    let c = rig.last_circuit();
-    rig.engine.approve(c, Level::Control);
-    let r = rig.settle(Vec::new());
-    assert_eq!(states(&r), ["open"]);
-    assert_eq!(msgs(&r, 2), [&b"dir".to_vec()]);
-    assert_eq!(rig.engine.next_deadline(), None);
-}
-
-#[test]
-fn approval_deadline_is_120_seconds_on_both_sides() {
-    let (policy, _) = pending();
-    let mut rig = Rig::new(policy, 1);
-    rig.start(1);
-    assert!(rig.tick(119_999).is_empty());
-    let r = rig.tick(120_000);
-    assert_eq!(states(&r), ["closed:approvalTimeout"]);
-    assert_eq!(rig.host_closes, [rig.last_circuit()]);
-    assert!(rig.engine.is_empty());
-}
-
-#[test]
-fn deny_closes_the_circuit() {
-    let (policy, _) = pending();
-    let mut rig = Rig::new(policy, 1);
-    rig.start(1);
-    let c = rig.last_circuit();
-    rig.engine.deny(c);
-    let r = rig.settle(Vec::new());
-    assert_eq!(states(&r), ["closed:peer_closed"]);
-    assert!(rig.engine.is_empty() && rig.log.lock().unwrap().is_empty());
 }
 
 #[test]
