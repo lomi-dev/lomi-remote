@@ -330,10 +330,19 @@ impl Client {
         let session = json!({
             "account": {"id": "acc"}, "sessionExpiresAt": 1u64 << 40,
             "relay": {"token": "t", "expiresAt": 1u64 << 40},
+            "pair": {"pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60", "epoch": "1", "you": 2,
+                "partner": {"slot": 1, "kind": "host", "name": "host", "lastSeenAt": null}},
             "hosts": [{"hostId": uuid_text(&HOST_ID), "online": true, "accessEpoch": "1",
                 "runtimeGeneration": "1", "workspaces": [], "hostFingerprint": hex(&fp)}],
             "device": {"state": "registered", "deviceId": "dev"},
         });
+        // The device trusts the Host only through its pair (`tunnel.new` checks the pin).
+        call(
+            dir,
+            "directory.trustPair",
+            json!({"pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60", "epoch": "1", "hostFingerprint": hex(&fp)}),
+            &[],
+        );
         call(
             dir,
             "directory.applySession",
