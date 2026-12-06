@@ -203,7 +203,7 @@ fn pair_events_reach_the_roster_and_malformed_ones_are_dropped() {
             data: extra,
         },
         event("pair.created"),
-        event("pair.access_changed"),
+        event("pair.access.changed"),
     ] {
         assert!(s.on_frame(frame).is_empty());
     }

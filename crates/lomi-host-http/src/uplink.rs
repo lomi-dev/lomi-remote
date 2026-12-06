@@ -1015,7 +1015,7 @@ impl Session {
                     None => vec![Effect::Close],
                 },
                 // A malformed pair event is dropped, not a link close.
-                "devices.changed" | "pair.created" | "pair.revoked" | "pair.access_changed" => {
+                "devices.changed" | "pair.created" | "pair.revoked" | "pair.access.changed" => {
                     tunnels::DeviceEvent::from_event(&name, &data)
                         .map(Effect::Device)
                         .into_iter()

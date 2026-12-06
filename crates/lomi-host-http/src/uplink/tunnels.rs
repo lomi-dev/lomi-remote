@@ -140,7 +140,7 @@ pub enum DeviceEvent {
     /// `authority.fresh`: the relay vouches for the account's device list right now.
     Fresh,
 }
-/// `pair.created`, `pair.revoked` and `pair.access_changed`, decoded strictly by the protocol DTOs.
+/// `pair.created`, `pair.revoked` and `pair.access.changed` (the feed kind `pair.access_changed`; link names allow no `_`), decoded strictly by the protocol DTOs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PairEvent {
     Created(PairCreatedEvent),
@@ -162,7 +162,7 @@ impl DeviceEvent {
             }),
             "pair.created" => pair(data).map(|e| Self::Pair(PairEvent::Created(e))),
             "pair.revoked" => pair(data).map(|e| Self::Pair(PairEvent::Revoked(e))),
-            "pair.access_changed" => pair(data).map(|e| Self::Pair(PairEvent::AccessChanged(e))),
+            "pair.access.changed" => pair(data).map(|e| Self::Pair(PairEvent::AccessChanged(e))),
             _ => None,
         }
     }
