@@ -14,9 +14,9 @@ use crossterm::{
 use lomi_remote_protocol::ipc::{
     LocalAuthConfigure, LocalCall, LocalLoginPresentation, LocalLoginStatus, LocalProjectName,
     LocalResult, LocalRootPath, LocalSharing, LocalStartMode, LocalStartModePreference,
-    LocalStatus, LocalWorkspaceAdd, LocalWorkspaceSummary, LocalWorkspaceTarget,
+    LocalStatus, LocalWorkspaceAdd, LocalWorkspaceSummary,
 };
-use lomi_remote_protocol::{OperationId, WorkspaceId, rpc::Confirmed};
+use lomi_remote_protocol::{OperationId, rpc::Confirmed};
 use ratatui::{
     Frame, Terminal,
     backend::Backend as TerminalBackend,
@@ -31,9 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod devices;
-#[cfg(test)]
-mod devices_tests;
+mod connect;
 mod directory_picker;
 pub(crate) mod interaction;
 #[cfg(test)]
@@ -41,9 +39,6 @@ mod navigation_tests;
 pub mod operations;
 pub(crate) mod pointer;
 mod session;
-mod sharing_dialog;
-#[cfg(test)]
-mod sharing_tests;
 mod shortcuts;
 mod sign_in;
 pub(crate) mod theme;
@@ -254,7 +249,6 @@ pub struct Dashboard {
     pub help: bool,
     help_scroll: usize,
     help_max_scroll: Cell<usize>,
-    sharing_confirmation: Option<SharingConfirmation>,
     pub setup_draft: Option<SetupDraft>,
     workspace_form: Option<WorkspaceForm>,
     directory_picker: Option<DirectoryPicker>,
@@ -263,7 +257,7 @@ pub struct Dashboard {
     login_status: Option<LocalLoginStatus>,
     login_presentation: Option<LocalLoginPresentation>,
     login_message: Option<&'static str>,
-    devices: devices::Devices,
+    connect: connect::Connect,
     /// The registered service mode, when known; it decides sign-in storage.
     start_mode: Option<LocalStartMode>,
 }
@@ -274,14 +268,6 @@ enum DashboardFocus {
     Sidebar,
     Panel,
     Footer,
-}
-struct SharingConfirmation {
-    workspace_id: WorkspaceId,
-    name: String,
-    share: bool,
-    confirm_selected: bool,
-    scroll: usize,
-    max_scroll: Cell<usize>,
 }
 impl Dashboard {
     pub fn refresh(&mut self, backend: &mut impl Backend) {
@@ -316,9 +302,9 @@ impl Dashboard {
         self.bind_workspace_panel(backend, true);
     }
 
-    /// Device notices and approvals; true when the screen changed.
-    pub(super) fn poll_devices(&mut self, backend: &mut impl Backend) -> bool {
-        self.devices.poll(backend)
+    /// Pairing status while the "Connect a device" screen is open; true when it changed.
+    pub(super) fn poll_connect(&mut self, backend: &mut impl Backend) -> bool {
+        self.connect.poll(backend)
     }
 
     fn visible_workspace_indices(&self) -> Vec<usize> {
@@ -356,40 +342,16 @@ impl Dashboard {
         self.frame_area.set(frame.area());
         self.controls.begin();
         self.draw_dashboard(frame);
-        if self.devices.open {
-            self.devices.draw(frame);
+        if self.connect.open {
+            self.connect.draw(frame);
         } else if self.help {
             self.help_max_scroll
                 .set(shortcuts::draw(frame, self.help_scroll, &self.controls));
             self.controls.highlight(frame);
-        } else if let Some(confirmation) = &self.sharing_confirmation {
-            confirmation.max_scroll.set(sharing_dialog::draw(
-                frame,
-                &safe_label(&confirmation.name),
-                confirmation.share,
-                confirmation.confirm_selected,
-                confirmation.scroll,
-                &self.controls,
-            ));
         } else if let Some(picker) = &self.directory_picker {
             picker.draw(frame);
         } else {
             self.controls.highlight(frame);
-        }
-        if !self.devices.open
-            && let Some(banner) = self.devices.banner()
-        {
-            let area = frame.area();
-            let line = Rect::new(area.x, area.y, area.width, 1.min(area.height));
-            frame.render_widget(
-                Paragraph::new(format!(" {banner}")).style(
-                    Style::default()
-                        .fg(theme::ON_ACCENT)
-                        .bg(theme::WARNING)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                line,
-            );
         }
     }
 
@@ -599,7 +561,7 @@ impl Dashboard {
                 right,
             );
         }
-        let mut workspace_hints = if self.empty_state() {
+        let workspace_hints = if self.empty_state() {
             vec![("enter", "Create workspace")]
         } else {
             vec![
@@ -609,16 +571,6 @@ impl Dashboard {
                 ("a", "Add workspace"),
             ]
         };
-        if let Some(workspace) = self.selected_workspace() {
-            workspace_hints.push((
-                "s",
-                if workspace.sharing == LocalSharing::Enabled {
-                    "Unshare"
-                } else {
-                    "Share"
-                },
-            ));
-        }
         let (primary, trailing): (&[(&str, &str)], &[(&str, &str)]) = if self.setup_draft.is_some()
         {
             (
@@ -673,8 +625,8 @@ impl Dashboard {
         ) {
             self.controls.blur();
         }
-        if self.devices.open {
-            self.devices.handle_key(key, backend);
+        if self.connect.open {
+            self.connect.handle_key(key, backend);
             return true;
         }
         if self.help {
@@ -718,9 +670,6 @@ impl Dashboard {
                 _ => {}
             }
             return true;
-        }
-        if self.sharing_confirmation.is_some() {
-            return self.handle_sharing_confirmation_key(key, backend);
         }
         if let Some(picker) = self.directory_picker.as_mut() {
             let action = picker.handle_key(key);
@@ -975,23 +924,6 @@ impl Dashboard {
                 self.login_message = None;
                 true
             }
-            KeyCode::Char('s') => {
-                if let Some(workspace) = self.selected_workspace() {
-                    self.sharing_confirmation = Some(SharingConfirmation {
-                        workspace_id: workspace.workspace_id,
-                        name: workspace.name.as_str().to_owned(),
-                        share: workspace.sharing == LocalSharing::Disabled,
-                        confirm_selected: false,
-                        scroll: 0,
-                        max_scroll: Cell::new(0),
-                    });
-                    self.message = None;
-                    self.controls.reset();
-                    true
-                } else {
-                    false
-                }
-            }
             _ => false,
         }
     }
@@ -1084,14 +1016,6 @@ impl Dashboard {
                     .unwrap_or(0);
                 self.focus = DashboardFocus::Sidebar;
                 self.bind_workspace_panel(backend, false);
-                self.sharing_confirmation = Some(SharingConfirmation {
-                    workspace_id: workspace.workspace_id,
-                    name: workspace.name.as_str().to_owned(),
-                    share: true,
-                    confirm_selected: false,
-                    scroll: 0,
-                    max_scroll: Cell::new(0),
-                });
             }
             Err("UI_PREVIEW_ACTION_DISABLED") => {
                 form.error = Some("UI preview: workspace creation is disabled.");
@@ -1103,7 +1027,7 @@ impl Dashboard {
     }
 
     fn overlay_active(&self) -> bool {
-        self.help || self.sharing_confirmation.is_some() || self.directory_picker.is_some()
+        self.help || self.directory_picker.is_some()
     }
 
     /// Nothing registered and no other view open: offer the first workspace.
@@ -1191,12 +1115,6 @@ impl Dashboard {
                 self.controls.blur();
             }
             PanelAction::Footer => self.focus_workspace_footer(true),
-            PanelAction::Share => {
-                self.handle_key(
-                    event::KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
-                    backend,
-                );
-            }
             PanelAction::Profiles => {
                 self.handle_key(
                     event::KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
@@ -1423,8 +1341,8 @@ impl Dashboard {
             KeyCode::End => self.select_workspace(usize::MAX, backend),
             KeyCode::Char('i') => {
                 self.controls.reset();
-                self.devices.open = true;
-                self.devices.refresh(backend);
+                self.connect.open = true;
+                self.connect.refresh(backend);
             }
             KeyCode::Char('?') => {
                 self.controls.reset();
@@ -1466,27 +1384,6 @@ impl Dashboard {
                 };
             } else if let Some(action) = self.controls.click(event) {
                 self.activate_help_control(action, backend);
-            }
-            return true;
-        }
-        if self.sharing_confirmation.is_some() {
-            if scrolling
-                && sharing_dialog::bounds(
-                    self.frame_area.get(),
-                    self.sharing_confirmation.as_ref().unwrap().share,
-                )
-                .contains((event.column, event.row).into())
-            {
-                let confirmation = self.sharing_confirmation.as_mut().unwrap();
-                let max_scroll = confirmation.max_scroll.get();
-                confirmation.scroll = if down {
-                    confirmation.scroll.saturating_add(3).min(max_scroll)
-                } else {
-                    confirmation.scroll.min(max_scroll).saturating_sub(3)
-                };
-            } else if let Some(Action::Key(key)) = self.controls.click(event) {
-                self.controls.blur();
-                self.handle_sharing_confirmation_key(key, backend);
             }
             return true;
         }
@@ -1558,7 +1455,7 @@ impl Dashboard {
     }
 
     fn hoverable(&self, column: u16, row: u16) -> bool {
-        if self.help || self.sharing_confirmation.is_some() {
+        if self.help {
             return self.controls.hoverable(column, row);
         }
         if let Some(picker) = &self.directory_picker {
@@ -1578,73 +1475,8 @@ impl Dashboard {
             .is_some_and(|form| form.hoverable(column, row))
     }
 
-    fn handle_sharing_confirmation_key(
-        &mut self,
-        key: event::KeyEvent,
-        backend: &mut impl Backend,
-    ) -> bool {
-        let Some(confirmation) = self.sharing_confirmation.as_mut() else {
-            return false;
-        };
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
-            return true;
-        }
-        let max_scroll = confirmation.max_scroll.get();
-        confirmation.scroll = confirmation.scroll.min(max_scroll);
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('n' | 'N') => {
-                self.sharing_confirmation = None;
-            }
-            KeyCode::Left => confirmation.confirm_selected = false,
-            KeyCode::Right => confirmation.confirm_selected = true,
-            KeyCode::Tab | KeyCode::BackTab => {
-                confirmation.confirm_selected = !confirmation.confirm_selected;
-            }
-            KeyCode::Up => confirmation.scroll = confirmation.scroll.saturating_sub(1),
-            KeyCode::Down => confirmation.scroll = (confirmation.scroll + 1).min(max_scroll),
-            KeyCode::PageUp => confirmation.scroll = confirmation.scroll.saturating_sub(5),
-            KeyCode::PageDown => {
-                confirmation.scroll = (confirmation.scroll + 5).min(max_scroll);
-            }
-            KeyCode::Home => confirmation.scroll = 0,
-            KeyCode::End => confirmation.scroll = max_scroll,
-            KeyCode::Enter if !confirmation.confirm_selected => {
-                self.sharing_confirmation = None;
-            }
-            KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
-                let confirmation = self.sharing_confirmation.take().unwrap();
-                let target = LocalWorkspaceTarget {
-                    workspace_id: confirmation.workspace_id,
-                    operator_intent: Confirmed::Confirmed,
-                };
-                let (call, expected_sharing) = if confirmation.share {
-                    (LocalCall::Share(target), LocalSharing::Enabled)
-                } else {
-                    (LocalCall::Unshare(target), LocalSharing::Disabled)
-                };
-                let confirmed = matches!(
-                    backend.request(call),
-                    Ok(LocalResult::Workspace(workspace))
-                        if workspace.workspace_id == confirmation.workspace_id
-                            && workspace.sharing == expected_sharing
-                );
-                self.refresh(backend);
-                if !confirmed {
-                    self.message = Some(
-                        "Sharing change was not confirmed. Refresh to verify the current state.",
-                    );
-                }
-            }
-            _ => {}
-        }
-        true
-    }
-
     fn handle_paste(&mut self, text: &str) -> bool {
-        if self.help || self.sharing_confirmation.is_some() || self.directory_picker.is_some() {
+        if self.help || self.directory_picker.is_some() {
             return false;
         }
         if self.operations.active() {
@@ -1763,13 +1595,6 @@ fn bootstrap_error_message(error: BootstrapError) -> &'static str {
         }
     }
 }
-fn sharing(value: LocalSharing) -> &'static str {
-    match value {
-        LocalSharing::Disabled => "Local",
-        LocalSharing::Enabled => "Shared",
-    }
-}
-
 pub(crate) trait Cleanup {
     fn focus_change(&mut self) -> io::Result<()> {
         Ok(())

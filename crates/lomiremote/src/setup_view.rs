@@ -2056,7 +2056,7 @@ fn quick_review_text(review: &setup::SetupReview) -> String {
         _ => "",
     };
     format!(
-        "Folder: {}{}\nComputer name: {}\nStarts automatically: {}\n\nNext, you sign in with your Lomi account in the browser. Then this folder is shared with your Lomi account, so you can open its files and terminals from the Lomi app on your other devices. You can stop sharing at any time with s in the dashboard.{storage}\n\nPress Enter to continue.",
+        "Folder: {}{}\nComputer name: {}\nStarts automatically: {}\n\nNext, you sign in with your Lomi account in the browser. Afterwards, connect a phone, browser or desktop with `lomiremote pair` (or i in the dashboard) to open its files and terminals from there. You can disconnect at any time.{storage}\n\nPress Enter to continue.",
         display(&review.workspace_root.to_string_lossy(), PATH_LIMIT),
         if review.create_missing_workspace {
             " (will be created)"

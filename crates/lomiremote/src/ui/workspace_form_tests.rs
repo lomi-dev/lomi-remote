@@ -222,7 +222,6 @@ fn invalid_or_unconfirmed_add_stays_inline_without_losing_form_data() {
     assert_eq!(form.name, "Needs a directory");
     assert!(form.directory.is_none());
     assert_eq!(form.error, Some("Select a directory for this workspace."));
-    assert!(dashboard.sharing_confirmation.is_none());
     assert!(backend.calls.is_empty());
 
     let fixture = TempDir::new();
@@ -244,14 +243,13 @@ fn invalid_or_unconfirmed_add_stays_inline_without_losing_form_data() {
             form.error,
             Some("Creation was not confirmed. Refresh before retrying.")
         );
-        assert!(dashboard.sharing_confirmation.is_none());
         assert_eq!(backend.calls.len(), 1);
         assert!(matches!(&backend.calls[0], LocalCall::WorkspaceAdd(_)));
     }
 }
 
 #[test]
-fn submit_sends_exact_local_add_and_opens_separate_default_cancel_confirmation() {
+fn submit_sends_exact_local_add_and_opens_no_sharing_dialog() {
     let fixture = TempDir::new();
     let selected = fixture.path().canonicalize().unwrap();
     let existing = workspace(1, "Existing", LocalSharing::Disabled);
@@ -289,15 +287,6 @@ fn submit_sends_exact_local_add_and_opens_separate_default_cancel_confirmation()
         dashboard.selected_workspace().unwrap().workspace_id,
         workspace_id(2)
     );
-    let confirmation = dashboard.sharing_confirmation.as_ref().unwrap();
-    assert!(confirmation.share);
-    assert!(!confirmation.confirm_selected);
-    assert!(
-        !backend
-            .calls
-            .iter()
-            .any(|call| matches!(call, LocalCall::Share(_) | LocalCall::Unshare(_)))
-    );
 }
 
 #[cfg(unix)]
@@ -331,7 +320,6 @@ fn replacing_selected_directory_with_symlink_prevents_workspace_add() {
         form.error,
         Some("The selected directory changed or is unavailable. Select it again.")
     );
-    assert!(dashboard.sharing_confirmation.is_none());
     assert!(backend.calls.is_empty());
 }
 
