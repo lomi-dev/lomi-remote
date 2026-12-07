@@ -4198,6 +4198,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
             own_device_fingerprint: None,
             check: None,
             outgoing,
+            pending_access: None,
             incoming: None,
             version: 1,
             mirror_pending: false,

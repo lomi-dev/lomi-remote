@@ -9559,6 +9559,24 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Creator only: the owner saw the same check value on both devices; grants the access.",
+                "properties": {
+                  "method": {
+                    "const": "pair.confirm",
+                    "type": "string"
+                  },
+                  "params": {
+                    "$ref": "#/components/schemas/LocalRequest/$defs/LocalPairConfirm"
+                  }
+                },
+                "required": [
+                  "method",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "properties": {
                   "method": {
                     "const": "pair.unpair",
@@ -10303,6 +10321,22 @@
             "required": [
               "access",
               "name",
+              "operatorIntent"
+            ],
+            "type": "object"
+          },
+          "LocalPairConfirm": {
+            "additionalProperties": false,
+            "properties": {
+              "operatorIntent": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/Confirmed"
+              },
+              "pairId": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/PairId"
+              }
+            },
+            "required": [
+              "pairId",
               "operatorIntent"
             ],
             "type": "object"
@@ -17159,6 +17193,9 @@
           "PairView": {
             "additionalProperties": false,
             "properties": {
+              "awaitingConfirm": {
+                "type": "boolean"
+              },
               "check": {
                 "anyOf": [
                   {
@@ -17226,7 +17263,8 @@
               "pairId",
               "epoch",
               "me",
-              "partner"
+              "partner",
+              "awaitingConfirm"
             ],
             "type": "object"
           },
@@ -20081,6 +20119,9 @@
           "PairView": {
             "additionalProperties": false,
             "properties": {
+              "awaitingConfirm": {
+                "type": "boolean"
+              },
               "check": {
                 "anyOf": [
                   {
@@ -20148,7 +20189,8 @@
               "pairId",
               "epoch",
               "me",
-              "partner"
+              "partner",
+              "awaitingConfirm"
             ],
             "type": "object"
           },

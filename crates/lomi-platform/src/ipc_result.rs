@@ -110,6 +110,8 @@ pub(crate) fn matches(
             if status.pair.as_ref().is_some_and(|p| p.pair_id == trust.pair_id)),
         C::PairAccessSet(set) => matches!(result, R::PairStatus(status)
             if status.pair.as_ref().is_some_and(|p| p.outgoing == set.access)),
+        C::PairConfirm(c) => matches!(result, R::PairStatus(status)
+            if status.pair.as_ref().is_some_and(|p| p.pair_id == c.pair_id && !p.awaiting_confirm)),
         C::Unpair(_) => matches!(result, R::PairStatus(status) if status.pair.is_none()),
         C::PairCodeCreate(create) => {
             matches!(result, R::PairCode(code) if code.access == create.access)

@@ -3,8 +3,8 @@
 //! command to type a code: the CLI cannot view.
 use lomi_remote_protocol::{
     AccessPreset, DeviceDisplayName, LocalHostEvent, LocalPairAccessSet, LocalPairCode,
-    LocalPairCodeCreate, PairAccess, PairCode, PairStatus,
-    ipc::{LocalCall, LocalResult, LocalStreamEvent},
+    LocalPairCodeCreate, LocalPairConfirm, PairAccess, PairCode, PairStatus,
+    ipc::{LocalCall, LocalOperatorIntent, LocalResult, LocalStreamEvent},
     rpc::Confirmed,
 };
 use std::{fmt::Write as _, time::Duration};
@@ -48,6 +48,12 @@ pub fn access_set_call(level: &str) -> Option<LocalCall> {
         access,
         operator_intent: Confirmed::Confirmed,
     }))
+}
+fn confirm_call(pair_id: lomi_remote_protocol::PairId) -> LocalCall {
+    LocalCall::PairConfirm(LocalPairConfirm {
+        pair_id,
+        operator_intent: Confirmed::Confirmed,
+    })
 }
 pub fn preset_of(name: &str) -> Option<AccessPreset> {
     match name {
@@ -271,12 +277,18 @@ impl Drop for Raw {
 #[cfg(any(unix, windows))]
 pub fn run(profile: &std::path::Path, args: &clap::ArgMatches) -> u8 {
     let json = args.get_flag("json");
+    if args.get_flag("confirm") {
+        return match link::connect(profile) {
+            Ok(mut client) => confirm_pending(&mut client),
+            Err(exit) => exit,
+        };
+    }
     let preset = args
         .get_one::<String>("access")
         .and_then(|a| preset_of(a))
         .unwrap_or(AccessPreset::Work);
     match link::connect(profile) {
-        Ok(mut client) => pair(&mut client, preset, json),
+        Ok(mut client) => pair(&mut client, preset, json, &mut ask_same_code),
         Err(exit) => exit,
     }
 }
@@ -286,9 +298,56 @@ pub fn run(_profile: &std::path::Path, _args: &clap::ArgMatches) -> u8 {
     3
 }
 
-/// Shows a code and waits for the partner. Exit: 0 connected, 7 conflict, expired or cancelled
-/// by the Host, 130 cancelled with Ctrl-C.
-pub fn pair(link: &mut dyn Link, preset: AccessPreset, json: bool) -> u8 {
+/// `Some(answer)` on a terminal, `None` when there is nobody to ask.
+fn ask_same_code() -> Option<bool> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        return None;
+    }
+    print!("Does the other device show the same code? [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    Some(matches!(line.trim(), "y" | "Y"))
+}
+
+/// `pair --confirm`: the owner compared the check value of a pair left pending.
+fn confirm_pending(link: &mut dyn Link) -> u8 {
+    let pair_id = match link.call(LocalCall::PairStatus {}) {
+        Ok(LocalResult::PairStatus(s)) => s.pair.filter(|p| p.awaiting_confirm).map(|p| p.pair_id),
+        Ok(_) => None,
+        Err(CallError::Exit(exit)) => return exit,
+        Err(CallError::Conflict) => None,
+    };
+    match pair_id {
+        Some(id) => confirm_with(link, id),
+        None => {
+            eprintln!("No pair is waiting for confirmation");
+            7
+        }
+    }
+}
+fn confirm_with(link: &mut dyn Link, pair_id: lomi_remote_protocol::PairId) -> u8 {
+    match link.call(confirm_call(pair_id)) {
+        Ok(_) => {
+            println!("Confirmed. The other device may now connect.");
+            0
+        }
+        Err(CallError::Conflict) => 7,
+        Err(CallError::Exit(exit)) => exit,
+    }
+}
+
+/// Shows a code and waits for the partner, then asks the owner to compare the check value
+/// (`ask` answers `None` without a terminal: the pair stays pending). Exit: 0 connected (and
+/// confirmed, or left pending), 7 conflict, expired, cancelled by the Host or codes differ, 130
+/// cancelled with Ctrl-C.
+pub fn pair(
+    link: &mut dyn Link,
+    preset: AccessPreset,
+    json: bool,
+    ask: &mut dyn FnMut() -> Option<bool>,
+) -> u8 {
     // Subscribe first so no change between the code and the first event is missed.
     if let Err(CallError::Exit(exit)) = link.call(LocalCall::HostEvents {}) {
         return exit;
@@ -356,13 +415,42 @@ pub fn pair(link: &mut dyn Link, preset: AccessPreset, json: bool) -> u8 {
             if json {
                 let _ = serde_json::to_writer(
                     std::io::stdout().lock(),
-                    &LocalResult::PairStatus(Box::new(status)),
+                    &LocalResult::PairStatus(Box::new(status.clone())),
                 );
                 println!();
             } else {
                 println!("{text}");
             }
-            0
+            let Some(id) = status
+                .pair
+                .as_ref()
+                .filter(|p| p.awaiting_confirm)
+                .map(|p| p.pair_id)
+            else {
+                return 0;
+            };
+            match if json { None } else { ask() } {
+                Some(true) => confirm_with(link, id),
+                Some(false) => {
+                    let intent = LocalOperatorIntent {
+                        operator_intent: Confirmed::Confirmed,
+                    };
+                    match link.call(LocalCall::Unpair(intent)) {
+                        Ok(_) => {
+                            eprintln!("Disconnected: the codes differ.");
+                            7
+                        }
+                        Err(CallError::Exit(exit)) => exit,
+                        Err(CallError::Conflict) => 7,
+                    }
+                }
+                None => {
+                    println!(
+                        "Waiting for your confirmation. Compare the check value on both devices, then run `lomiremote pair --confirm` (or `lomiremote unpair --confirm`). The pair dissolves after 10 minutes."
+                    );
+                    0
+                }
+            }
         }
         Err(130) => {
             eprintln!("Cancelled; the code no longer works.");
@@ -427,7 +515,7 @@ mod tests {
                     "outgoing": PairAccess::preset(AccessPreset::Work),
                     "incoming": null,
                     "partnerDeviceFingerprint": null, "partnerHostFingerprint": null,
-                    "check": "QS0TWNFM"
+                    "check": "QS0TWNFM", "awaitingConfirm": false
                 }))
                 .unwrap()
             }),
@@ -480,6 +568,7 @@ mod tests {
         for ok in [
             &["pair"][..],
             &["pair", "--access", "full"],
+            &["pair", "--confirm"],
             &["access"],
             &["access", "set", "off"],
             &["unpair", "--confirm"],
@@ -550,13 +639,63 @@ mod tests {
     #[test]
     fn pair_waits_then_ends_on_connect_expiry_or_conflict() {
         let mut ok = fake(created(), vec![status(false, true), status(true, false)]);
-        assert_eq!(pair(&mut ok, AccessPreset::Work, true), 0);
+        assert_eq!(pair(&mut ok, AccessPreset::Work, true, &mut || None), 0);
         assert!(matches!(ok.calls[0], LocalCall::HostEvents {}));
         assert!(matches!(ok.calls[1], LocalCall::PairCodeCreate(_)));
         let mut expired = fake(created(), vec![status(false, true), status(false, false)]);
-        assert_eq!(pair(&mut expired, AccessPreset::Work, true), 7);
+        assert_eq!(
+            pair(&mut expired, AccessPreset::Work, true, &mut || None),
+            7
+        );
         let mut conflict = fake(Err(7), vec![]);
-        assert_eq!(pair(&mut conflict, AccessPreset::Work, true), 7);
+        assert_eq!(
+            pair(&mut conflict, AccessPreset::Work, true, &mut || None),
+            7
+        );
         assert_eq!(conflict.calls.len(), 2);
+    }
+
+    fn awaiting() -> PairStatus {
+        let mut s = status(true, false);
+        s.pair.as_mut().unwrap().awaiting_confirm = true;
+        s
+    }
+
+    #[test]
+    fn the_owner_confirms_or_the_pair_is_dropped() {
+        let confirmed = |c: &Fake| {
+            c.calls
+                .iter()
+                .any(|c| matches!(c, LocalCall::PairConfirm(_)))
+        };
+        let unpaired = |c: &Fake| c.calls.iter().any(|c| matches!(c, LocalCall::Unpair(_)));
+        let mut yes = fake(created(), vec![awaiting()]);
+        assert_eq!(
+            pair(&mut yes, AccessPreset::Work, false, &mut || Some(true)),
+            0
+        );
+        assert!(confirmed(&yes) && !unpaired(&yes));
+        let mut no = fake(created(), vec![awaiting()]);
+        assert_eq!(
+            pair(&mut no, AccessPreset::Work, false, &mut || Some(false)),
+            7
+        );
+        assert!(unpaired(&no) && !confirmed(&no));
+        // No terminal: left pending, nothing sent.
+        let mut quiet = fake(created(), vec![awaiting()]);
+        assert_eq!(pair(&mut quiet, AccessPreset::Work, false, &mut || None), 0);
+        assert!(!confirmed(&quiet) && !unpaired(&quiet));
+    }
+
+    #[test]
+    fn pair_confirm_needs_a_pending_pair() {
+        let mut none = fake(created(), vec![]);
+        assert_eq!(confirm_pending(&mut none), 7, "status() has no pair");
+        assert!(
+            !none
+                .calls
+                .iter()
+                .any(|c| matches!(c, LocalCall::PairConfirm(_)))
+        );
     }
 }

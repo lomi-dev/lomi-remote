@@ -35,6 +35,9 @@ pub struct PairState {
     pub check: Option<PairCheck>,
     /// This Host -> partner: the source of truth for access.
     pub outgoing: Option<PairAccess>,
+    /// Creator: the access the owner chose, granted only when the owner confirms the check value.
+    #[serde(default)]
+    pub pending_access: Option<PairAccess>,
     /// Partner -> this device (server mirror), display only.
     pub incoming: Option<PairAccess>,
     /// Version of `outgoing` (Unix ms, strictly increasing).
@@ -263,6 +266,27 @@ pub(crate) mod tests {
                 .unwrap();
             assert!(store.direct_enabled().is_err(), "{bad:?} is not a setting");
         }
+    }
+
+    #[test]
+    fn a_record_saved_before_pending_access_still_loads() {
+        // The fixture has no `pending_access` key, like every record written before F1.
+        let old = state();
+        assert_eq!(old.pending_access, None);
+        let dir = Dir::new();
+        let mut store = open(&dir);
+        store.save_pair_state(&old).unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("pending_access");
+        store
+            .db
+            .execute(
+                "UPDATE pairing SET record=?1 WHERE id=1",
+                [json.to_string()],
+            )
+            .unwrap();
+        assert_eq!(store.pair_state().unwrap(), Some(old));
     }
 
     #[test]

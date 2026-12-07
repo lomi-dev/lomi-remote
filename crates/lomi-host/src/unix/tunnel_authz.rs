@@ -439,6 +439,7 @@ mod tests {
             own_device_fingerprint: None,
             check: None,
             outgoing: PairAccess::preset(AccessPreset::Work),
+            pending_access: None,
             incoming: None,
             version: 1,
             mirror_pending: false,
@@ -475,6 +476,7 @@ mod tests {
         );
         let off = PairState {
             outgoing: None,
+            pending_access: None,
             ..state
         };
         assert!(

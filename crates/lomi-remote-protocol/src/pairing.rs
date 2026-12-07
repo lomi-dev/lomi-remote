@@ -455,6 +455,11 @@ dto!(LocalPairAccessSet {
     access: Option<PairAccess>,
     operator_intent: Confirmed
 });
+// Creator only: the owner compared the check value on both devices.
+dto!(LocalPairConfirm {
+    pair_id: PairId,
+    operator_intent: Confirmed
+});
 dto!(PairPeer {
     slot: PairSlot,
     kind: PairMemberKind,
@@ -473,7 +478,9 @@ dto!(PairView {
     // Verified by a pairing MAC; None until verified.
     partner_device_fingerprint: Option<IdentityFingerprintHex>,
     partner_host_fingerprint: Option<IdentityFingerprintHex>,
-    check: Option<PairCheck>
+    check: Option<PairCheck>,
+    // Creator: the owner has not confirmed the check value yet; `outgoing` stays None until then.
+    awaiting_confirm: bool
 });
 dto!(PairStatus {
     pair: Option<PairView>,
