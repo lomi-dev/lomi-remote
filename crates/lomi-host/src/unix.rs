@@ -2680,7 +2680,18 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
             }
         }
     }
+    // The uplink (engine, roster, policy) and the coordinator each hold a `Pairing`; all must go
+    // for its worker to end and release the store.
+    lomi_host_http::uplink::uninstall();
+    let pairing = coordinator
+        .pairing
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
     drop(coordinator);
+    if let Some(pairing) = pairing {
+        pairing.close();
+    }
     if let Err(error) = finished(failure.map_or(Ok(()), Err))
         && failure.is_none()
     {

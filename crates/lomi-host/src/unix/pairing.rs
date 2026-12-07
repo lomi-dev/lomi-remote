@@ -160,6 +160,7 @@ pub(super) struct Pairing {
     api: Arc<dyn PairApi>,
     clock: Clock,
     jobs: SyncSender<Job>,
+    worker: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -350,6 +351,7 @@ impl Pairing {
             api,
             clock,
             jobs,
+            worker: Arc::default(),
         };
         let worker = Worker {
             inner: pairing.inner.clone(),
@@ -357,10 +359,27 @@ impl Pairing {
             clock: pairing.clock.clone(),
         };
         // The worker ends when the last `Pairing` clone (the last job sender) is dropped.
-        let _ = std::thread::Builder::new()
+        *pairing
+            .worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = std::thread::Builder::new()
             .name("lomi-pairing".into())
-            .spawn(move || worker.run(rx));
+            .spawn(move || worker.run(rx))
+            .ok();
         pairing
+    }
+    /// Drops this clone and waits for the worker to end (and release the store); the other
+    /// clones (uplink roster and policy) must already be gone, or this waits for them.
+    pub(super) fn close(self) {
+        let worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(self);
+        if let Some(worker) = worker {
+            let _ = worker.join();
+        }
     }
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1063,6 +1082,16 @@ mod tests {
             inbox,
             _dir: dir,
         }
+    }
+    #[test]
+    fn close_ends_the_worker_and_releases_the_store() {
+        let r = rig();
+        let store = r.p.lock().store.clone();
+        let (p, roster) = (r.p.clone(), r.p.roster());
+        drop(r.p);
+        drop(roster);
+        p.close();
+        assert_eq!(Arc::strong_count(&store), 1);
     }
     fn name(s: &str) -> lomi_remote_protocol::DeviceDisplayName {
         lomi_remote_protocol::DeviceDisplayName::try_from(s.to_owned()).unwrap()

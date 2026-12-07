@@ -241,6 +241,19 @@ pub fn install_direct(enabled: bool) -> bool {
     }
     true
 }
+/// Drops what `install_tunnels`, `install_roster` and `install_direct` handed over, so a stopped
+/// embedded Host holds nothing and the next one installs afresh. The uplink thread stays (process-wide).
+pub fn uninstall() {
+    let Some(sh) = shared() else { return };
+    *lock(&sh.tunnels) = None;
+    *lock(&sh.roster) = None;
+    *lock(&sh.last_ready) = None;
+    if let Some((d, _)) = lock(&sh.direct).take() {
+        d.shutdown();
+    }
+    lock(&sh.state).desired = None;
+    sh.wake.wake();
+}
 /// The `enable` / `disable` of `lomiremote direct`.
 pub fn direct_set_enabled(on: bool) -> bool {
     shared()
