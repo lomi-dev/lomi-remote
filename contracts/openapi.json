@@ -7106,16 +7106,6 @@
             "type": "string",
             "x-lomi-maxUtf8Bytes": 512
           },
-          "ChatLevel": {
-            "description": "Owner-granted Chat AI level of one workspace. `Off` is the default: nothing\nchat-related enters the ceiling or the publication.",
-            "enum": [
-              "off",
-              "send",
-              "edit",
-              "full"
-            ],
-            "type": "string"
-          },
           "ChatMessageId": {
             "maxLength": 32,
             "minLength": 32,
@@ -9416,23 +9406,6 @@
                 "additionalProperties": false,
                 "properties": {
                   "method": {
-                    "const": "chat.level.set",
-                    "type": "string"
-                  },
-                  "params": {
-                    "$ref": "#/components/schemas/LocalRequest/$defs/LocalChatLevelSet"
-                  }
-                },
-                "required": [
-                  "method",
-                  "params"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "method": {
                     "const": "chat.threads",
                     "type": "string"
                   },
@@ -9489,128 +9462,6 @@
                   },
                   "params": {
                     "$ref": "#/components/schemas/LocalRequest/$defs/LocalChatAuditRead"
-                  }
-                },
-                "required": [
-                  "method",
-                  "params"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "method": {
-                    "const": "devices.list",
-                    "type": "string"
-                  },
-                  "params": {
-                    "additionalProperties": false,
-                    "type": "object"
-                  }
-                },
-                "required": [
-                  "method",
-                  "params"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "method": {
-                    "const": "devices.approve",
-                    "type": "string"
-                  },
-                  "params": {
-                    "$ref": "#/components/schemas/LocalRequest/$defs/LocalDeviceApprove"
-                  }
-                },
-                "required": [
-                  "method",
-                  "params"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "method": {
-                    "const": "devices.deny",
-                    "type": "string"
-                  },
-                  "params": {
-                    "$ref": "#/components/schemas/LocalRequest/$defs/LocalDeviceTarget"
-                  }
-                },
-                "required": [
-                  "method",
-                  "params"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "method": {
-                    "const": "devices.revoke",
-                    "type": "string"
-                  },
-                  "params": {
-                    "$ref": "#/components/schemas/LocalRequest/$defs/LocalDeviceRevoke"
-                  }
-                },
-                "required": [
-                  "method",
-                  "params"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "method": {
-                    "const": "devices.mode.get",
-                    "type": "string"
-                  },
-                  "params": {
-                    "additionalProperties": false,
-                    "type": "object"
-                  }
-                },
-                "required": [
-                  "method",
-                  "params"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "method": {
-                    "const": "devices.mode.set",
-                    "type": "string"
-                  },
-                  "params": {
-                    "$ref": "#/components/schemas/LocalRequest/$defs/LocalDeviceModeState"
-                  }
-                },
-                "required": [
-                  "method",
-                  "params"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "method": {
-                    "const": "devices.notices",
-                    "type": "string"
-                  },
-                  "params": {
-                    "additionalProperties": false,
-                    "type": "object"
                   }
                 },
                 "required": [
@@ -9944,26 +9795,6 @@
             ],
             "type": "object"
           },
-          "LocalChatLevelSet": {
-            "additionalProperties": false,
-            "properties": {
-              "level": {
-                "$ref": "#/components/schemas/LocalRequest/$defs/ChatLevel"
-              },
-              "operatorIntent": {
-                "$ref": "#/components/schemas/LocalRequest/$defs/Confirmed"
-              },
-              "workspaceId": {
-                "$ref": "#/components/schemas/LocalRequest/$defs/WorkspaceId"
-              }
-            },
-            "required": [
-              "workspaceId",
-              "level",
-              "operatorIntent"
-            ],
-            "type": "object"
-          },
           "LocalChatThreadDelete": {
             "additionalProperties": false,
             "properties": {
@@ -9991,77 +9822,6 @@
               "threadId"
             ],
             "type": "object"
-          },
-          "LocalDeviceApprove": {
-            "additionalProperties": false,
-            "properties": {
-              "code": {
-                "$ref": "#/components/schemas/LocalRequest/$defs/LocalDeviceText"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          "LocalDeviceMode": {
-            "oneOf": [
-              {
-                "const": "auto",
-                "description": "New devices get read access at once; control waits for the code.",
-                "type": "string"
-              },
-              {
-                "const": "confirm",
-                "description": "Every new device waits for the owner.",
-                "type": "string"
-              }
-            ]
-          },
-          "LocalDeviceModeState": {
-            "additionalProperties": false,
-            "properties": {
-              "mode": {
-                "$ref": "#/components/schemas/LocalRequest/$defs/LocalDeviceMode"
-              }
-            },
-            "required": [
-              "mode"
-            ],
-            "type": "object"
-          },
-          "LocalDeviceRevoke": {
-            "additionalProperties": false,
-            "properties": {
-              "fingerprint": {
-                "$ref": "#/components/schemas/LocalRequest/$defs/LocalDeviceText"
-              }
-            },
-            "required": [
-              "fingerprint"
-            ],
-            "type": "object"
-          },
-          "LocalDeviceTarget": {
-            "additionalProperties": false,
-            "properties": {
-              "circuit": {
-                "$ref": "#/components/schemas/LocalRequest/$defs/LocalDeviceText"
-              }
-            },
-            "required": [
-              "circuit"
-            ],
-            "type": "object"
-          },
-          "LocalDeviceText": {
-            "maxLength": 255,
-            "minLength": 1,
-            "not": {
-              "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"
-            },
-            "type": "string",
-            "x-lomi-maxUtf8Bytes": 255
           },
           "LocalDiagnosticLogsRead": {
             "additionalProperties": false,
@@ -12996,70 +12756,70 @@
           },
           "BoundedList10": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceApproval"
-            },
-            "maxItems": 16,
-            "type": "array"
-          },
-          "BoundedList11": {
-            "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceNotice"
-            },
-            "maxItems": 32,
-            "type": "array"
-          },
-          "BoundedList12": {
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 8,
-            "type": "array"
-          },
-          "BoundedList13": {
-            "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/HostProfile"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList14": {
+          "BoundedList11": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/RecentWorkspace"
             },
             "maxItems": 20,
             "type": "array"
           },
-          "BoundedList15": {
+          "BoundedList12": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/FileMetadata"
             },
             "maxItems": 200,
             "type": "array"
           },
-          "BoundedList16": {
+          "BoundedList13": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/GitRepository"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList17": {
+          "BoundedList14": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/GitRemote"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList18": {
+          "BoundedList15": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/RefId"
             },
             "maxItems": 200,
             "type": "array"
           },
-          "BoundedList19": {
+          "BoundedList16": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/GitRemoteSelector"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "BoundedList17": {
+            "items": {
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitStatusEntry"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "BoundedList18": {
+            "items": {
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffFile"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "BoundedList19": {
+            "items": {
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffHunk"
             },
             "maxItems": 200,
             "type": "array"
@@ -13073,72 +12833,72 @@
           },
           "BoundedList20": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitStatusEntry"
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffLine"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList21": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffFile"
+              "$ref": "#/components/schemas/LocalResponse/$defs/GitCommitSummary"
             },
             "maxItems": 200,
             "type": "array"
           },
           "BoundedList22": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffHunk"
-            },
-            "maxItems": 200,
-            "type": "array"
-          },
-          "BoundedList23": {
-            "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitDiffLine"
-            },
-            "maxItems": 200,
-            "type": "array"
-          },
-          "BoundedList24": {
-            "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/GitCommitSummary"
-            },
-            "maxItems": 200,
-            "type": "array"
-          },
-          "BoundedList25": {
-            "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatProvider"
             },
             "maxItems": 32,
             "type": "array"
           },
-          "BoundedList26": {
+          "BoundedList23": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatModel"
             },
             "maxItems": 256,
             "type": "array"
           },
-          "BoundedList27": {
+          "BoundedList24": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatEffort"
             },
             "maxItems": 16,
             "type": "array"
           },
-          "BoundedList28": {
+          "BoundedList25": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatThread"
             },
             "maxItems": 200,
             "type": "array"
           },
-          "BoundedList29": {
+          "BoundedList26": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatMessage"
             },
             "maxItems": 50,
+            "type": "array"
+          },
+          "BoundedList27": {
+            "items": {
+              "$ref": "#/components/schemas/LocalResponse/$defs/ChatAttachment"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "BoundedList28": {
+            "items": {
+              "$ref": "#/components/schemas/LocalResponse/$defs/ChatActivity"
+            },
+            "maxItems": 500,
+            "type": "array"
+          },
+          "BoundedList29": {
+            "items": {
+              "$ref": "#/components/schemas/LocalResponse/$defs/ChatQuestionItem"
+            },
+            "maxItems": 16,
             "type": "array"
           },
           "BoundedList3": {
@@ -13150,72 +12910,72 @@
           },
           "BoundedList30": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/ChatAttachment"
-            },
-            "maxItems": 10,
-            "type": "array"
-          },
-          "BoundedList31": {
-            "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/ChatActivity"
-            },
-            "maxItems": 500,
-            "type": "array"
-          },
-          "BoundedList32": {
-            "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/ChatQuestionItem"
-            },
-            "maxItems": 16,
-            "type": "array"
-          },
-          "BoundedList33": {
-            "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatQuestionOption"
             },
             "maxItems": 16,
             "type": "array"
           },
-          "BoundedList34": {
+          "BoundedList31": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatAnswer"
             },
             "maxItems": 16,
             "type": "array"
           },
-          "BoundedList35": {
+          "BoundedList32": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatActivityText"
             },
             "maxItems": 16,
             "type": "array"
           },
-          "BoundedList36": {
+          "BoundedList33": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatFileChange"
             },
             "maxItems": 2000,
             "type": "array"
           },
-          "BoundedList37": {
+          "BoundedList34": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatPath"
             },
             "maxItems": 2000,
             "type": "array"
           },
-          "BoundedList38": {
+          "BoundedList35": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatCommand"
             },
             "maxItems": 256,
             "type": "array"
           },
-          "BoundedList39": {
+          "BoundedList36": {
             "items": {
               "$ref": "#/components/schemas/LocalResponse/$defs/ChatPath"
             },
             "maxItems": 20000,
+            "type": "array"
+          },
+          "BoundedList37": {
+            "items": {
+              "$ref": "#/components/schemas/LocalResponse/$defs/ChatTab"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "BoundedList38": {
+            "items": {
+              "$ref": "#/components/schemas/LocalResponse/$defs/CliUsageReport"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "BoundedList39": {
+            "items": {
+              "$ref": "#/components/schemas/LocalResponse/$defs/CliUsageWindow"
+            },
+            "maxItems": 32,
             "type": "array"
           },
           "BoundedList4": {
@@ -13223,27 +12983,6 @@
               "$ref": "#/components/schemas/LocalResponse/$defs/LocalProfileSummary"
             },
             "maxItems": 200,
-            "type": "array"
-          },
-          "BoundedList40": {
-            "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/ChatTab"
-            },
-            "maxItems": 32,
-            "type": "array"
-          },
-          "BoundedList41": {
-            "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/CliUsageReport"
-            },
-            "maxItems": 64,
-            "type": "array"
-          },
-          "BoundedList42": {
-            "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/CliUsageWindow"
-            },
-            "maxItems": 32,
             "type": "array"
           },
           "BoundedList5": {
@@ -13276,9 +13015,9 @@
           },
           "BoundedList9": {
             "items": {
-              "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceGrant"
+              "type": "string"
             },
-            "maxItems": 16,
+            "maxItems": 8,
             "type": "array"
           },
           "Capability": {
@@ -13460,7 +13199,7 @@
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatActivityText"
               },
               "values": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList35"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList32"
               }
             },
             "required": [
@@ -13668,24 +13407,14 @@
             ],
             "type": "string"
           },
-          "ChatLevel": {
-            "description": "Owner-granted Chat AI level of one workspace. `Off` is the default: nothing\nchat-related enters the ceiling or the publication.",
-            "enum": [
-              "off",
-              "send",
-              "edit",
-              "full"
-            ],
-            "type": "string"
-          },
           "ChatMessage": {
             "additionalProperties": false,
             "properties": {
               "activity": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList31"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList28"
               },
               "attachments": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList30"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList27"
               },
               "changes": {
                 "anyOf": [
@@ -13884,7 +13613,7 @@
                 ]
               },
               "efforts": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList27"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList24"
               },
               "kind": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatKind"
@@ -13896,7 +13625,7 @@
                 ]
               },
               "models": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList26"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList23"
               },
               "name": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatName"
@@ -13932,7 +13661,7 @@
             "additionalProperties": false,
             "properties": {
               "providers": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList25"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList22"
               }
             },
             "required": [
@@ -13946,7 +13675,7 @@
               "answers": {
                 "anyOf": [
                   {
-                    "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList34"
+                    "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList31"
                   },
                   {
                     "type": "null"
@@ -13954,7 +13683,7 @@
                 ]
               },
               "items": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList32"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList29"
               },
               "requestId": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatActivityId"
@@ -13986,7 +13715,7 @@
                 "type": "boolean"
               },
               "options": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList33"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList30"
               },
               "question": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatActivityText"
@@ -14125,7 +13854,7 @@
             "additionalProperties": false,
             "properties": {
               "tabs": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList40"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList37"
               }
             },
             "required": [
@@ -14203,7 +13932,7 @@
             "additionalProperties": false,
             "properties": {
               "commands": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList38"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList35"
               }
             },
             "required": [
@@ -14219,7 +13948,7 @@
             "additionalProperties": false,
             "properties": {
               "files": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList39"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList36"
               },
               "truncated": {
                 "type": "boolean"
@@ -14238,7 +13967,7 @@
                 "type": "boolean"
               },
               "messages": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList29"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList26"
               },
               "thread": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatThread"
@@ -14276,16 +14005,16 @@
             "additionalProperties": false,
             "properties": {
               "attachments": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList30"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList27"
               },
               "context": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatRewindContext"
               },
               "restored": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList37"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList34"
               },
               "skipped": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList37"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList34"
               },
               "text": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatMessageContent"
@@ -14318,7 +14047,7 @@
                 ]
               },
               "threads": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList28"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList25"
               }
             },
             "required": [
@@ -14338,7 +14067,7 @@
             "additionalProperties": false,
             "properties": {
               "files": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList36"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList33"
               },
               "undone": {
                 "type": "boolean"
@@ -14370,10 +14099,10 @@
             "additionalProperties": false,
             "properties": {
               "restored": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList37"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList34"
               },
               "skipped": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList37"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList34"
               },
               "thread": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/ChatThread"
@@ -14510,7 +14239,7 @@
                 ]
               },
               "windows": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList42"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList39"
               }
             },
             "required": [
@@ -14524,7 +14253,7 @@
             "additionalProperties": false,
             "properties": {
               "reports": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList41"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList38"
               }
             },
             "required": [
@@ -14957,7 +14686,7 @@
             "additionalProperties": false,
             "properties": {
               "entries": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList15"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList12"
               },
               "nextCursor": {
                 "anyOf": [
@@ -15077,7 +14806,7 @@
                 "$ref": "#/components/schemas/LocalResponse/$defs/EntryId"
               },
               "hunks": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList22"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList19"
               },
               "truncated": {
                 "type": "boolean"
@@ -15096,7 +14825,7 @@
             "additionalProperties": false,
             "properties": {
               "lines": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList23"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList20"
               },
               "newStart": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/DecimalU64"
@@ -15132,7 +14861,7 @@
             "additionalProperties": false,
             "properties": {
               "files": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList21"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList18"
               },
               "nextCursor": {
                 "anyOf": [
@@ -15162,7 +14891,7 @@
             "additionalProperties": false,
             "properties": {
               "commits": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList24"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList21"
               },
               "nextCursor": {
                 "anyOf": [
@@ -15195,7 +14924,7 @@
                 "$ref": "#/components/schemas/LocalResponse/$defs/DisplayText"
               },
               "refs": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList18"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList15"
               },
               "refsStateToken": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/RepoStateToken"
@@ -15204,7 +14933,7 @@
                 "$ref": "#/components/schemas/LocalResponse/$defs/RemoteId"
               },
               "selectors": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList19"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList16"
               }
             },
             "required": [
@@ -15259,7 +14988,7 @@
             "additionalProperties": false,
             "properties": {
               "repositories": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList16"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList13"
               }
             },
             "required": [
@@ -15274,7 +15003,7 @@
                 "$ref": "#/components/schemas/LocalResponse/$defs/DisplayText"
               },
               "remotes": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList17"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList14"
               },
               "repositoryId": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/RepositoryId"
@@ -15339,7 +15068,7 @@
             "additionalProperties": false,
             "properties": {
               "entries": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList20"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList17"
               },
               "head": {
                 "$ref": "#/components/schemas/LocalResponse/$defs/RepoStateToken"
@@ -15543,22 +15272,6 @@
             "type": "string",
             "x-lomi-maxUtf8Bytes": 4096
           },
-          "LocalChatLevelState": {
-            "additionalProperties": false,
-            "properties": {
-              "level": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/ChatLevel"
-              },
-              "workspaceId": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/WorkspaceId"
-              }
-            },
-            "required": [
-              "workspaceId",
-              "level"
-            ],
-            "type": "object"
-          },
           "LocalChatThread": {
             "additionalProperties": false,
             "properties": {
@@ -15595,179 +15308,11 @@
             ],
             "type": "object"
           },
-          "LocalDeviceApproval": {
-            "additionalProperties": false,
-            "properties": {
-              "at": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/DecimalU64"
-              },
-              "circuit": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceText"
-              },
-              "deviceName": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceText"
-              },
-              "fingerprint": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceText"
-              },
-              "reason": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceReason"
-              }
-            },
-            "required": [
-              "circuit",
-              "deviceName",
-              "fingerprint",
-              "reason",
-              "at"
-            ],
-            "type": "object"
-          },
-          "LocalDeviceGrant": {
-            "additionalProperties": false,
-            "properties": {
-              "fingerprint": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceText"
-              },
-              "grantedAt": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/DecimalU64"
-              },
-              "kind": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceText"
-              },
-              "level": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceLevel"
-              },
-              "name": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceText"
-              },
-              "serverConfirmedAt": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/DecimalU64"
-              },
-              "valid": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "name",
-              "kind",
-              "fingerprint",
-              "level",
-              "grantedAt",
-              "serverConfirmedAt",
-              "valid"
-            ],
-            "type": "object"
-          },
-          "LocalDeviceLevel": {
-            "enum": [
-              "read",
-              "control"
-            ],
-            "type": "string"
-          },
-          "LocalDeviceMode": {
-            "oneOf": [
-              {
-                "const": "auto",
-                "description": "New devices get read access at once; control waits for the code.",
-                "type": "string"
-              },
-              {
-                "const": "confirm",
-                "description": "Every new device waits for the owner.",
-                "type": "string"
-              }
-            ]
-          },
-          "LocalDeviceModeState": {
-            "additionalProperties": false,
-            "properties": {
-              "mode": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceMode"
-              }
-            },
-            "required": [
-              "mode"
-            ],
-            "type": "object"
-          },
-          "LocalDeviceNotice": {
-            "additionalProperties": false,
-            "properties": {
-              "deviceName": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceText"
-              },
-              "kind": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceNoticeKind"
-              }
-            },
-            "required": [
-              "kind",
-              "deviceName"
-            ],
-            "type": "object"
-          },
-          "LocalDeviceNoticeKind": {
-            "enum": [
-              "newDevice",
-              "controlRequested",
-              "grantsFull",
-              "rateLimited"
-            ],
-            "type": "string"
-          },
-          "LocalDeviceReason": {
-            "enum": [
-              "newDevice",
-              "control"
-            ],
-            "type": "string"
-          },
-          "LocalDeviceText": {
-            "maxLength": 255,
-            "minLength": 1,
-            "not": {
-              "pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"
-            },
-            "type": "string",
-            "x-lomi-maxUtf8Bytes": 255
-          },
-          "LocalDevices": {
-            "additionalProperties": false,
-            "properties": {
-              "grants": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList9"
-              },
-              "hostFingerprint": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceText"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "mode": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceMode"
-              },
-              "pending": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList10"
-              }
-            },
-            "required": [
-              "mode",
-              "grants",
-              "pending"
-            ],
-            "type": "object"
-          },
           "LocalDirectStatus": {
             "additionalProperties": false,
             "properties": {
               "addresses": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList12"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList9"
               },
               "connections": {
                 "format": "uint16",
@@ -16739,23 +16284,6 @@
                 "additionalProperties": false,
                 "properties": {
                   "type": {
-                    "const": "chatLevel",
-                    "type": "string"
-                  },
-                  "value": {
-                    "$ref": "#/components/schemas/LocalResponse/$defs/LocalChatLevelState"
-                  }
-                },
-                "required": [
-                  "type",
-                  "value"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "type": {
                     "const": "chatThreads",
                     "type": "string"
                   },
@@ -16813,57 +16341,6 @@
                   },
                   "value": {
                     "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList8"
-                  }
-                },
-                "required": [
-                  "type",
-                  "value"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "type": {
-                    "const": "devices",
-                    "type": "string"
-                  },
-                  "value": {
-                    "$ref": "#/components/schemas/LocalResponse/$defs/LocalDevices"
-                  }
-                },
-                "required": [
-                  "type",
-                  "value"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "type": {
-                    "const": "deviceMode",
-                    "type": "string"
-                  },
-                  "value": {
-                    "$ref": "#/components/schemas/LocalResponse/$defs/LocalDeviceModeState"
-                  }
-                },
-                "required": [
-                  "type",
-                  "value"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "type": {
-                    "const": "deviceNotices",
-                    "type": "string"
-                  },
-                  "value": {
-                    "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList11"
                   }
                 },
                 "required": [
@@ -19591,7 +19068,7 @@
                 "$ref": "#/components/schemas/LocalResponse/$defs/CapabilitySet"
               },
               "profiles": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList13"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList10"
               }
             },
             "required": [
@@ -19676,7 +19153,7 @@
             "additionalProperties": false,
             "properties": {
               "entries": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList14"
+                "$ref": "#/components/schemas/LocalResponse/$defs/BoundedList11"
               }
             },
             "required": [

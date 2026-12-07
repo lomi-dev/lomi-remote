@@ -178,10 +178,6 @@ export type LocalCall =
       params: LocalWorkspaceTarget;
     }
   | {
-      method: "chat.level.set";
-      params: LocalChatLevelSet;
-    }
-  | {
       method: "chat.threads";
       params: LocalWorkspaceRead;
     }
@@ -196,34 +192,6 @@ export type LocalCall =
   | {
       method: "chat.audit";
       params: LocalChatAuditRead;
-    }
-  | {
-      method: "devices.list";
-      params: {};
-    }
-  | {
-      method: "devices.approve";
-      params: LocalDeviceApprove;
-    }
-  | {
-      method: "devices.deny";
-      params: LocalDeviceTarget;
-    }
-  | {
-      method: "devices.revoke";
-      params: LocalDeviceRevoke;
-    }
-  | {
-      method: "devices.mode.get";
-      params: {};
-    }
-  | {
-      method: "devices.mode.set";
-      params: LocalDeviceModeState;
-    }
-  | {
-      method: "devices.notices";
-      params: {};
     }
   | {
       method: "pair.status";
@@ -395,15 +363,8 @@ export type LocalShellKind = ("bash" | "zsh" | "fish" | "sh" | "powershell" | "c
 export type HostProfileId = string;
 export type RuntimeId = string;
 export type WorkspaceEpoch = string;
-/**
- * Owner-granted Chat AI level of one workspace. `Off` is the default: nothing
- * chat-related enters the ceiling or the publication.
- */
-export type ChatLevel = "off" | "send" | "edit" | "full";
 export type ChatThreadId = string;
 export type PageLimit = number;
-export type LocalDeviceText = string;
-export type LocalDeviceMode = "auto" | "confirm";
 export type Capability =
   | (
       | "workspace.read"
@@ -946,11 +907,6 @@ export interface WorkspaceContext {
   workspaceEpoch: WorkspaceEpoch;
   workspaceId: WorkspaceId;
 }
-export interface LocalChatLevelSet {
-  level: ChatLevel;
-  operatorIntent: Confirmed;
-  workspaceId: WorkspaceId;
-}
 export interface LocalChatThreadTarget {
   threadId: ChatThreadId;
 }
@@ -960,18 +916,6 @@ export interface LocalChatThreadDelete {
 }
 export interface LocalChatAuditRead {
   limit: PageLimit;
-}
-export interface LocalDeviceApprove {
-  code: LocalDeviceText;
-}
-export interface LocalDeviceTarget {
-  circuit: LocalDeviceText;
-}
-export interface LocalDeviceRevoke {
-  fingerprint: LocalDeviceText;
-}
-export interface LocalDeviceModeState {
-  mode: LocalDeviceMode;
 }
 export interface LocalPairCodeCreate {
   access: PairAccess;

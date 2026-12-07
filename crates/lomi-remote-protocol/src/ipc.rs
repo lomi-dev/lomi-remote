@@ -850,15 +850,6 @@ impl ChatLevel {
         })
     }
 }
-dto!(LocalChatLevelSet {
-    workspace_id: WorkspaceId,
-    level: ChatLevel,
-    operator_intent: Confirmed
-});
-dto!(LocalChatLevelState {
-    workspace_id: WorkspaceId,
-    level: ChatLevel
-});
 dto!(LocalChatThreadTarget {
     thread_id: ChatThreadId
 });
@@ -982,38 +973,6 @@ dto!(LocalStatus {
     runtime_id: RuntimeId,
     sharing: LocalSharing
 });
-local_text!(LocalDeviceText, 255);
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum LocalDeviceMode {
-    /// New devices get read access at once; control waits for the code.
-    Auto,
-    /// Every new device waits for the owner.
-    Confirm,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum LocalDeviceLevel {
-    Read,
-    Control,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum LocalDeviceReason {
-    NewDevice,
-    Control,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum LocalDeviceNoticeKind {
-    NewDevice,
-    ControlRequested,
-    GrantsFull,
-    RateLimited,
-}
-dto!(LocalDeviceModeState {
-    mode: LocalDeviceMode
-});
 dto!(LocalDirectState { enabled: bool });
 // `listening` is true while at least one listener is bound; `addresses` are the private and
 // Tailscale addresses it serves (owner-local only: they never go to the server).
@@ -1023,47 +982,6 @@ dto!(LocalDirectStatus {
     port: Option<u16>,
     addresses: BoundedList<String, 8>,
     connections: u16
-});
-// Hex of the device bundle fingerprint (64 chars).
-dto!(LocalDeviceRevoke {
-    fingerprint: LocalDeviceText
-});
-// Hex of the tunnel circuit (32 chars), as listed in `LocalDeviceApproval`.
-dto!(LocalDeviceTarget {
-    circuit: LocalDeviceText
-});
-// The 6-digit code the DEVICE shows, typed by the owner. The Host never displays its own copy, so
-// approving means reading the code off the device (a relay in the middle makes the two differ).
-dto!(LocalDeviceApprove {
-    code: LocalDeviceText
-});
-dto!(LocalDeviceGrant {
-    name: LocalDeviceText,
-    kind: LocalDeviceText,
-    fingerprint: LocalDeviceText,
-    level: LocalDeviceLevel,
-    granted_at: DecimalU64,
-    server_confirmed_at: DecimalU64,
-    valid: bool
-});
-dto!(LocalDeviceApproval {
-    circuit: LocalDeviceText,
-    device_name: LocalDeviceText,
-    fingerprint: LocalDeviceText,
-    reason: LocalDeviceReason,
-    at: DecimalU64
-});
-// `host_fingerprint`: this Host's key as `lomi_remote_core::tunnel::fingerprint_display` text, for
-// the owner to compare with what a device shows; `None` before the Host identity is ready.
-dto!(LocalDevices {
-    mode: LocalDeviceMode,
-    host_fingerprint: Option<LocalDeviceText>,
-    grants: BoundedList<LocalDeviceGrant, 16>,
-    pending: BoundedList<LocalDeviceApproval, 16>
-});
-dto!(LocalDeviceNotice {
-    kind: LocalDeviceNoticeKind,
-    device_name: LocalDeviceText
 });
 dto!(LocalHostNameSet {
     expected_name: Option<LocalHostName>,
@@ -1439,8 +1357,6 @@ pub enum LocalCall {
     UnshareAuthorized(LocalWorkspaceConsentAuthorized),
     #[serde(rename = "unshare")]
     Unshare(LocalWorkspaceTarget),
-    #[serde(rename = "chat.level.set")]
-    ChatLevelSet(LocalChatLevelSet),
     #[serde(rename = "chat.threads")]
     ChatThreads(LocalWorkspaceRead),
     #[serde(rename = "chat.stop")]
@@ -1449,20 +1365,6 @@ pub enum LocalCall {
     ChatDelete(LocalChatThreadDelete),
     #[serde(rename = "chat.audit")]
     ChatAudit(LocalChatAuditRead),
-    #[serde(rename = "devices.list")]
-    DevicesList {},
-    #[serde(rename = "devices.approve")]
-    DevicesApprove(LocalDeviceApprove),
-    #[serde(rename = "devices.deny")]
-    DevicesDeny(LocalDeviceTarget),
-    #[serde(rename = "devices.revoke")]
-    DevicesRevoke(LocalDeviceRevoke),
-    #[serde(rename = "devices.mode.get")]
-    DevicesModeGet {},
-    #[serde(rename = "devices.mode.set")]
-    DevicesModeSet(LocalDeviceModeState),
-    #[serde(rename = "devices.notices")]
-    DevicesNotices {},
     #[serde(rename = "pair.status")]
     PairStatus {},
     #[serde(rename = "pair.code.create")]
@@ -1547,14 +1449,10 @@ pub enum LocalResult {
     },
     WorkspaceState(Box<WorkspaceState>),
     Removed(WorkspaceId),
-    ChatLevel(LocalChatLevelState),
     ChatThreads(BoundedList<LocalChatThread, 200>),
     ChatThread(LocalChatThread),
     ChatDeleted {},
     ChatAudit(BoundedList<LocalChatAuditLine, 200>),
-    Devices(LocalDevices),
-    DeviceMode(LocalDeviceModeState),
-    DeviceNotices(BoundedList<LocalDeviceNotice, 32>),
     Direct(LocalDirectStatus),
     PairStatus(Box<crate::PairStatus>),
     PairCode(crate::LocalPairCode),
