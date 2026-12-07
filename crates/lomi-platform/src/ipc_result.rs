@@ -103,7 +103,7 @@ pub(crate) fn matches(
         C::ChatAudit(_) => matches!(result, R::ChatAudit(_)),
         C::DirectStatus {} => matches!(result, R::Direct(_)),
         C::DirectSet(p) => matches!(result, R::Direct(s) if p.enabled == s.enabled),
-        C::PairStatus {} | C::PairCodeCancel {} | C::HostEvents {} => {
+        C::PairStatus {} | C::HostEvents {} => {
             matches!(result, R::PairStatus(_))
         }
         C::PairTrust(trust) => matches!(result, R::PairStatus(status)
@@ -113,9 +113,9 @@ pub(crate) fn matches(
         C::PairConfirm(c) => matches!(result, R::PairStatus(status)
             if status.pair.as_ref().is_some_and(|p| p.pair_id == c.pair_id && !p.awaiting_confirm)),
         C::Unpair(_) => matches!(result, R::PairStatus(status) if status.pair.is_none()),
-        C::PairCodeCreate(create) => {
-            matches!(result, R::PairCode(code) if code.access == create.access)
-        }
+        // The redeemed pair waits for the owner's confirmation and already carries its check.
+        C::PairRedeem(_) => matches!(result, R::PairStatus(status)
+            if status.pair.as_ref().is_some_and(|p| p.awaiting_confirm && p.check.is_some())),
         _ => return None,
     })
 }
@@ -132,13 +132,9 @@ mod tests {
         let host = HostId::try_from("c25f73d4-4a06-478a-aef0-85586eaae01f".to_owned()).unwrap();
         let runtime =
             RuntimeId::try_from("664f9f98-8a5c-4ae5-80c1-82c6a5b3d45e".to_owned()).unwrap();
-        let status = LocalResult::PairStatus(Box::new(PairStatus {
-            pair: None,
-            code: None,
-        }));
+        let status = LocalResult::PairStatus(Box::new(PairStatus { pair: None }));
         for call in [
             LocalCall::PairStatus {},
-            LocalCall::PairCodeCancel {},
             LocalCall::HostEvents {},
             LocalCall::Unpair(ipc::LocalOperatorIntent {
                 operator_intent: Confirmed::Confirmed,
@@ -160,25 +156,27 @@ mod tests {
             Some(false)
         );
         let work = PairAccess::preset(AccessPreset::Work).unwrap();
-        let create = |access: &PairAccess| {
-            LocalCall::PairCodeCreate(lomi_remote_protocol::LocalPairCodeCreate {
-                access: access.clone(),
-                name: "woro-server".to_owned().try_into().unwrap(),
-                device: None,
-                operator_intent: Confirmed::Confirmed,
-            })
-        };
-        let code = LocalResult::PairCode(lomi_remote_protocol::LocalPairCode {
+        let redeem = LocalCall::PairRedeem(lomi_remote_protocol::LocalPairRedeem {
             code: "ABCDEFGH".to_owned().try_into().unwrap(),
-            expires_at: lomi_remote_protocol::DecimalU64(1),
-            access: work.clone(),
+            access: work,
+            name: "woro-server".to_owned().try_into().unwrap(),
+            device: None,
+            operator_intent: Confirmed::Confirmed,
         });
-        assert_eq!(matches(&create(&work), &code, host, runtime), Some(true));
-        let full = PairAccess::preset(AccessPreset::Full).unwrap();
         assert_eq!(
-            matches(&create(&full), &code, host, runtime),
+            matches(&redeem, &status, host, runtime),
             Some(false),
-            "a code for other access than asked"
+            "a redeem answered without a pair"
         );
+        let pending: PairStatus = serde_json::from_str(
+            r#"{"pair": {"pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60", "epoch": "1",
+            "me": {"slot": 1, "kind": "host", "name": "woro-server", "lastSeenAt": null},
+            "partner": {"slot": 2, "kind": "mobile", "name": "iPhone", "lastSeenAt": null},
+            "outgoing": null, "incoming": null, "partnerDeviceFingerprint": null,
+            "partnerHostFingerprint": null, "check": "QS0TWNFM", "awaitingConfirm": true}}"#,
+        )
+        .unwrap();
+        let pending = LocalResult::PairStatus(Box::new(pending));
+        assert_eq!(matches(&redeem, &pending, host, runtime), Some(true));
     }
 }

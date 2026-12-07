@@ -213,11 +213,11 @@ impl BudgetDataTransport<'_> {
             bound.publication(host, request, access)
         })
     }
-    pub fn pair_code_create(
+    pub fn pair_redeem(
         &self,
-        request: &PairCodeCreateParams,
+        request: &PairRedeemParams,
         access: &HostAccessCredential,
-    ) -> Result<PairCodeCreateResult> {
+    ) -> Result<PairRedeemResult> {
         budget::run(self.deadline, self.check, |state| {
             let bound = DataTransport {
                 agent: self.inner.pooled.clone(),
@@ -225,18 +225,7 @@ impl BudgetDataTransport<'_> {
                 budget: Some(state),
                 origin: RemoteApiOrigin(self.inner.origin.0.clone()),
             };
-            bound.pair_code_create(request, access)
-        })
-    }
-    pub fn pair_code_cancel(&self, access: &HostAccessCredential) -> Result<PairCodeCancelResult> {
-        budget::run(self.deadline, self.check, |state| {
-            let bound = DataTransport {
-                agent: self.inner.pooled.clone(),
-                pooled: self.inner.pooled.clone(),
-                budget: Some(state),
-                origin: RemoteApiOrigin(self.inner.origin.0.clone()),
-            };
-            bound.pair_code_cancel(access)
+            bound.pair_redeem(request, access)
         })
     }
     pub fn pair_get(&self, access: &HostAccessCredential) -> Result<PairGetResult> {

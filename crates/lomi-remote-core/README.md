@@ -223,20 +223,30 @@ partnerKind, hostId, hostFingerprint}`; Hosts each with `pinMismatch`, `pinFinge
 `pendingFingerprint`, and `access` = `{preset, capabilities}` when known), `wipe` (returns `{pair}` for the next
 `directory.new`), `seal`.
 
-Pairing (`docs/specs/pairing.md`, `src/directory.rs`). The directory lists **only the pair partner's Host** and
-pins its key **only from a pairing MAC**, never from the server:
+Pairing (`docs/specs/pairing.md`, `src/directory.rs`). This device is the **viewer**: it shows the code and the
+sharer redeems it. The directory lists **only the pair partner's Host** and pins its key **only from a pairing
+MAC**, never from the server:
 
-* `pair.parseCode {input}` (stateless): a typed code (case, `-`, spaces, `O/I/L` mix-ups) or any of the three
-  links (`https://remote.lomi.dev/pair#…`, `lomi://pair?code=…`, `https://mobile.lomi.dev/pair#…`) →
-  `{code, display}`; error `invalidCode`.
-* `pair.prepare {code, accountId, deviceFingerprint, redeemerHostFingerprint?}` (stateless) → `{lookup,
-  deviceProof}` (hex) for `POST /remote/pair/redeem`. `accountId` is the account UUID; `redeemerHostFingerprint`
-  only on a desktop with an embedded Host.
-* `directory.applyPairRedeem {code, deviceFingerprint, redeemerHostFingerprint?}` + payload = the redeem 200
-  body: verifies `hostProof` (constant time), the Host bundle (signature, account, Host id, equal to the
-  creator's recorded key) and that the server recorded this device's keys; then pins the creator's Host and
-  stores the pair. Returns `{check, display}` (D4 value to show). Error `proofMismatch`: nothing changed; call
-  `DELETE /remote/pair` and ask for a new code.
+* `pair.parseCode {input}` (stateless): a typed code (case, `-`, spaces, `O/I/L` mix-ups) → `{code, display}`;
+  error `invalidCode`.
+* `pair.prepare {code, accountId, deviceFingerprint, viewerHostFingerprint?}` (stateless) → `{lookup,
+  deviceProof}` (hex): the derivation of `directory.pairCodeNew`, exposed for the shared vectors.
+* `directory.pairCodeNew {deviceFingerprint, viewerHostFingerprint?, nowMs}` → `{code, display, lookup,
+  deviceProof, expiresAt}` (`expiresAt`: decimal Unix ms string, `nowMs` + 10 minutes). Generates a code from the
+  OS CSPRNG and holds it in memory (never in `seal`); a new call replaces it. The platform sends `POST
+  /remote/pair/codes {lookup, deviceProof, name, hostId}` (Device auth); when that fails it calls
+  `directory.pairCodeCancel`. `viewerHostFingerprint` only on a desktop with an embedded Host.
+* `directory.pairCodeCancel` → `{cancelled}`; wipes the code, and when `cancelled` is true the platform sends
+  `DELETE /remote/pair/codes`.
+* `directory.pairCodeState {nowMs}` → `{open: false}` or `{open: true, code, display, expiresAt}`; an expired
+  code is wiped.
+* `directory.applyPairCreated {data, nowMs}` (`data` = the `pair.created` device-feed event): verifies
+  `hostProof` over the sharer's fingerprints with the held code, pins the sharer's Host, wipes the code and
+  returns `{pairId, epoch, check, display, partnerName, partnerKind, hostId, hostFingerprint,
+  partnerDeviceFingerprint}` (hex; the device key is 64 zeros for a CLI sharer; a desktop viewer passes both to
+  its own Host with `pair.trust`). Error `proofMismatch` (also without a held or with an expired code, and for a
+  malformed event; the code is used up): nothing is adopted; call `DELETE /remote/pair` and ask for a new code.
+  A repeated event for the adopted pair changes nothing. `applyEvent` ignores `pair.created`.
 * `directory.trustPair {pairId, epoch, hostFingerprint?, check?}` (desktop only): the pair as the desktop's own
   Host verified it (`PairView` from `pair.changed` over local IPC). The partner Host id is learned from the
   first server entry reporting that key. Within one pair a known key is never dropped.
@@ -248,8 +258,7 @@ pins its key **only from a pairing MAC**, never from the server:
 * Access: the session's `preset` + `capabilities` per Host, and the Host's `access.changed` on the `directory`
   stream (`directory.applyHostDirectory`, `{changed: true}`) update `hosts[].access` without touching the
   tunnel. The blob keeps the pair and access (optional keys, no version bump; pre-pairing `pins` are ignored).
-* Secret args: the code travels in `args` of `pair.parseCode`, `pair.prepare` and `directory.applyPairRedeem`;
-  the core wipes its copies (the WASM `call` takes `args` by value) and the JS wrapper wipes the encoded args.
+* Secret args: the code travels in `args` of `pair.parseCode` and `pair.prepare`; the core wipes its copies (the WASM `call` takes `args` by value) and the JS wrapper wipes the encoded args.
 
 Device identity (stateless, handle 0; the core has no RNG, so the platform supplies the seed bytes).
 `accountId` and `deviceId` are 32 hex chars. The seed blob is the 97-byte `tunnel.new` payload and goes to the

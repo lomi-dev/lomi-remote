@@ -1,20 +1,13 @@
-//! `lomiremote pair|access|unpair` (pairing.md §10, E1C): connect one phone, browser or desktop to
-//! this computer with a one-time code, over the Host's owner-local `pair.*` calls. There is no
-//! command to type a code: the CLI cannot view.
+//! `lomiremote pair|access|unpair` (pairing.md §10): this computer shares with one phone,
+//! browser or desktop. The other device shows a code; `pair <CODE> --access ...` redeems it over
+//! the Host's owner-local `pair.*` calls and the owner confirms the check value.
 use lomi_remote_protocol::{
-    AccessPreset, DeviceDisplayName, LocalHostEvent, LocalPairAccessSet, LocalPairCode,
-    LocalPairCodeCreate, LocalPairConfirm, PairAccess, PairCode, PairStatus,
-    ipc::{LocalCall, LocalOperatorIntent, LocalResult, LocalStreamEvent},
+    AccessPreset, DeviceDisplayName, LocalPairAccessSet, LocalPairConfirm, LocalPairRedeem,
+    PairAccess, PairCode, PairStatus,
+    ipc::{LocalCall, LocalOperatorIntent, LocalResult},
     rpc::Confirmed,
 };
-use std::{fmt::Write as _, time::Duration};
-
-pub const PAIR_URL: &str = "https://remote.lomi.dev/pair#";
-
-/// The link the QR code and the "open this" line carry (pairing.md §5.2).
-pub fn pair_link(code: &PairCode) -> String {
-    format!("{PAIR_URL}{}", code.as_str())
-}
+use std::fmt::Write as _;
 
 /// `gethostname()` without `.local`, lowercase, valid as a device name (1-40 characters).
 pub fn device_name() -> DeviceDisplayName {
@@ -30,8 +23,9 @@ fn name_from(host: &str) -> DeviceDisplayName {
         .expect("fixed fallback device name is valid")
 }
 
-pub fn create_call(preset: AccessPreset) -> LocalCall {
-    LocalCall::PairCodeCreate(LocalPairCodeCreate {
+pub fn redeem_call(code: PairCode, preset: AccessPreset) -> LocalCall {
+    LocalCall::PairRedeem(LocalPairRedeem {
+        code,
         access: PairAccess::preset(preset).expect("named presets have capabilities"),
         name: device_name(),
         device: None,
@@ -117,68 +111,22 @@ pub fn render(status: &PairStatus) -> String {
     out
 }
 
-/// A QR code as Unicode half blocks, two modules per character row. Light modules are the filled
-/// ones (as `qrencode -t UTF8` does) so a light quiet zone surrounds the code on a dark terminal.
-pub fn qr_lines(text: &str) -> Vec<String> {
-    use qrcodegen::{QrCode, QrCodeEcc};
-    let Ok(qr) = QrCode::encode_text(text, QrCodeEcc::Low) else {
-        return Vec::new();
-    };
-    const BORDER: i32 = 2;
-    let (lo, hi) = (-BORDER, qr.size() + BORDER);
-    let dark = |x: i32, y: i32| y < qr.size() && qr.get_module(x, y);
-    (lo..hi)
-        .step_by(2)
-        .map(|y| {
-            (lo..hi)
-                .map(|x| match (dark(x, y), dark(x, y + 1)) {
-                    (true, true) => ' ',
-                    (true, false) => '▄',
-                    (false, true) => '▀',
-                    (false, false) => '█',
-                })
-                .collect()
-        })
-        .collect()
-}
-
-pub fn countdown(expires_at_ms: u64, now_ms: u64) -> String {
-    let left = expires_at_ms.saturating_sub(now_ms) / 1000;
-    format!("{}:{:02}", left / 60, left % 60)
-}
-pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Outcome {
-    Waiting,
-    Connected(String),
-    /// Expired or cancelled: neither a pair nor an open code.
-    Ended,
-}
-pub fn outcome(status: &PairStatus) -> Outcome {
-    match (&status.pair, &status.code) {
-        (Some(p), _) => {
-            let mut text = format!(
-                "Connected: {} ↔ {}",
-                label(p.me.name.as_str()),
-                label(p.partner.name.as_str())
-            );
-            if let Some(check) = &p.check {
-                let _ = write!(
-                    text,
-                    "\nCheck value: {} (the other device shows the same)",
-                    check_text(check.as_str())
-                );
-            }
-            Outcome::Connected(text)
-        }
-        (None, Some(_)) => Outcome::Waiting,
-        (None, None) => Outcome::Ended,
+/// "Connected: me ↔ partner" and the check value, once the pair exists.
+pub fn connected(status: &PairStatus) -> Option<String> {
+    let p = status.pair.as_ref()?;
+    let mut text = format!(
+        "Connected: {} ↔ {}",
+        label(p.me.name.as_str()),
+        label(p.partner.name.as_str())
+    );
+    if let Some(check) = &p.check {
+        let _ = write!(
+            text,
+            "\nCheck value: {} (the other device shows the same)",
+            check_text(check.as_str())
+        );
     }
+    Some(text)
 }
 
 pub enum CallError {
@@ -188,8 +136,6 @@ pub enum CallError {
 /// One connection to the Host: requests and, after `host.events`, its events.
 pub trait Link {
     fn call(&mut self, call: LocalCall) -> Result<LocalResult, CallError>;
-    /// Waits up to `timeout` for the next Host event.
-    fn event(&mut self, timeout: Duration) -> Result<Option<PairStatus>, u8>;
 }
 
 #[cfg(any(unix, windows))]
@@ -222,19 +168,6 @@ mod link {
                 }
             }
         }
-        fn event(&mut self, timeout: Duration) -> Result<Option<PairStatus>, u8> {
-            match self.0.next_event(timeout) {
-                Ok(Some(LocalStreamEvent::Host(LocalHostEvent::PairChanged(status)))) => {
-                    Ok(Some(*status))
-                }
-                Ok(_) => Ok(None),
-                Err(error) => {
-                    let failure = Failure::connect(error);
-                    eprintln!("{}", failure.code);
-                    Err(failure.exit)
-                }
-            }
-        }
     }
 
     pub fn connect(profile: &std::path::Path) -> Result<Client, u8> {
@@ -250,30 +183,6 @@ mod link {
     }
 }
 
-/// Puts the terminal in raw mode so Ctrl-C arrives as a key and can cancel the code first.
-struct Raw(bool);
-impl Raw {
-    fn new() -> Self {
-        use std::io::IsTerminal;
-        Self(std::io::stdin().is_terminal() && crossterm::terminal::enable_raw_mode().is_ok())
-    }
-    fn cancelled(&self) -> bool {
-        use crossterm::event::{Event, KeyCode, KeyModifiers, poll, read};
-        self.0
-            && poll(Duration::ZERO).unwrap_or(false)
-            && matches!(read(), Ok(Event::Key(k))
-                if k.code == KeyCode::Esc
-                    || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL)))
-    }
-}
-impl Drop for Raw {
-    fn drop(&mut self) {
-        if self.0 {
-            let _ = crossterm::terminal::disable_raw_mode();
-        }
-    }
-}
-
 #[cfg(any(unix, windows))]
 pub fn run(profile: &std::path::Path, args: &clap::ArgMatches) -> u8 {
     let json = args.get_flag("json");
@@ -283,12 +192,17 @@ pub fn run(profile: &std::path::Path, args: &clap::ArgMatches) -> u8 {
             Err(exit) => exit,
         };
     }
-    let preset = args
-        .get_one::<String>("access")
-        .and_then(|a| preset_of(a))
-        .unwrap_or(AccessPreset::Work);
+    // clap requires both unless `--confirm`.
+    let (Some(code), Some(preset)) = (
+        args.get_one::<String>("code")
+            .and_then(|c| lomi_remote_crypto::pairing::parse_code(c)),
+        args.get_one::<String>("access").and_then(|a| preset_of(a)),
+    ) else {
+        eprintln!("The code is not valid: it has 8 letters and digits, like K7Q4-M2XD");
+        return 2;
+    };
     match link::connect(profile) {
-        Ok(mut client) => pair(&mut client, preset, json, &mut ask_same_code),
+        Ok(mut client) => pair(&mut client, code, preset, json, &mut ask_same_code),
         Err(exit) => exit,
     }
 }
@@ -338,22 +252,18 @@ fn confirm_with(link: &mut dyn Link, pair_id: lomi_remote_protocol::PairId) -> u
     }
 }
 
-/// Shows a code and waits for the partner, then asks the owner to compare the check value
-/// (`ask` answers `None` without a terminal: the pair stays pending). Exit: 0 connected (and
-/// confirmed, or left pending), 7 conflict, expired, cancelled by the Host or codes differ, 130
-/// cancelled with Ctrl-C.
+/// Redeems the other device's code and asks the owner to compare the check value (`ask`
+/// answers `None` without a terminal: the pair stays pending). Exit: 0 connected (and confirmed,
+/// or left pending), 2 the code did not match, 7 conflict or codes differ.
 pub fn pair(
     link: &mut dyn Link,
+    code: PairCode,
     preset: AccessPreset,
     json: bool,
     ask: &mut dyn FnMut() -> Option<bool>,
 ) -> u8 {
-    // Subscribe first so no change between the code and the first event is missed.
-    if let Err(CallError::Exit(exit)) = link.call(LocalCall::HostEvents {}) {
-        return exit;
-    }
-    let code = match link.call(create_call(preset)) {
-        Ok(LocalResult::PairCode(code)) => code,
+    let status = match link.call(redeem_call(code, preset)) {
+        Ok(LocalResult::PairStatus(status)) => *status,
         Ok(_) => {
             eprintln!("UNEXPECTED_LOCAL_RESPONSE");
             return 6;
@@ -362,138 +272,58 @@ pub fn pair(
             eprintln!("This account already has a paired device; run `lomiremote unpair` first");
             return 7;
         }
+        Err(CallError::Exit(2)) => {
+            eprintln!("The code did not match or has expired. Ask the other device for a new one.");
+            return 2;
+        }
         Err(CallError::Exit(exit)) => return exit,
     };
-    show(&code, json);
-    let expires = code.expires_at.0;
-    let raw = Raw::new();
-    let tty = raw.0;
-    let mut last = String::new();
-    let end = loop {
-        if raw.cancelled() {
-            let _ = link.call(LocalCall::PairCodeCancel {});
-            break Err(130);
-        }
-        let status = match link.event(Duration::from_millis(250)) {
-            Ok(status) => status,
-            Err(exit) => break Err(exit),
-        };
-        let status = match status {
-            Some(status) => Some(status),
-            // A missed expiry event must not leave the command waiting for ever.
-            None if now_ms() >= expires => match link.call(LocalCall::PairStatus {}) {
-                Ok(LocalResult::PairStatus(status)) => Some(*status),
-                _ => None,
-            },
-            None => None,
-        };
-        match status.as_ref().map(outcome) {
-            Some(Outcome::Connected(text)) => {
-                break Ok((text, status.unwrap()));
-            }
-            Some(Outcome::Ended) => break Err(7),
-            _ => {}
-        }
-        if !json && tty {
-            let line = format!(
-                "Expires in {}  (Ctrl-C cancels)",
-                countdown(expires, now_ms())
-            );
-            if line != last {
-                print!("\r{line}\x1b[K");
-                let _ = std::io::Write::flush(&mut std::io::stdout());
-                last = line;
-            }
-        }
-    };
-    drop(raw);
-    if tty {
-        println!("\r\x1b[K");
-    }
-    match end {
-        Ok((text, status)) => {
-            if json {
-                let _ = serde_json::to_writer(
-                    std::io::stdout().lock(),
-                    &LocalResult::PairStatus(Box::new(status.clone())),
-                );
-                println!();
-            } else {
-                println!("{text}");
-            }
-            let Some(id) = status
-                .pair
-                .as_ref()
-                .filter(|p| p.awaiting_confirm)
-                .map(|p| p.pair_id)
-            else {
-                return 0;
-            };
-            match if json { None } else { ask() } {
-                Some(true) => confirm_with(link, id),
-                Some(false) => {
-                    let intent = LocalOperatorIntent {
-                        operator_intent: Confirmed::Confirmed,
-                    };
-                    match link.call(LocalCall::Unpair(intent)) {
-                        Ok(_) => {
-                            eprintln!("Disconnected: the codes differ.");
-                            7
-                        }
-                        Err(CallError::Exit(exit)) => exit,
-                        Err(CallError::Conflict) => 7,
-                    }
-                }
-                None => {
-                    println!(
-                        "Waiting for your confirmation. Compare the check value on both devices, then run `lomiremote pair --confirm` (or `lomiremote unpair --confirm`). The pair dissolves after 10 minutes."
-                    );
-                    0
-                }
-            }
-        }
-        Err(130) => {
-            eprintln!("Cancelled; the code no longer works.");
-            130
-        }
-        Err(7) => {
-            eprintln!("The code expired or was cancelled. Run `lomiremote pair` for a new one.");
-            7
-        }
-        Err(exit) => exit,
-    }
-}
-
-fn show(code: &LocalPairCode, json: bool) {
     if json {
         let _ = serde_json::to_writer(
             std::io::stdout().lock(),
-            &serde_json::json!({"version": 1, "code": code.code.as_str(),
-                "link": pair_link(&code.code), "expiresAt": code.expires_at}),
+            &LocalResult::PairStatus(Box::new(status.clone())),
         );
         println!();
-        return;
+    } else if let Some(text) = connected(&status) {
+        println!("{text}");
     }
-    let link = pair_link(&code.code);
-    println!(
-        "Code: {}\nOpen on the other device: {link}\nOr scan:\n",
-        code.code.display()
-    );
-    for line in qr_lines(&link) {
-        println!("{line}");
+    let Some(id) = status
+        .pair
+        .as_ref()
+        .filter(|p| p.awaiting_confirm)
+        .map(|p| p.pair_id)
+    else {
+        return 0;
+    };
+    match if json { None } else { ask() } {
+        Some(true) => confirm_with(link, id),
+        Some(false) => {
+            let intent = LocalOperatorIntent {
+                operator_intent: Confirmed::Confirmed,
+            };
+            match link.call(LocalCall::Unpair(intent)) {
+                Ok(_) => {
+                    eprintln!("Disconnected: the codes differ.");
+                    7
+                }
+                Err(CallError::Exit(exit)) => exit,
+                Err(CallError::Conflict) => 7,
+            }
+        }
+        None => {
+            println!(
+                "Waiting for your confirmation. Compare the check value on both devices, then run `lomiremote pair --confirm` (or `lomiremote unpair --confirm`). The pair dissolves after 10 minutes."
+            );
+            0
+        }
     }
-    println!(
-        "\nAccess for the other device: {}\n",
-        access_line(&Some(code.access.clone()))
-    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cli;
-    use lomi_remote_protocol::{DecimalU64, PairPeer, PairSlot, PairView};
-    use std::collections::VecDeque;
+    use lomi_remote_protocol::{PairPeer, PairView};
 
     fn code() -> PairCode {
         PairCode::try_from("K7Q4M2XD".to_owned()).unwrap()
@@ -504,38 +334,21 @@ mod tests {
         ))
         .unwrap()
     }
-    fn status(pair: bool, open_code: bool) -> PairStatus {
-        let _ = PairSlot::CREATOR;
+    fn status(pair: bool, awaiting: bool) -> PairStatus {
         PairStatus {
             pair: pair.then(|| {
                 serde_json::from_value::<PairView>(serde_json::json!({
                     "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60", "epoch": "2",
                     "me": peer(1, "host", "woro-server"),
                     "partner": peer(2, "mobile", "iPhone"),
-                    "outgoing": PairAccess::preset(AccessPreset::Work),
+                    "outgoing": if awaiting { None } else { PairAccess::preset(AccessPreset::Work) },
                     "incoming": null,
                     "partnerDeviceFingerprint": null, "partnerHostFingerprint": null,
-                    "check": "QS0TWNFM", "awaitingConfirm": false
+                    "check": "QS0TWNFM", "awaitingConfirm": awaiting
                 }))
                 .unwrap()
             }),
-            code: open_code.then(|| LocalPairCode {
-                code: code(),
-                expires_at: DecimalU64(u64::MAX),
-                access: PairAccess::preset(AccessPreset::Work).unwrap(),
-            }),
         }
-    }
-
-    #[test]
-    fn qr_is_square_nonempty_and_deterministic() {
-        let a = qr_lines(&pair_link(&code()));
-        assert!(!a.is_empty());
-        assert_eq!(a, qr_lines(&pair_link(&code())));
-        let width = a[0].chars().count();
-        assert!(a.iter().all(|l| l.chars().count() == width));
-        // Two modules per row; the quiet zone makes the symbol square in modules.
-        assert!((a.len() * 2).abs_diff(width) <= 1);
     }
 
     #[test]
@@ -557,8 +370,9 @@ mod tests {
         ));
         assert!(access_set_call("custom").is_none());
         assert!(matches!(
-            create_call(AccessPreset::Full),
-            LocalCall::PairCodeCreate(c) if c.device.is_none() && c.access.kind() == AccessPreset::Full
+            redeem_call(code(), AccessPreset::Full),
+            LocalCall::PairRedeem(c) if c.device.is_none() && c.access.kind() == AccessPreset::Full
+                && c.code.as_str() == "K7Q4M2XD"
         ));
     }
 
@@ -566,8 +380,8 @@ mod tests {
     fn commands_parse_and_removed_ones_are_gone() {
         let parse = |a: &[&str]| cli::command().try_get_matches_from([&["lomiremote"], a].concat());
         for ok in [
-            &["pair"][..],
-            &["pair", "--access", "full"],
+            &["pair", "K7Q4-M2XD", "--access", "full"][..],
+            &["pair", "k7q4m2xd", "--access", "view", "--json"],
             &["pair", "--confirm"],
             &["access"],
             &["access", "set", "off"],
@@ -576,7 +390,10 @@ mod tests {
             assert!(parse(ok).is_ok(), "{ok:?}");
         }
         for bad in [
-            &["pair", "--access", "off"][..],
+            &["pair"][..],
+            &["pair", "K7Q4-M2XD"],
+            &["pair", "--access", "work"],
+            &["pair", "K7Q4-M2XD", "--access", "off"],
             &["access", "set", "custom"],
             &["devices", "list"],
             &["workspace", "share", "x"],
@@ -590,112 +407,100 @@ mod tests {
     }
 
     #[test]
-    fn status_text_and_outcomes() {
+    fn status_text_and_connected_line() {
         assert_eq!(render(&status(false, false)), "Not paired\n");
         let text = render(&status(true, false));
         assert!(text.contains("Paired with: iPhone (mobile)") && text.contains("work ("));
         assert!(text.contains("It shares with you: off") && text.contains("QS0T-WNFM"));
-        assert_eq!(outcome(&status(false, true)), Outcome::Waiting);
-        assert_eq!(outcome(&status(false, false)), Outcome::Ended);
-        assert!(matches!(outcome(&status(true, false)),
-            Outcome::Connected(t) if t.starts_with("Connected: woro-server ↔ iPhone") && t.contains("QS0T-WNFM")));
-        assert_eq!(countdown(61_000, 0), "1:01");
+        assert!(connected(&status(false, false)).is_none());
+        assert!(connected(&status(true, true)).is_some_and(|t| {
+            t.starts_with("Connected: woro-server ↔ iPhone") && t.contains("QS0T-WNFM")
+        }));
     }
 
     struct Fake {
         calls: Vec<LocalCall>,
-        create: Result<LocalResult, u8>,
-        events: VecDeque<PairStatus>,
+        redeem: Result<LocalResult, CallError>,
     }
     impl Link for Fake {
         fn call(&mut self, call: LocalCall) -> Result<LocalResult, CallError> {
             self.calls.push(call.clone());
             match call {
-                LocalCall::PairCodeCreate(_) => self.create.clone().map_err(|e| {
-                    if e == 7 {
-                        CallError::Conflict
-                    } else {
-                        CallError::Exit(e)
-                    }
-                }),
+                LocalCall::PairRedeem(_) => match &self.redeem {
+                    Ok(r) => Ok(r.clone()),
+                    Err(CallError::Conflict) => Err(CallError::Conflict),
+                    Err(CallError::Exit(e)) => Err(CallError::Exit(*e)),
+                },
                 _ => Ok(LocalResult::PairStatus(Box::new(status(false, false)))),
             }
         }
-        fn event(&mut self, _: Duration) -> Result<Option<PairStatus>, u8> {
-            Ok(self.events.pop_front())
-        }
     }
-    fn fake(create: Result<LocalResult, u8>, events: Vec<PairStatus>) -> Fake {
+    fn fake(awaiting: bool) -> Fake {
         Fake {
             calls: Vec::new(),
-            create,
-            events: events.into(),
+            redeem: Ok(LocalResult::PairStatus(Box::new(status(true, awaiting)))),
         }
     }
-    fn created() -> Result<LocalResult, u8> {
-        Ok(LocalResult::PairCode(status(false, true).code.unwrap()))
-    }
-
-    #[test]
-    fn pair_waits_then_ends_on_connect_expiry_or_conflict() {
-        let mut ok = fake(created(), vec![status(false, true), status(true, false)]);
-        assert_eq!(pair(&mut ok, AccessPreset::Work, true, &mut || None), 0);
-        assert!(matches!(ok.calls[0], LocalCall::HostEvents {}));
-        assert!(matches!(ok.calls[1], LocalCall::PairCodeCreate(_)));
-        let mut expired = fake(created(), vec![status(false, true), status(false, false)]);
-        assert_eq!(
-            pair(&mut expired, AccessPreset::Work, true, &mut || None),
-            7
-        );
-        let mut conflict = fake(Err(7), vec![]);
-        assert_eq!(
-            pair(&mut conflict, AccessPreset::Work, true, &mut || None),
-            7
-        );
-        assert_eq!(conflict.calls.len(), 2);
-    }
-
-    fn awaiting() -> PairStatus {
-        let mut s = status(true, false);
-        s.pair.as_mut().unwrap().awaiting_confirm = true;
-        s
+    fn sent(c: &Fake, f: impl Fn(&LocalCall) -> bool) -> bool {
+        c.calls.iter().any(f)
     }
 
     #[test]
     fn the_owner_confirms_or_the_pair_is_dropped() {
-        let confirmed = |c: &Fake| {
-            c.calls
-                .iter()
-                .any(|c| matches!(c, LocalCall::PairConfirm(_)))
-        };
-        let unpaired = |c: &Fake| c.calls.iter().any(|c| matches!(c, LocalCall::Unpair(_)));
-        let mut yes = fake(created(), vec![awaiting()]);
+        let confirmed = |c: &Fake| sent(c, |c| matches!(c, LocalCall::PairConfirm(_)));
+        let unpaired = |c: &Fake| sent(c, |c| matches!(c, LocalCall::Unpair(_)));
+        let mut yes = fake(true);
         assert_eq!(
-            pair(&mut yes, AccessPreset::Work, false, &mut || Some(true)),
+            pair(&mut yes, code(), AccessPreset::Work, false, &mut || Some(
+                true
+            )),
             0
         );
+        assert!(matches!(yes.calls[0], LocalCall::PairRedeem(_)));
         assert!(confirmed(&yes) && !unpaired(&yes));
-        let mut no = fake(created(), vec![awaiting()]);
+        let mut no = fake(true);
         assert_eq!(
-            pair(&mut no, AccessPreset::Work, false, &mut || Some(false)),
+            pair(&mut no, code(), AccessPreset::Work, false, &mut || Some(
+                false
+            )),
             7
         );
         assert!(unpaired(&no) && !confirmed(&no));
-        // No terminal: left pending, nothing sent.
-        let mut quiet = fake(created(), vec![awaiting()]);
-        assert_eq!(pair(&mut quiet, AccessPreset::Work, false, &mut || None), 0);
+        // No terminal, or `--json`: left pending, nothing sent.
+        let mut quiet = fake(true);
+        assert_eq!(
+            pair(&mut quiet, code(), AccessPreset::Work, false, &mut || None),
+            0
+        );
         assert!(!confirmed(&quiet) && !unpaired(&quiet));
+        let mut json = fake(true);
+        assert_eq!(
+            pair(&mut json, code(), AccessPreset::Work, true, &mut || Some(
+                true
+            )),
+            0
+        );
+        assert!(!confirmed(&json) && !unpaired(&json));
+    }
+
+    #[test]
+    fn refusals_end_the_command_with_their_exit_code() {
+        let run = |redeem| {
+            let mut c = Fake {
+                calls: Vec::new(),
+                redeem,
+            };
+            pair(&mut c, code(), AccessPreset::Work, true, &mut || None)
+        };
+        assert_eq!(run(Err(CallError::Conflict)), 7);
+        assert_eq!(run(Err(CallError::Exit(2))), 2, "wrong or expired code");
+        assert_eq!(run(Err(CallError::Exit(4))), 4, "server unreachable");
     }
 
     #[test]
     fn pair_confirm_needs_a_pending_pair() {
-        let mut none = fake(created(), vec![]);
+        let mut none = fake(false);
         assert_eq!(confirm_pending(&mut none), 7, "status() has no pair");
-        assert!(
-            !none
-                .calls
-                .iter()
-                .any(|c| matches!(c, LocalCall::PairConfirm(_)))
-        );
+        assert!(!sent(&none, |c| matches!(c, LocalCall::PairConfirm(_))));
     }
 }

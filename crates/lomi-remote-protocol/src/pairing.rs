@@ -8,7 +8,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// A pairing code lives 10 minutes on the sharing Host and on the server.
+/// A pairing code lives 10 minutes on the viewing device and on the server.
 pub const PAIR_CODE_TTL_MS: u64 = 600_000;
 /// Canonical code: 8 Crockford base32 symbols (40 bits), uppercase, no separator.
 pub const PAIR_CODE_LEN: usize = 8;
@@ -243,9 +243,9 @@ impl PairAccess {
 
 bounded_number!(PairSlot, 1, 2);
 impl PairSlot {
-    /// Slot 1 created the code (it shares), slot 2 redeemed it.
-    pub const CREATOR: Self = Self(1);
-    pub const REDEEMER: Self = Self(2);
+    /// Slot 1 shares (it redeems the code), slot 2 views (it created the code).
+    pub const SHARER: Self = Self(1);
+    pub const VIEWER: Self = Self(2);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -264,9 +264,10 @@ impl PairMemberKind {
     pub fn can_view(self) -> bool {
         !matches!(self, Self::Host)
     }
-    /// The code is always shown by a sharing device and typed on a viewing one (D1).
+    /// The code is always shown by a viewing device (`creator`) and typed on a sharing one
+    /// (`redeemer`).
     pub fn may_pair(creator: Self, redeemer: Self) -> bool {
-        creator.can_share() && redeemer.can_view()
+        creator.can_view() && redeemer.can_share()
     }
 }
 
@@ -287,9 +288,10 @@ pub enum PairRevokedBy {
 
 dto!(PairCodeCreateParams {
     lookup: PairLookupHex,
-    host_proof: PairProofHex,
+    device_proof: PairProofHex,
     name: DeviceDisplayName,
-    creator_device_id: Option<DeviceId>
+    // Only a desktop viewer with an embedded Host identity.
+    host_id: Option<HostId>
 });
 dto!(PairCodeCreateResult {
     expires_at: DecimalU64
@@ -297,9 +299,10 @@ dto!(PairCodeCreateResult {
 dto!(PairCodeCancelResult { cancelled: bool });
 dto!(PairRedeemParams {
     lookup: PairLookupHex,
-    device_proof: PairProofHex,
+    host_proof: PairProofHex,
     name: DeviceDisplayName,
-    host_id: Option<HostId>
+    // The sharer desktop's own `remote_device`; None on the CLI.
+    device_id: Option<DeviceId>
 });
 dto!(PairMemberRecord {
     slot: PairSlot,
@@ -328,9 +331,7 @@ dto!(PairRecord {
 });
 dto!(PairRedeemResult {
     pair: PairRecord,
-    // Same JSON as `hostBundle` in `/remote/session` (SignedBundle of lomi-remote-crypto).
-    host_bundle: serde_json::Value,
-    host_proof: PairProofHex
+    device_proof: PairProofHex
 });
 dto!(PairGetResult { pair: Option<PairRecord> });
 dto!(PairAccessPutParams {
@@ -374,14 +375,15 @@ dto!(SessionPairHost {
 
 // ---- Relay feed EVENT `data` (authorization_event → relay link) ----
 
-// To each member Host (`you` is its slot). `deviceProof` only to the creator's Host.
+// To the viewer device (slot 2, with `hostProof`) and to each member Host (`you` is its slot,
+// no proof).
 dto!(PairCreatedEvent {
     seq: DecimalU64,
     pair_id: PairId,
     epoch: DecimalU64,
     you: PairSlot,
     partner: PairMemberRecord,
-    device_proof: Option<PairProofHex>
+    host_proof: Option<PairProofHex>
 });
 // To both member Hosts and member devices; the relay closes their circuits (1008).
 dto!(PairRevokedEvent {
@@ -430,19 +432,16 @@ dto!(LocalPairDevice {
     device_id: DeviceId,
     fingerprint: IdentityFingerprintHex
 });
-dto!(LocalPairCodeCreate {
+// The sharer redeems the viewer's code and chooses the access in the same step.
+dto!(LocalPairRedeem {
+    code: PairCode,
     access: PairAccess,
     name: DeviceDisplayName,
-    // The desktop's own viewing identity (None on the CLI): bound into `hostProof`.
+    // The desktop's own `remote_device` (None on the CLI): bound into `hostProof`.
     device: Option<LocalPairDevice>,
     operator_intent: Confirmed
 });
-dto!(LocalPairCode {
-    code: PairCode,
-    expires_at: DecimalU64,
-    access: PairAccess
-});
-// Desktop redeemer only: the partner identity it verified with `hostProof`, so its own Host
+// Desktop viewer only: the partner identity it verified with `hostProof`, so its own Host
 // can later share back (reverse access) without trusting the server.
 dto!(LocalPairTrust {
     pair_id: PairId,
@@ -455,7 +454,7 @@ dto!(LocalPairAccessSet {
     access: Option<PairAccess>,
     operator_intent: Confirmed
 });
-// Creator only: the owner compared the check value on both devices.
+// Sharer only: the owner compared the check value on both devices.
 dto!(LocalPairConfirm {
     pair_id: PairId,
     operator_intent: Confirmed
@@ -479,13 +478,10 @@ dto!(PairView {
     partner_device_fingerprint: Option<IdentityFingerprintHex>,
     partner_host_fingerprint: Option<IdentityFingerprintHex>,
     check: Option<PairCheck>,
-    // Creator: the owner has not confirmed the check value yet; `outgoing` stays None until then.
+    // Sharer: the owner has not confirmed the check value yet; `outgoing` stays None until then.
     awaiting_confirm: bool
 });
-dto!(PairStatus {
-    pair: Option<PairView>,
-    code: Option<LocalPairCode>
-});
+dto!(PairStatus { pair: Option<PairView> });
 dto!(LocalWorkspaceOpenRequest {
     recent_id: RecentWorkspaceId,
     name: LocalProjectName,
@@ -590,18 +586,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_sharing_device_shows_the_code() {
+    fn only_a_viewing_device_shows_the_code() {
         use PairMemberKind::*;
         for (creator, redeemer, ok) in [
             (Desktop, Desktop, true),
-            (Desktop, Mobile, true),
-            (Desktop, Web, true),
-            (Host, Desktop, true),
-            (Host, Mobile, true),
-            (Host, Web, true),
+            (Mobile, Desktop, true),
+            (Web, Desktop, true),
+            (Desktop, Host, true),
+            (Mobile, Host, true),
+            (Web, Host, true),
             (Host, Host, false),
-            (Desktop, Host, false),
-            (Mobile, Desktop, false),
+            (Host, Desktop, false),
+            (Desktop, Mobile, false),
             (Mobile, Web, false),
             (Web, Mobile, false),
         ] {

@@ -32,8 +32,6 @@ ureq = { version = "=3.4.2", default-features = false, features = ["rustls"] }
 lomi-terminal-state = { path = "../lomi-terminal-state" }
 uuid = { version = "=1.26.1", features = ["v4"] }
 url = "=2.5.8"
-# Terminal QR code for `pair` (pure Rust, no dependencies).
-qrcodegen = "=1.8.0"
 
 [target.'cfg(windows)'.dependencies]
 lomi-update-trust = { path = "../lomi-update-trust", features = ["release-root"] }

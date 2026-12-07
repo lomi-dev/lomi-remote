@@ -831,14 +831,11 @@ impl Coordinator {
             LocalCall::PairStatus {} => Ok(LocalResult::PairStatus(Box::new(
                 self.pairing().ok_or(LocalError::Unavailable)?.status(),
             ))),
-            LocalCall::PairCodeCreate(params) => self
+            LocalCall::PairRedeem(params) => self
                 .pairing()
                 .ok_or(LocalError::Unavailable)?
-                .code_create(params)
-                .map(LocalResult::PairCode),
-            LocalCall::PairCodeCancel {} => Ok(LocalResult::PairStatus(Box::new(
-                self.pairing().ok_or(LocalError::Unavailable)?.code_cancel(),
-            ))),
+                .redeem(params)
+                .map(|s| LocalResult::PairStatus(Box::new(s))),
             LocalCall::PairTrust(params) => self
                 .pairing()
                 .ok_or(LocalError::Unavailable)?

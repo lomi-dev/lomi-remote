@@ -1439,7 +1439,7 @@
         {
           "op": "pair.parseCode",
           "args": {
-            "input": "https://mobile.lomi.dev/pair#K7Q4M2XD"
+            "input": "K7Q4-M2XD"
           },
           "expect": {
             "json": {
@@ -1454,7 +1454,7 @@
             "code": "K7Q4M2XD",
             "accountId": "6f1c2b3a-4d5e-4f60-8a71-92b3c4d5e6f7",
             "deviceFingerprint": "8f19b5654b541d8e28b2d0a5c3dda1175a05d54f312ab5b924f9b4a2f053ab40",
-            "redeemerHostFingerprint": null
+            "viewerHostFingerprint": null
           },
           "expect": {
             "json": {
@@ -1466,7 +1466,7 @@
         {
           "op": "pair.parseCode",
           "args": {
-            "input": "https://mobile.lomi.dev/pair#28T5CY4T"
+            "input": "28T5-CY4T"
           },
           "expect": {
             "json": {
@@ -1481,7 +1481,7 @@
             "code": "28T5CY4T",
             "accountId": "0b8f6a52-1c3d-4e5f-9a0b-1c2d3e4f5a6b",
             "deviceFingerprint": "96e0436a77a0f50816d803225376447d50b048ea52b3397be473bd12cf784e3f",
-            "redeemerHostFingerprint": "c9d780e604e26d77f6d5918b73bd9ec737629a2cbee8b8ff66d077a166c94597"
+            "viewerHostFingerprint": "c9d780e604e26d77f6d5918b73bd9ec737629a2cbee8b8ff66d077a166c94597"
           },
           "expect": {
             "json": {
@@ -1493,7 +1493,7 @@
         {
           "op": "pair.parseCode",
           "args": {
-            "input": "https://mobile.lomi.dev/pair#VTPVXVR1"
+            "input": "VTPV-XVR1"
           },
           "expect": {
             "json": {
@@ -1508,7 +1508,7 @@
             "code": "VTPVXVR1",
             "accountId": "d3b07384-d113-4ec4-9f1b-2c6a7e8f9a0b",
             "deviceFingerprint": "7fa3b497d8b3cfdbe672ad0fa3c3bcf3efb853ad520b99988d0986993826affe",
-            "redeemerHostFingerprint": null
+            "viewerHostFingerprint": null
           },
           "expect": {
             "json": {
@@ -1520,7 +1520,7 @@
         {
           "op": "pair.parseCode",
           "args": {
-            "input": "https://mobile.lomi.dev/pair#B9D5MPJT"
+            "input": "B9D5-MPJT"
           },
           "expect": {
             "json": {
@@ -1535,7 +1535,7 @@
             "code": "B9D5MPJT",
             "accountId": "c157a790-2b4c-4d6e-8f01-a2b3c4d5e6f8",
             "deviceFingerprint": "7c3d099afb3cf7a9791d5640a82c042e365b2176720bcad6a7ba553a08c9dffc",
-            "redeemerHostFingerprint": "3f50d95b5b7f6dccb48811d3b4e1127af6d0c7bccbf523a8fee7c6236e8cb033"
+            "viewerHostFingerprint": "3f50d95b5b7f6dccb48811d3b4e1127af6d0c7bccbf523a8fee7c6236e8cb033"
           },
           "expect": {
             "json": {
@@ -1547,7 +1547,7 @@
         {
           "op": "pair.parseCode",
           "args": {
-            "input": "https://mobile.lomi.dev/pair#00000000"
+            "input": "0000-0000"
           },
           "expect": {
             "json": {
@@ -1562,7 +1562,7 @@
             "code": "00000000",
             "accountId": "00000000-0000-4000-8000-000000000001",
             "deviceFingerprint": "210a9bc02f6a41d5b6bffcc1d49c7595a6893475ef9defc9e1e77c3445f0a6ee",
-            "redeemerHostFingerprint": null
+            "viewerHostFingerprint": null
           },
           "expect": {
             "json": {
@@ -1574,7 +1574,7 @@
         {
           "op": "pair.parseCode",
           "args": {
-            "input": "https://mobile.lomi.dev/pair#ZZZZZZZZ"
+            "input": "ZZZZ-ZZZZ"
           },
           "expect": {
             "json": {
@@ -1589,7 +1589,7 @@
             "code": "ZZZZZZZZ",
             "accountId": "ffffffff-ffff-4fff-bfff-fffffffffffe",
             "deviceFingerprint": "ea28660336c03ce68009c2ac320da9c83933ba5f2d6e0138e34db704e5abc107",
-            "redeemerHostFingerprint": null
+            "viewerHostFingerprint": null
           },
           "expect": {
             "json": {
@@ -1745,14 +1745,49 @@
           }
         },
         {
-          "op": "directory.applyPairRedeem",
+          "op": "directory.pairCodeState",
           "on": "d",
           "args": {
-            "code": "K7Q4M2XE",
-            "deviceFingerprint": "263a4dbe41488fb87214b0032339dbb9f0c8da14c16dfcf13084bf3c2552eca5",
-            "redeemerHostFingerprint": "3d8ba5584fc65cfc39834deca9b80d7846c40414777eb53690ac56362f9da210"
+            "nowMs": 1765031300000
           },
-          "payload": "utf8:{\"pair\":{\"pairId\":\"5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60\",\"epoch\":\"1\",\"createdAt\":\"1765031300000\",\"you\":2,\"members\":[{\"slot\":1,\"kind\":\"desktop\",\"name\":\"woro-macbook\",\"deviceId\":\"0c0c0c0c-0c0c-4c0c-8c0c-0c0c0c0c0c0c\",\"hostId\":\"a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d\",\"deviceFingerprint\":\"42a9705d16f3a3ea245f16561bc5bbf01406444b5b264a56fd953dfe431e5db2\",\"hostFingerprint\":\"6adc47f09cc1d20d1bbc6d4c8008b39345de645ba9a3dd55b47fc9c73709a887\",\"lastSeenAt\":\"1765031290000\"},{\"slot\":2,\"kind\":\"desktop\",\"name\":\"woro-linux\",\"deviceId\":\"9c8b7a6f-5e4d-4c3b-8a2f-1e0d9c8b7a6f\",\"hostId\":\"b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2\",\"deviceFingerprint\":\"263a4dbe41488fb87214b0032339dbb9f0c8da14c16dfcf13084bf3c2552eca5\",\"hostFingerprint\":\"3d8ba5584fc65cfc39834deca9b80d7846c40414777eb53690ac56362f9da210\",\"lastSeenAt\":\"1765031300000\"}],\"access\":[]},\"hostBundle\":{\"bundle\":{\"version\":1,\"account_id\":[111,28,43,58,77,94,79,96,138,113,146,179,196,213,230,247],\"subject_id\":[161,178,195,212,229,246,74,123,140,157,14,31,42,59,76,93],\"role\":\"host\",\"key_version\":1,\"identity_key\":[96,161,62,37,64,54,150,76,83,219,188,170,120,169,105,111,36,250,155,241,92,255,254,240,231,144,78,121,239,162,93,181],\"channel_key\":[112,133,107,100,42,196,48,221,22,205,167,27,186,195,205,31,209,13,12,1,47,155,213,103,66,255,68,38,31,55,62,123],\"mailbox_key\":[233,58,127,240,184,181,105,38,11,33,218,106,215,177,174,50,227,211,97,31,203,1,174,245,53,242,189,85,68,147,248,15]},\"signature\":[174,37,25,170,157,44,156,48,121,59,109,44,119,97,198,67,160,22,64,99,1,69,242,209,183,243,232,133,111,87,108,59,153,231,120,15,206,82,6,83,105,212,239,73,44,219,187,50,157,185,235,141,158,3,84,243,66,47,141,56,28,235,123,13]},\"hostProof\":\"6405e3a29a803a0b1fd417fef77bd555f8a681751f07789cb969e932c1340b0e\"}",
+          "expect": {
+            "json": {
+              "open": false
+            }
+          }
+        },
+        {
+          "op": "directory.pairCodeCancel",
+          "on": "d",
+          "expect": {
+            "json": {
+              "cancelled": false
+            }
+          }
+        },
+        {
+          "op": "directory.applyPairCreated",
+          "on": "d",
+          "args": {
+            "data": {
+              "seq": "9120",
+              "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
+              "epoch": "1",
+              "you": 2,
+              "partner": {
+                "slot": 1,
+                "kind": "desktop",
+                "name": "woro-macbook",
+                "deviceId": "0c0c0c0c-0c0c-4c0c-8c0c-0c0c0c0c0c0c",
+                "hostId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+                "deviceFingerprint": "51f1c3acee3304650009b9b5300a2199749a50a3de944443a480001324d6c867",
+                "hostFingerprint": "6adc47f09cc1d20d1bbc6d4c8008b39345de645ba9a3dd55b47fc9c73709a887",
+                "lastSeenAt": null
+              },
+              "hostProof": "0707070707070707070707070707070707070707070707070707070707070707"
+            },
+            "nowMs": 1765031300000
+          },
           "expect": {
             "error": {
               "code": "proofMismatch"
@@ -1760,18 +1795,40 @@
           }
         },
         {
-          "op": "directory.applyPairRedeem",
+          "op": "directory.trustPair",
           "on": "d",
           "args": {
-            "code": "K7Q4M2XD",
-            "deviceFingerprint": "263a4dbe41488fb87214b0032339dbb9f0c8da14c16dfcf13084bf3c2552eca5",
-            "redeemerHostFingerprint": "3d8ba5584fc65cfc39834deca9b80d7846c40414777eb53690ac56362f9da210"
+            "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
+            "epoch": "1",
+            "hostFingerprint": "6adc47f09cc1d20d1bbc6d4c8008b39345de645ba9a3dd55b47fc9c73709a887",
+            "check": "79JDFDJ9"
           },
-          "payload": "utf8:{\"pair\":{\"pairId\":\"5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60\",\"epoch\":\"1\",\"createdAt\":\"1765031300000\",\"you\":2,\"members\":[{\"slot\":1,\"kind\":\"desktop\",\"name\":\"woro-macbook\",\"deviceId\":\"0c0c0c0c-0c0c-4c0c-8c0c-0c0c0c0c0c0c\",\"hostId\":\"a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d\",\"deviceFingerprint\":\"42a9705d16f3a3ea245f16561bc5bbf01406444b5b264a56fd953dfe431e5db2\",\"hostFingerprint\":\"6adc47f09cc1d20d1bbc6d4c8008b39345de645ba9a3dd55b47fc9c73709a887\",\"lastSeenAt\":\"1765031290000\"},{\"slot\":2,\"kind\":\"desktop\",\"name\":\"woro-linux\",\"deviceId\":\"9c8b7a6f-5e4d-4c3b-8a2f-1e0d9c8b7a6f\",\"hostId\":\"b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2\",\"deviceFingerprint\":\"263a4dbe41488fb87214b0032339dbb9f0c8da14c16dfcf13084bf3c2552eca5\",\"hostFingerprint\":\"3d8ba5584fc65cfc39834deca9b80d7846c40414777eb53690ac56362f9da210\",\"lastSeenAt\":\"1765031300000\"}],\"access\":[]},\"hostBundle\":{\"bundle\":{\"version\":1,\"account_id\":[111,28,43,58,77,94,79,96,138,113,146,179,196,213,230,247],\"subject_id\":[161,178,195,212,229,246,74,123,140,157,14,31,42,59,76,93],\"role\":\"host\",\"key_version\":1,\"identity_key\":[96,161,62,37,64,54,150,76,83,219,188,170,120,169,105,111,36,250,155,241,92,255,254,240,231,144,78,121,239,162,93,181],\"channel_key\":[112,133,107,100,42,196,48,221,22,205,167,27,186,195,205,31,209,13,12,1,47,155,213,103,66,255,68,38,31,55,62,123],\"mailbox_key\":[233,58,127,240,184,181,105,38,11,33,218,106,215,177,174,50,227,211,97,31,203,1,174,245,53,242,189,85,68,147,248,15]},\"signature\":[174,37,25,170,157,44,156,48,121,59,109,44,119,97,198,67,160,22,64,99,1,69,242,209,183,243,232,133,111,87,108,59,153,231,120,15,206,82,6,83,105,212,239,73,44,219,187,50,157,185,235,141,158,3,84,243,66,47,141,56,28,235,123,13]},\"hostProof\":\"6405e3a29a803a0b1fd417fef77bd555f8a681751f07789cb969e932c1340b0e\"}",
           "expect": {
             "json": {
-              "check": "2DF7AMQD",
-              "display": "2DF7-AMQD"
+              "effect": "changed"
+            }
+          }
+        },
+        {
+          "op": "directory.hostPin",
+          "on": "d",
+          "args": {
+            "hostId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+          },
+          "expect": {
+            "json": {
+              "fingerprint": null,
+              "mismatch": false
+            }
+          }
+        },
+        {
+          "op": "directory.applySession",
+          "on": "d",
+          "payload": "utf8:{\"account\":{\"id\":\"6f1c2b3a-4d5e-4f60-8a71-92b3c4d5e6f7\"},\"sessionExpiresAt\":1767623300000,\"relay\":{\"token\":\"t\",\"expiresAt\":1765035500000},\"pair\":{\"pairId\":\"5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60\",\"epoch\":\"2\",\"you\":2,\"partner\":{\"slot\":1,\"kind\":\"desktop\",\"name\":\"woro-macbook\",\"lastSeenAt\":null}},\"hosts\":[{\"hostId\":\"a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d\",\"online\":true,\"accessEpoch\":\"4\",\"runtimeGeneration\":\"7\",\"workspaces\":[{\"workspaceId\":\"11111111-1111-4111-8111-111111111111\",\"workspaceEpoch\":\"22222222-2222-4222-8222-222222222222\"}],\"hostFingerprint\":\"6adc47f09cc1d20d1bbc6d4c8008b39345de645ba9a3dd55b47fc9c73709a887\",\"name\":\"woro-macbook\",\"kind\":\"desktop\",\"preset\":\"work\",\"capabilities\":[\"workspace.read\",\"terminal.observe\",\"terminal.control\",\"terminal.manage\",\"files.read\",\"files.write\",\"git.read\",\"git.write\",\"chat.read\",\"chat.send\",\"workspace.open\"]},{\"hostId\":\"b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2\",\"online\":true,\"accessEpoch\":\"4\",\"runtimeGeneration\":\"7\",\"workspaces\":[{\"workspaceId\":\"11111111-1111-4111-8111-111111111111\",\"workspaceEpoch\":\"22222222-2222-4222-8222-222222222222\"}],\"hostFingerprint\":\"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881\",\"name\":\"woro-macbook\",\"kind\":\"desktop\",\"preset\":\"full\",\"capabilities\":[\"workspace.read\",\"terminal.observe\",\"terminal.control\",\"terminal.manage\",\"files.read\",\"files.write\",\"git.read\",\"git.write\",\"git.network\",\"git.execute\",\"chat.read\",\"chat.send\",\"chat.permissions.edit\",\"chat.permissions.full\",\"workspace.open\"]}],\"device\":{\"state\":\"registered\",\"deviceId\":\"9c8b7a6f-5e4d-4c3b-8a2f-1e0d9c8b7a6f\"}}",
+          "expect": {
+            "json": {
+              "effect": "changed"
             }
           }
         },
@@ -1789,16 +1846,6 @@
           }
         },
         {
-          "op": "directory.applySession",
-          "on": "d",
-          "payload": "utf8:{\"account\":{\"id\":\"6f1c2b3a-4d5e-4f60-8a71-92b3c4d5e6f7\"},\"sessionExpiresAt\":1767623300000,\"relay\":{\"token\":\"t\",\"expiresAt\":1765035500000},\"pair\":{\"pairId\":\"5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60\",\"epoch\":\"2\",\"you\":2,\"partner\":{\"slot\":1,\"kind\":\"desktop\",\"name\":\"woro-macbook\",\"lastSeenAt\":null}},\"hosts\":[{\"hostId\":\"a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d\",\"online\":true,\"accessEpoch\":\"4\",\"runtimeGeneration\":\"7\",\"workspaces\":[{\"workspaceId\":\"11111111-1111-4111-8111-111111111111\",\"workspaceEpoch\":\"22222222-2222-4222-8222-222222222222\"}],\"hostFingerprint\":\"6adc47f09cc1d20d1bbc6d4c8008b39345de645ba9a3dd55b47fc9c73709a887\",\"name\":\"woro-macbook\",\"kind\":\"desktop\",\"preset\":\"work\",\"capabilities\":[\"workspace.read\",\"terminal.observe\",\"terminal.control\",\"terminal.manage\",\"files.read\",\"files.write\",\"git.read\",\"git.write\",\"chat.read\",\"chat.send\",\"workspace.open\"]},{\"hostId\":\"b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2\",\"online\":true,\"accessEpoch\":\"4\",\"runtimeGeneration\":\"7\",\"workspaces\":[{\"workspaceId\":\"11111111-1111-4111-8111-111111111111\",\"workspaceEpoch\":\"22222222-2222-4222-8222-222222222222\"}],\"hostFingerprint\":\"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881\",\"name\":\"woro-macbook\",\"kind\":\"desktop\",\"preset\":\"full\",\"capabilities\":[\"workspace.read\",\"terminal.observe\",\"terminal.control\",\"terminal.manage\",\"files.read\",\"files.write\",\"git.read\",\"git.write\",\"git.network\",\"git.execute\",\"chat.read\",\"chat.send\",\"chat.permissions.edit\",\"chat.permissions.full\",\"workspace.open\"]}],\"device\":{\"state\":\"registered\",\"deviceId\":\"9c8b7a6f-5e4d-4c3b-8a2f-1e0d9c8b7a6f\"}}",
-          "expect": {
-            "json": {
-              "effect": "changed"
-            }
-          }
-        },
-        {
           "op": "directory.snapshot",
           "on": "d",
           "expect": {
@@ -1807,7 +1854,7 @@
               "pair": {
                 "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
                 "epoch": "2",
-                "check": "2DF7AMQD",
+                "check": "79JDFDJ9",
                 "partnerName": "woro-macbook",
                 "partnerKind": "desktop",
                 "hostId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
@@ -1875,7 +1922,7 @@
               "pair": {
                 "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
                 "epoch": "2",
-                "check": "2DF7AMQD",
+                "check": "79JDFDJ9",
                 "partnerName": "woro-macbook",
                 "partnerKind": "desktop",
                 "hostId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",

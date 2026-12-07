@@ -238,6 +238,7 @@ fn dispatch_args(h: u32, op: &str, a: &mut Object, payload: &[u8]) -> R {
             Directory::new(arg_str(a, "accountId")?, arg_str(a, "deviceId")?)
                 .with_pair(pair_arg(a)?),
         ))),
+        "pair.prepare" => pair_prepare(a),
         "pair.parseCode" => {
             let input = take_secret(a, "input")?;
             let code = pairing::parse_code(&input).ok_or_else(|| fail("invalidCode"))?;
@@ -245,7 +246,6 @@ fn dispatch_args(h: u32, op: &str, a: &mut Object, payload: &[u8]) -> R {
                 &json!({ "code": code.as_str(), "display": code.display() }),
             ))
         }
-        "pair.prepare" => pair_prepare(a),
         "directory.open" => directory_open(a, payload),
         "device.create" => device_create(a),
         "device.bundle" => device_bundle(a, payload),
@@ -826,12 +826,6 @@ fn take_secret(a: &mut Object, k: &str) -> R<Zeroizing<String>> {
     }
 }
 
-/// `code`: the canonical code (`pair.parseCode`).
-fn code_arg(a: &mut Object) -> R<PairCode> {
-    let code = take_secret(a, "code")?;
-    PairCode::try_from(String::clone(&code)).map_err(|_| fail("invalidCode"))
-}
-
 /// Optional fingerprint (hex 64); absent or `null` = none.
 fn opt_fp_arg(a: &Object, k: &str) -> R<Option<[u8; 32]>> {
     match a.get(k) {
@@ -841,22 +835,24 @@ fn opt_fp_arg(a: &Object, k: &str) -> R<Option<[u8; 32]>> {
     }
 }
 
-/// The redeemer's own keys: `deviceFingerprint`, optional `redeemerHostFingerprint`.
-fn redeemer_fps(a: &Object) -> R<([u8; 32], [u8; 32])> {
+/// The viewer's own keys: `deviceFingerprint`, optional `viewerHostFingerprint`.
+fn viewer_fps(a: &Object) -> R<([u8; 32], [u8; 32])> {
     let device = opt_fp_arg(a, "deviceFingerprint")?.ok_or_else(|| fail("badArgs"))?;
     Ok((
         device,
-        opt_fp_arg(a, "redeemerHostFingerprint")?.unwrap_or(pairing::NONE),
+        opt_fp_arg(a, "viewerHostFingerprint")?.unwrap_or(pairing::NONE),
     ))
 }
 
-/// `pair.prepare {code, accountId, deviceFingerprint, redeemerHostFingerprint?}` →
-/// `{lookup, deviceProof}` for `POST /remote/pair/redeem`. `accountId`: UUID (dashes optional).
+/// `pair.prepare {code, accountId, deviceFingerprint, viewerHostFingerprint?}` (stateless) →
+/// `{lookup, deviceProof}`: the derivation `directory.pairCodeNew` runs, for the shared vectors.
+/// `accountId`: UUID (dashes optional).
 fn pair_prepare(a: &mut Object) -> R {
-    let code = code_arg(a)?;
+    let code = take_secret(a, "code")?;
+    let code = PairCode::try_from(String::clone(&code)).map_err(|_| fail("invalidCode"))?;
     let account: [u8; 16] =
         tunnel::unhex(&arg_str(a, "accountId")?.replace('-', "")).ok_or_else(|| fail("badArgs"))?;
-    let (device, host) = redeemer_fps(a)?;
+    let (device, host) = viewer_fps(a)?;
     let key = PairKey::derive(&code, &account);
     Ok(to_bytes(&json!({
         "lookup": tunnel::hex(&key.lookup()),
@@ -1243,6 +1239,7 @@ fn dir_err(e: directory::Error) -> Fail {
         Malformed => fail("malformed"),
         Mismatch => fail("mismatch"),
         ProofMismatch => fail("proofMismatch"),
+        Entropy => fail("entropy"),
     }
 }
 
@@ -1349,15 +1346,41 @@ fn directory_op(h: u32, op: &str, a: &mut Object, payload: &[u8]) -> R {
             "directory.rememberPath" => to_bytes(&json!({ "changed": d.remember_path(
                 arg_str(a, "hostId")?, arg_str(a, "network")?,
                 Path::parse(arg_str(a, "path")?).ok_or_else(|| fail("badArgs"))?) })),
-            // Payload: the `POST /remote/pair/redeem` 200 body. `proofMismatch`: DELETE the pair.
-            "directory.applyPairRedeem" => {
-                let code = code_arg(a)?;
-                let (device, host) = redeemer_fps(a)?;
-                let check = d
-                    .apply_pair_redeem(&code, &device, &host, payload)
+            // Viewer: a fresh code to show. Platform: `POST /remote/pair/codes` with `lookup` and
+            // `deviceProof`; when it fails, `directory.pairCodeCancel`.
+            "directory.pairCodeNew" => {
+                let (device, host) = viewer_fps(a)?;
+                let o = d
+                    .pair_code_new(&device, &host, arg_u64(a, "nowMs")?)
                     .map_err(dir_err)?;
-                to_bytes(&json!({ "check": check.as_str(), "display":
-                    format!("{}-{}", &check.as_str()[..4], &check.as_str()[4..]) }))
+                to_bytes(&json!({
+                    "code": o.code.as_str(), "display": o.code.display(),
+                    "lookup": tunnel::hex(&o.lookup), "deviceProof": tunnel::hex(&o.device_proof),
+                    "expiresAt": o.expires_at.to_string(),
+                }))
+            }
+            // Wipes the held code; `cancelled` true: platform `DELETE /remote/pair/codes`.
+            "directory.pairCodeCancel" => to_bytes(&json!({ "cancelled": d.pair_code_cancel() })),
+            // `{open: false}` or `{open: true, code, display, expiresAt}` (expired = wiped).
+            "directory.pairCodeState" => to_bytes(&match d.pair_code(arg_u64(a, "nowMs")?) {
+                Some((c, at)) => json!({ "open": true, "code": c.as_str(),
+                    "display": c.display(), "expiresAt": at.to_string() }),
+                None => json!({ "open": false }),
+            }),
+            // The `pair.created` device-feed event as `data`. `proofMismatch`: DELETE the pair.
+            "directory.applyPairCreated" => {
+                let c = d
+                    .apply_pair_created(&arg_obj(a, "data")?, arg_u64(a, "nowMs")?)
+                    .map_err(dir_err)?;
+                to_bytes(&json!({
+                    "pairId": c.pair_id, "epoch": c.epoch.to_string(),
+                    "check": c.check.as_str(),
+                    "display": format!("{}-{}", &c.check.as_str()[..4], &c.check.as_str()[4..]),
+                    "partnerName": c.partner_name, "partnerKind": c.partner_kind,
+                    "hostId": c.host_id,
+                    "hostFingerprint": tunnel::hex(&c.host_fingerprint),
+                    "partnerDeviceFingerprint": tunnel::hex(&c.partner_device_fingerprint),
+                }))
             }
             // Desktop only: the pair as the desktop's own Host verified it (local IPC `PairView`).
             "directory.trustPair" => effect(

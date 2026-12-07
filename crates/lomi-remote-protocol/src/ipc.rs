@@ -1367,15 +1367,14 @@ pub enum LocalCall {
     ChatAudit(LocalChatAuditRead),
     #[serde(rename = "pair.status")]
     PairStatus {},
-    #[serde(rename = "pair.code.create")]
-    PairCodeCreate(crate::LocalPairCodeCreate),
-    #[serde(rename = "pair.code.cancel")]
-    PairCodeCancel {},
+    /// Sharer: redeems the viewer's code with the chosen access (held pending until confirmed).
+    #[serde(rename = "pair.redeem")]
+    PairRedeem(crate::LocalPairRedeem),
     #[serde(rename = "pair.trust")]
     PairTrust(crate::LocalPairTrust),
     #[serde(rename = "pair.access.set")]
     PairAccessSet(crate::LocalPairAccessSet),
-    /// Creator only: the owner saw the same check value on both devices; grants the access.
+    /// Sharer only: the owner saw the same check value on both devices; grants the access.
     #[serde(rename = "pair.confirm")]
     PairConfirm(crate::LocalPairConfirm),
     #[serde(rename = "pair.unpair")]
@@ -1458,7 +1457,6 @@ pub enum LocalResult {
     ChatAudit(BoundedList<LocalChatAuditLine, 200>),
     Direct(LocalDirectStatus),
     PairStatus(Box<crate::PairStatus>),
-    PairCode(crate::LocalPairCode),
     Rpc(Box<RpcResponse>),
     StreamAcknowledged(SubscriptionId),
     NativeLease(NativeLease),
