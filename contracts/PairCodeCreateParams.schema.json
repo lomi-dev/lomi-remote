@@ -10,7 +10,7 @@
       "type": "string",
       "x-lomi-maxUtf8Bytes": 160
     },
-    "DeviceId": {
+    "HostId": {
       "maxLength": 36,
       "minLength": 36,
       "not": {
@@ -41,18 +41,18 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
-    "creatorDeviceId": {
+    "deviceProof": {
+      "$ref": "#/$defs/PairProofHex"
+    },
+    "hostId": {
       "anyOf": [
         {
-          "$ref": "#/$defs/DeviceId"
+          "$ref": "#/$defs/HostId"
         },
         {
           "type": "null"
         }
       ]
-    },
-    "hostProof": {
-      "$ref": "#/$defs/PairProofHex"
     },
     "lookup": {
       "$ref": "#/$defs/PairLookupHex"
@@ -63,7 +63,7 @@
   },
   "required": [
     "lookup",
-    "hostProof",
+    "deviceProof",
     "name"
   ],
   "title": "PairCodeCreateParams",

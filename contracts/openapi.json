@@ -9490,31 +9490,14 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Sharer: redeems the viewer's code with the chosen access (held pending until confirmed).",
                 "properties": {
                   "method": {
-                    "const": "pair.code.create",
+                    "const": "pair.redeem",
                     "type": "string"
                   },
                   "params": {
-                    "$ref": "#/components/schemas/LocalRequest/$defs/LocalPairCodeCreate"
-                  }
-                },
-                "required": [
-                  "method",
-                  "params"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "method": {
-                    "const": "pair.code.cancel",
-                    "type": "string"
-                  },
-                  "params": {
-                    "additionalProperties": false,
-                    "type": "object"
+                    "$ref": "#/components/schemas/LocalRequest/$defs/LocalPairRedeem"
                   }
                 },
                 "required": [
@@ -9559,7 +9542,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Creator only: the owner saw the same check value on both devices; grants the access.",
+                "description": "Sharer only: the owner saw the same check value on both devices; grants the access.",
                 "properties": {
                   "method": {
                     "const": "pair.confirm",
@@ -10295,36 +10278,6 @@
             ],
             "type": "object"
           },
-          "LocalPairCodeCreate": {
-            "additionalProperties": false,
-            "properties": {
-              "access": {
-                "$ref": "#/components/schemas/LocalRequest/$defs/PairAccess"
-              },
-              "device": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/LocalRequest/$defs/LocalPairDevice"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "name": {
-                "$ref": "#/components/schemas/LocalRequest/$defs/DeviceDisplayName"
-              },
-              "operatorIntent": {
-                "$ref": "#/components/schemas/LocalRequest/$defs/Confirmed"
-              }
-            },
-            "required": [
-              "access",
-              "name",
-              "operatorIntent"
-            ],
-            "type": "object"
-          },
           "LocalPairConfirm": {
             "additionalProperties": false,
             "properties": {
@@ -10354,6 +10307,40 @@
             "required": [
               "deviceId",
               "fingerprint"
+            ],
+            "type": "object"
+          },
+          "LocalPairRedeem": {
+            "additionalProperties": false,
+            "properties": {
+              "access": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/PairAccess"
+              },
+              "code": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/PairCode"
+              },
+              "device": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/LocalRequest/$defs/LocalPairDevice"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "name": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/DeviceDisplayName"
+              },
+              "operatorIntent": {
+                "$ref": "#/components/schemas/LocalRequest/$defs/Confirmed"
+              }
+            },
+            "required": [
+              "code",
+              "access",
+              "name",
+              "operatorIntent"
             ],
             "type": "object"
           },
@@ -10971,6 +10958,12 @@
               "capabilities"
             ],
             "type": "object"
+          },
+          "PairCode": {
+            "maxLength": 8,
+            "minLength": 8,
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{8}$",
+            "type": "string"
           },
           "PairId": {
             "maxLength": 36,
@@ -15755,26 +15748,6 @@
             ],
             "type": "object"
           },
-          "LocalPairCode": {
-            "additionalProperties": false,
-            "properties": {
-              "access": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/PairAccess"
-              },
-              "code": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/PairCode"
-              },
-              "expiresAt": {
-                "$ref": "#/components/schemas/LocalResponse/$defs/DecimalU64"
-              }
-            },
-            "required": [
-              "code",
-              "expiresAt",
-              "access"
-            ],
-            "type": "object"
-          },
           "LocalProfileSummary": {
             "additionalProperties": false,
             "properties": {
@@ -16409,23 +16382,6 @@
                   },
                   "value": {
                     "$ref": "#/components/schemas/LocalResponse/$defs/PairStatus"
-                  }
-                },
-                "required": [
-                  "type",
-                  "value"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "type": {
-                    "const": "pairCode",
-                    "type": "string"
-                  },
-                  "value": {
-                    "$ref": "#/components/schemas/LocalResponse/$defs/LocalPairCode"
                   }
                 },
                 "required": [
@@ -17097,12 +17053,6 @@
             "pattern": "^[0-9A-HJKMNP-TV-Z]{8}$",
             "type": "string"
           },
-          "PairCode": {
-            "maxLength": 8,
-            "minLength": 8,
-            "pattern": "^[0-9A-HJKMNP-TV-Z]{8}$",
-            "type": "string"
-          },
           "PairId": {
             "maxLength": 36,
             "minLength": 36,
@@ -17167,16 +17117,6 @@
           "PairStatus": {
             "additionalProperties": false,
             "properties": {
-              "code": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/LocalResponse/$defs/LocalPairCode"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
               "pair": {
                 "anyOf": [
                   {
@@ -19694,26 +19634,6 @@
               }
             ]
           },
-          "LocalPairCode": {
-            "additionalProperties": false,
-            "properties": {
-              "access": {
-                "$ref": "#/components/schemas/LocalStreamEvent/$defs/PairAccess"
-              },
-              "code": {
-                "$ref": "#/components/schemas/LocalStreamEvent/$defs/PairCode"
-              },
-              "expiresAt": {
-                "$ref": "#/components/schemas/LocalStreamEvent/$defs/DecimalU64"
-              }
-            },
-            "required": [
-              "code",
-              "expiresAt",
-              "access"
-            ],
-            "type": "object"
-          },
           "LocalProjectName": {
             "maxLength": 255,
             "minLength": 1,
@@ -20023,12 +19943,6 @@
             "pattern": "^[0-9A-HJKMNP-TV-Z]{8}$",
             "type": "string"
           },
-          "PairCode": {
-            "maxLength": 8,
-            "minLength": 8,
-            "pattern": "^[0-9A-HJKMNP-TV-Z]{8}$",
-            "type": "string"
-          },
           "PairId": {
             "maxLength": 36,
             "minLength": 36,
@@ -20093,16 +20007,6 @@
           "PairStatus": {
             "additionalProperties": false,
             "properties": {
-              "code": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/LocalStreamEvent/$defs/LocalPairCode"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
               "pair": {
                 "anyOf": [
                   {
@@ -22635,7 +22539,7 @@
             "type": "string",
             "x-lomi-maxUtf8Bytes": 160
           },
-          "DeviceId": {
+          "HostId": {
             "maxLength": 36,
             "minLength": 36,
             "not": {
@@ -22666,18 +22570,18 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
-          "creatorDeviceId": {
+          "deviceProof": {
+            "$ref": "#/components/schemas/PairCodeCreateParams/$defs/PairProofHex"
+          },
+          "hostId": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/PairCodeCreateParams/$defs/DeviceId"
+                "$ref": "#/components/schemas/PairCodeCreateParams/$defs/HostId"
               },
               {
                 "type": "null"
               }
             ]
-          },
-          "hostProof": {
-            "$ref": "#/components/schemas/PairCodeCreateParams/$defs/PairProofHex"
           },
           "lookup": {
             "$ref": "#/components/schemas/PairCodeCreateParams/$defs/PairLookupHex"
@@ -22688,7 +22592,7 @@
         },
         "required": [
           "lookup",
-          "hostProof",
+          "deviceProof",
           "name"
         ],
         "title": "PairCodeCreateParams",
@@ -22879,7 +22783,10 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
-          "deviceProof": {
+          "epoch": {
+            "$ref": "#/components/schemas/PairCreatedEvent/$defs/DecimalU64"
+          },
+          "hostProof": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/PairCreatedEvent/$defs/PairProofHex"
@@ -22888,9 +22795,6 @@
                 "type": "null"
               }
             ]
-          },
-          "epoch": {
-            "$ref": "#/components/schemas/PairCreatedEvent/$defs/DecimalU64"
           },
           "pairId": {
             "$ref": "#/components/schemas/PairCreatedEvent/$defs/PairId"
@@ -23248,7 +23152,7 @@
             "type": "string",
             "x-lomi-maxUtf8Bytes": 160
           },
-          "HostId": {
+          "DeviceId": {
             "maxLength": 36,
             "minLength": 36,
             "not": {
@@ -23279,18 +23183,18 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
-          "deviceProof": {
-            "$ref": "#/components/schemas/PairRedeemParams/$defs/PairProofHex"
-          },
-          "hostId": {
+          "deviceId": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/PairRedeemParams/$defs/HostId"
+                "$ref": "#/components/schemas/PairRedeemParams/$defs/DeviceId"
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "hostProof": {
+            "$ref": "#/components/schemas/PairRedeemParams/$defs/PairProofHex"
           },
           "lookup": {
             "$ref": "#/components/schemas/PairRedeemParams/$defs/PairLookupHex"
@@ -23301,7 +23205,7 @@
         },
         "required": [
           "lookup",
-          "deviceProof",
+          "hostProof",
           "name"
         ],
         "title": "PairRedeemParams",
@@ -23609,8 +23513,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
-          "hostBundle": true,
-          "hostProof": {
+          "deviceProof": {
             "$ref": "#/components/schemas/PairRedeemResult/$defs/PairProofHex"
           },
           "pair": {
@@ -23619,8 +23522,7 @@
         },
         "required": [
           "pair",
-          "hostBundle",
-          "hostProof"
+          "deviceProof"
         ],
         "title": "PairRedeemResult",
         "type": "object"
@@ -45943,7 +45845,7 @@
             "description": "Safe Remote error; code determines HTTP status."
           }
         },
-        "x-lomi-server-owned-class": "HostAccess"
+        "x-lomi-server-owned-class": "ConsumerSession"
       },
       "post": {
         "description": "Device pairing (docs/specs/pairing.md): exact bodies, status codes, error codes and authentication per route are normative there.",
@@ -46070,7 +45972,7 @@
             "description": "Safe Remote error; code determines HTTP status."
           }
         },
-        "x-lomi-server-owned-class": "HostAccess"
+        "x-lomi-server-owned-class": "ConsumerSession"
       }
     },
     "/remote/pair/redeem": {
@@ -46199,7 +46101,7 @@
             "description": "Safe Remote error; code determines HTTP status."
           }
         },
-        "x-lomi-server-owned-class": "ConsumerSession"
+        "x-lomi-server-owned-class": "HostAccess"
       }
     }
   },

@@ -159,7 +159,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
-    "deviceProof": {
+    "epoch": {
+      "$ref": "#/$defs/DecimalU64"
+    },
+    "hostProof": {
       "anyOf": [
         {
           "$ref": "#/$defs/PairProofHex"
@@ -168,9 +171,6 @@
           "type": "null"
         }
       ]
-    },
-    "epoch": {
-      "$ref": "#/$defs/DecimalU64"
     },
     "pairId": {
       "$ref": "#/$defs/PairId"

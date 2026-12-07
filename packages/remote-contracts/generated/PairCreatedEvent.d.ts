@@ -1,7 +1,7 @@
 // Generated from Rust JSON schema. Do not edit.
 
-export type PairProofHex = string;
 export type DecimalU64 = string;
+export type PairProofHex = string;
 export type PairId = string;
 export type IdentityFingerprintHex = string;
 export type DeviceId = string;
@@ -11,8 +11,8 @@ export type DeviceDisplayName = string;
 export type PairSlot = number;
 
 export interface PairCreatedEvent {
-  deviceProof?: PairProofHex | null;
   epoch: DecimalU64;
+  hostProof?: PairProofHex | null;
   pairId: PairId;
   partner: PairMemberRecord;
   seq: DecimalU64;

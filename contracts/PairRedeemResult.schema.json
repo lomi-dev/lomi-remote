@@ -300,8 +300,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
-    "hostBundle": true,
-    "hostProof": {
+    "deviceProof": {
       "$ref": "#/$defs/PairProofHex"
     },
     "pair": {
@@ -310,8 +309,7 @@
   },
   "required": [
     "pair",
-    "hostBundle",
-    "hostProof"
+    "deviceProof"
   ],
   "title": "PairRedeemResult",
   "type": "object"
