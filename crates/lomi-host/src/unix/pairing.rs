@@ -24,8 +24,8 @@ use lomi_host_store::{HostStore, PairState};
 use lomi_remote_crypto::pairing::{self as crypto, NONE, PairKey};
 use lomi_remote_protocol::{
     AccessPreset, Capability, DecimalU64, ErrorCode, HostAccessCredential, IdentityFingerprintHex,
-    LocalHostEvent, LocalPairAccessSet, LocalPairCode, LocalPairCodeCreate, LocalPairTrust,
-    LocalWorkspaceOpenRequest, PAIR_CODE_TTL_MS, PairAccess, PairAccessPutParams,
+    LocalHostEvent, LocalPairAccessSet, LocalPairCode, LocalPairCodeCreate, LocalPairConfirm,
+    LocalPairTrust, LocalWorkspaceOpenRequest, PAIR_CODE_TTL_MS, PairAccess, PairAccessPutParams,
     PairAccessPutResult, PairCode, PairCodeCancelResult, PairCodeCreateParams,
     PairCodeCreateResult, PairCreatedEvent, PairDeleteResult, PairGetResult, PairLookupHex,
     PairMemberKind, PairMemberRecord, PairPeer, PairProofHex, PairRecord, PairSlot, PairStatus,
@@ -221,6 +221,7 @@ fn view(state: &PairState) -> PairView {
             .map(fingerprint_hex),
         partner_host_fingerprint: state.partner_host_fingerprint.as_ref().map(fingerprint_hex),
         check: state.check.clone(),
+        awaiting_confirm: state.pending_access.is_some(),
     }
 }
 
@@ -533,11 +534,35 @@ impl Pairing {
         if p.access.is_some() && !state.partner.kind.can_view() {
             return Err(LocalError::InvalidArgument);
         }
-        // Access goes only to a key verified with the pairing code.
-        if state.partner_device_fingerprint.is_none() {
+        // Access goes only to a key verified with the pairing code and confirmed by the owner.
+        if state.partner_device_fingerprint.is_none() || state.pending_access.is_some() {
             return Err(LocalError::Conflict);
         }
         state.outgoing = p.access;
+        state.version = now.max(state.version + 1);
+        state.mirror_pending = true;
+        inner
+            .store()
+            .save_pair_state(&state)
+            .map_err(|_| LocalError::Unavailable)?;
+        inner.apply(state.partner_device_fingerprint, state.outgoing.as_ref());
+        inner.changed(now);
+        let status = inner.status(now);
+        drop(inner);
+        self.job(Job::Flush);
+        Ok(status)
+    }
+
+    /// `pair.confirm`: the owner saw the same check value on both devices; only now the chosen
+    /// access is granted (F1: the 40-bit code alone does not authenticate the partner's key).
+    pub(super) fn confirm(&self, p: LocalPairConfirm) -> Result<PairStatus, LocalError> {
+        let now = self.now();
+        let mut inner = self.lock();
+        let mut state = inner.state().ok_or(LocalError::Conflict)?;
+        if state.pair_id != p.pair_id {
+            return Err(LocalError::InvalidArgument);
+        }
+        state.outgoing = Some(state.pending_access.take().ok_or(LocalError::Conflict)?);
         state.version = now.max(state.version + 1);
         state.mirror_pending = true;
         inner
@@ -738,10 +763,18 @@ impl Worker {
             if let Some(e) = created {
                 self.created(&e);
             }
-            let expires =
-                self.lock().code.as_ref().map(|c| {
-                    Duration::from_millis(c.expires_at.saturating_sub((self.clock)()).max(1))
-                });
+            let expires = {
+                let inner = self.lock();
+                let unconfirmed = inner
+                    .state()
+                    .filter(|s| s.pending_access.is_some())
+                    .map(|s| s.created_at + PAIR_CODE_TTL_MS);
+                let deadline = inner.code.as_ref().map(|c| c.expires_at).into_iter();
+                deadline
+                    .chain(unconfirmed)
+                    .min()
+                    .map(|at| Duration::from_millis(at.saturating_sub((self.clock)()).max(1)))
+            };
             let retry_in = retry.map(|(at, _)| at.saturating_duration_since(Instant::now()));
             let job = match expires.into_iter().chain(retry_in).min() {
                 None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -779,6 +812,15 @@ impl Worker {
         if inner.code.as_ref().is_some_and(|c| c.expires_at <= now) {
             inner.code = None;
             inner.changed(now);
+        }
+        // An unconfirmed pair dissolves after the code's lifetime (F1).
+        if inner
+            .state()
+            .is_some_and(|s| s.pending_access.is_some() && s.created_at + PAIR_CODE_TTL_MS <= now)
+        {
+            inner.forget(now);
+            drop(inner);
+            let _ = self.api.delete();
         }
     }
 
@@ -848,10 +890,12 @@ impl Worker {
                 &device_fp,
                 &redeemer_host_fp,
             )),
-            outgoing: Some(c.access.clone()),
+            // F1: the partner gets nothing until the owner confirms the check value.
+            outgoing: None,
+            pending_access: Some(c.access.clone()),
             incoming: None,
             version: now,
-            mirror_pending: true,
+            mirror_pending: false,
         };
         if inner.store().save_pair_state(&state).is_err() {
             inner.changed(now);
@@ -859,10 +903,7 @@ impl Worker {
             let _ = self.api.delete();
             return;
         }
-        inner.apply(state.partner_device_fingerprint, state.outgoing.as_ref());
         inner.changed(now);
-        drop(inner);
-        self.flush();
     }
 
     /// §11.6: the server is the truth about the pair. No pair or another pair there: forget
@@ -936,6 +977,7 @@ impl Worker {
                     own_device_fingerprint: None,
                     check: None,
                     outgoing: None,
+                    pending_access: None,
                     incoming: record
                         .access
                         .0
@@ -1201,6 +1243,12 @@ mod tests {
                 })),
             );
         }
+        fn confirm_params(&self) -> LocalPairConfirm {
+            LocalPairConfirm {
+                pair_id: pair_id(),
+                operator_intent: lomi_remote_protocol::rpc::Confirmed::Confirmed,
+            }
+        }
         fn ready(&mut self) {
             Roster::apply(
                 &mut self.p,
@@ -1216,7 +1264,9 @@ mod tests {
             let code = self.create();
             let proof = PairKey::derive(&code.code, &ACCOUNT).device_proof(&PHONE_FP, &NONE);
             self.created(proof);
-            wait("verified pair", || {
+            wait("verified pair", || self.p.state().is_some());
+            self.p.confirm(self.confirm_params()).unwrap();
+            wait("mirror", || {
                 self.p.state().is_some_and(|s| !s.mirror_pending)
             });
             // The server holds the same pair, so a READY's reconcile keeps it.
@@ -1248,7 +1298,7 @@ mod tests {
     }
 
     #[test]
-    fn a_verified_redeem_stores_the_access_wipes_the_code_and_publishes_the_mirror() {
+    fn a_verified_redeem_waits_for_the_owner_then_confirm_grants_and_publishes_the_mirror() {
         let mut r = rig();
         let (status, events) = r.p.subscribe();
         assert!(status.pair.is_none() && status.code.is_none());
@@ -1266,6 +1316,37 @@ mod tests {
         );
         assert!(r.p.status().code.is_some());
         r.created(key.device_proof(&PHONE_FP, &NONE));
+        wait("pending pair", || r.p.state().is_some());
+        let state = r.p.state().unwrap();
+        assert_eq!(
+            state.outgoing, None,
+            "nothing is granted before the owner confirms"
+        );
+        assert_eq!(state.pending_access, Some(work()));
+        assert!(r.p.status().pair.unwrap().awaiting_confirm);
+        assert!(r.inbox.take().is_empty(), "no access applied");
+        assert!(!r.fake.calls().iter().any(|c| c.starts_with("put")));
+        // A wrong pair id or an access change cannot skip the confirmation.
+        let other = LocalPairConfirm {
+            pair_id: PairId::try_from("99999999-9999-4999-8999-999999999999".to_owned()).unwrap(),
+            ..r.confirm_params()
+        };
+        assert_eq!(r.p.confirm(other), Err(LocalError::InvalidArgument));
+        assert_eq!(
+            r.p.access_set(LocalPairAccessSet {
+                access: PairAccess::preset(AccessPreset::Full),
+                operator_intent: lomi_remote_protocol::rpc::Confirmed::Confirmed,
+            }),
+            Err(LocalError::Conflict)
+        );
+        assert_eq!(r.p.state().unwrap().outgoing, None);
+        let status = r.p.confirm(r.confirm_params()).unwrap();
+        assert!(!status.pair.unwrap().awaiting_confirm);
+        assert_eq!(
+            r.p.confirm(r.confirm_params()),
+            Err(LocalError::Conflict),
+            "nothing pending any more"
+        );
         wait("mirror", || {
             r.fake.calls().iter().any(|c| c.starts_with("put"))
         });
@@ -1274,6 +1355,7 @@ mod tests {
         });
         let state = r.p.state().unwrap();
         assert_eq!(state.outgoing, Some(work()));
+        assert_eq!(state.pending_access, None);
         assert_eq!(state.partner_device_fingerprint, Some(PHONE_FP));
         assert_eq!(state.me.kind, PairMemberKind::Host);
         assert_eq!(
@@ -1291,6 +1373,27 @@ mod tests {
             e,
             LocalHostEvent::PairChanged(s) if s.pair.is_some()
         )));
+    }
+
+    #[test]
+    fn an_unconfirmed_pair_dissolves_after_ten_minutes() {
+        let mut r = rig();
+        let code = r.create();
+        r.created(PairKey::derive(&code.code, &ACCOUNT).device_proof(&PHONE_FP, &NONE));
+        wait("pending pair", || r.p.state().is_some());
+        r.clock.store(T0 + PAIR_CODE_TTL_MS - 1, Ordering::SeqCst);
+        r.p.job(Job::Wake);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(r.p.state().is_some() && !r.fake.calls().contains(&"delete".to_owned()));
+        r.clock.store(T0 + PAIR_CODE_TTL_MS, Ordering::SeqCst);
+        r.p.job(Job::Wake);
+        wait("delete", || r.fake.calls().contains(&"delete".to_owned()));
+        wait("forgotten", || r.p.state().is_none());
+        assert_eq!(
+            r.p.confirm(r.confirm_params()),
+            Err(LocalError::Conflict),
+            "nothing left to confirm"
+        );
     }
 
     #[test]

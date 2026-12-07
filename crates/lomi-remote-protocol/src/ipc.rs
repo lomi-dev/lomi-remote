@@ -1375,6 +1375,9 @@ pub enum LocalCall {
     PairTrust(crate::LocalPairTrust),
     #[serde(rename = "pair.access.set")]
     PairAccessSet(crate::LocalPairAccessSet),
+    /// Creator only: the owner saw the same check value on both devices; grants the access.
+    #[serde(rename = "pair.confirm")]
+    PairConfirm(crate::LocalPairConfirm),
     #[serde(rename = "pair.unpair")]
     Unpair(LocalOperatorIntent),
     /// Subscribe this connection to `LocalStreamEvent::Host`; answers the current `PairStatus`.

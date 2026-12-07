@@ -48,7 +48,7 @@ desktops.
 | D1 | The code is always shown by the **sharing** device (desktop or CLI) and typed or scanned on the viewing one. |
 | D2 | 8 symbols `XXXX-XXXX` + QR + link, valid 10 minutes, single use. |
 | D3 | A `web` member expires 30 days after its last use (instead of 12 h); expiry dissolves the pair (`revokedBy: "expiry"`). |
-| D4 | After pairing both devices show the same 8-symbol `check` (§5.6); comparing is optional. |
+| D4 | After pairing both devices show the same 8-symbol `check` (§5.6); the creating owner must confirm it matches before the Host grants access (F1). |
 | D5 | No per-connection consent (`confirm`/`auto` and 6-digit approvals are removed): pairing is the consent; disconnecting is immediate. |
 | D6 | Variant B: with `workspace.open` (presets `work`, `full`) the viewer may reopen one of the sharing Host's recent workspaces (`workspace.recent`, `workspace.open`, §9.2). Never a path, never a folder browser. Only the owner closes a workspace, locally. |
 | D7 | A closed desktop shares nothing; while it shares, the system does not sleep (as today). |
@@ -72,8 +72,10 @@ desktops.
   never leaves the two devices. Both sides prove knowledge of it with MACs over
   their key fingerprints (§5). The server and relay cannot swap a key without
   the code. Residual risk: the server knows `lookup` and could brute-force the
-  40-bit code offline within the 10 minutes; D4 `check` detects the resulting
-  key swap.
+  40-bit code offline within the 10 minutes and pair its own key. The creating
+  Host therefore grants no access until its owner confirms that the D4 `check`
+  is the same on both devices (§5.5, `pair.confirm`); an unconfirmed pair
+  dissolves after 10 minutes. A swapped key shows a different `check`.
 
 ## 4. Data model (auth-app, Postgres)
 
@@ -227,8 +229,15 @@ debug builds).
   not match; try again".
 - The **creator's Host** receives `pair.created` with the redeemer's
   fingerprints and `deviceProof` and verifies it with the code it still holds.
-  Only then does it store access and publish its mirror. On mismatch, or when
-  it no longer holds the code, it calls `DELETE /remote/pair`.
+  Only then does it store the pair, with the chosen access held as *pending*:
+  no access is applied and no mirror is published. On mismatch, or when it no
+  longer holds the code, it calls `DELETE /remote/pair`.
+- The **creating owner** compares the `check` on both screens. "Codes match"
+  (`pair.confirm`, §10) moves the pending access to `outgoing`, applies it and
+  publishes the mirror (§7.5). "Codes differ" is `pair.unpair`. A pair not
+  confirmed within 10 minutes of `pair.created` is dissolved by the Host
+  (`DELETE /remote/pair`, local record forgotten), also after a Host restart.
+  Until then `pair.access.set` answers `CONFLICT`.
 - **Reverse access** (desktop↔desktop): the creator's Host has verified
   `redeemerHostFp` and `deviceFp` (in `deviceProof`); the redeemer app has
   verified `hostFp` and `creatorDeviceFp` (in `hostProof`) and hands them to its
@@ -242,7 +251,9 @@ check = Crockford8(first 5 bytes of SHA-256("lomi-pair-check" ‖ hostFp ‖ cre
 
 Both devices compute it from the fingerprints they verified and show it as
 `XXXX-XXXX` next to "Connected: woro-macbook ↔ iPhone". Equal values mean no
-key was swapped.
+key was swapped. The creating owner must confirm that they are equal before
+the Host grants any access (§5.5); the redeemer only shows the value (and
+"Waiting for confirmation on <name>" while it has no access).
 
 ## 6. Presets and capabilities
 
@@ -368,8 +379,8 @@ One transaction holding the account lock:
 ```
 
 (`hostBundle` has the same JSON as in `/remote/session`; key arrays shortened
-here.) `access` is empty until the creator's Host verifies `deviceProof` and
-publishes its mirror (§7.5), normally within one second.
+here.) `access` is empty until the creator's Host verifies `deviceProof`, its
+owner confirms the check value (§5.5) and the Host publishes its mirror (§7.5).
 
 ### 7.4 `GET /remote/pair` — state (Host, Device or Account)
 
@@ -618,13 +629,15 @@ New `LocalCall` variants (wire `method`), all owner-local:
 | `pair.code.cancel` | `{}` | `PairStatus` |
 | `pair.trust` | `LocalPairTrust` | `PairStatus` |
 | `pair.access.set` | `LocalPairAccessSet` | `PairStatus` |
+| `pair.confirm` | `LocalPairConfirm` | `PairStatus` |
 | `pair.unpair` | `LocalOperatorIntent` | `PairStatus` |
 | `host.events` | `{}` | `PairStatus`, then `LocalStreamEvent::Host` events on this connection |
 
 Errors (`LocalError`): `UNAVAILABLE` (signed out, offline or server error),
 `CONFLICT` (pair exists for `pair.code.create`; no pair for `pair.access.set`,
-`pair.trust`), `INVALID_ARGUMENT` (reverse access when the partner cannot view,
-`pair.trust` for another `pairId`), `PERMISSION_DENIED`.
+`pair.trust`; nothing pending for `pair.confirm`, or `pair.access.set` while
+access is pending), `INVALID_ARGUMENT` (reverse access when the partner cannot view,
+`pair.trust` or `pair.confirm` for another `pairId`), `PERMISSION_DENIED`.
 
 ```json LocalRequest
 {"version": {"major": 1, "minor": 0}, "requestId": "r1", "call": {"method": "pair.code.create", "params": {"access": {"preset": "work", "capabilities": ["workspace.read", "terminal.observe", "terminal.control", "terminal.manage", "files.read", "files.write", "git.read", "git.write", "chat.read", "chat.send", "workspace.open"]}, "name": "woro-macbook", "device": {"deviceId": "0d1e2f3a-4b5c-4d6e-8f7a-8b9c0d1e2f3a", "fingerprint": "310913755ee1c58c09eef389720086f0fa82078ee52bdc320c3d9e615b4ce2b4"}, "operatorIntent": "confirmed"}}}
@@ -656,6 +669,16 @@ send `access.changed`, then `PUT /remote/pair/access` (retried from a
 persisted outbox until acknowledged; the local record is the truth meanwhile).
 `access: null` turns sharing off for the partner.
 
+```json LocalPairConfirm
+{"pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60", "operatorIntent": "confirmed"}
+```
+
+`pair.confirm` (creator only): the owner saw the same `check` on both devices.
+The pending access becomes `outgoing` (new `version`), is applied, and the
+mirror is published like `pair.access.set`. Until then `PairView` has
+`awaitingConfirm: true` and `outgoing: null`; after it `awaitingConfirm` is
+`false`.
+
 ```json PairStatus
 {
   "pair": {
@@ -666,7 +689,8 @@ persisted outbox until acknowledged; the local record is the truth meanwhile).
     "incoming": null,
     "partnerDeviceFingerprint": "8f19b5654b541d8e28b2d0a5c3dda1175a05d54f312ab5b924f9b4a2f053ab40",
     "partnerHostFingerprint": null,
-    "check": "QS0TWNFM"
+    "check": "QS0TWNFM",
+    "awaitingConfirm": false
   },
   "code": null
 }
@@ -692,7 +716,10 @@ every relay reconnect it calls `GET /remote/pair` and reconciles (§11.6).
 Workspaces are shared automatically only while `outgoing` is set.
 
 CLI (`lomiremote`, E1C): `pair [--access view|work|full]` (code + QR in the
-terminal), `access`, `access set view|work|full|off`, `unpair`. No "I have a
+terminal; once connected it shows the check value and, on a terminal, asks
+"Does the other device show the same code? [y/N]": y confirms, anything else
+unpairs; without a terminal it leaves the pair pending), `pair --confirm`
+(confirms a pending pair later), `access`, `access set view|work|full|off`, `unpair`. No "I have a
 code": the CLI cannot view.
 
 ## 11. Sequences
@@ -711,15 +738,16 @@ CLI                     Host (woro-server)           auth-app/relay             
  |                       |                             |--- {pair, hostBundle, ----->| verify hostProof + bundle
  |                       |                             |     hostProof}              | pin Host key, show check
  |                       |<- EVENT pair.created -------| (deviceProof)               |
- |                       | verify deviceProof, store   |                             |
- |                       | access, wipe code           |                             |
+ |                       | verify deviceProof, keep    |                             |
+ |                       | access pending, wipe code   |                             |
+ | y: same check? ------>| pair.confirm: apply access  |                             |
  |                       |-- PUT /pair/access -------->| mirror, epoch 2             |
  |                       |                             |-- inventory.changed ------->| POST /remote/session
  |                       |                             |                             | -> hosts:[woro-server]
  |                       |<====== circuit (attested pairId), Noise XX, directory + access.changed =====>|
 ```
 
-Target: redeem → visible workspaces < 2 s.
+Target: confirmation → visible workspaces < 2 s.
 
 ### 11.2 Desktop ↔ desktop and reverse access
 
@@ -728,8 +756,8 @@ Target: redeem → visible workspaces < 2 s.
 2. A (`woro-linux`): "I have a code" → redeem with `hostId` of its embedded
    Host → verify `hostProof` (covers B's Host and device keys) → `pair.trust`
    to A's Host with B's fingerprints.
-3. B's Host verifies `deviceProof` (covers A's device and Host keys), stores
-   access B→A, publishes the mirror. A sees B's workspaces.
+3. B's Host verifies `deviceProof` (covers A's device and Host keys); B's owner
+   compares the `check` and confirms; B's Host stores access B→A, publishes the mirror. A sees B's workspaces.
 4. Later, A: partner card → "Share with this device" + preset →
    `pair.access.set` on A's Host → `PUT /remote/pair/access` (fromSlot 2,
    toSlot 1) → `pair.access_changed` → B gets `inventory.changed` and sees A's

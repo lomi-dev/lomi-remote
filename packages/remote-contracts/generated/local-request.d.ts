@@ -214,6 +214,10 @@ export type LocalCall =
       params: LocalPairAccessSet;
     }
   | {
+      method: "pair.confirm";
+      params: LocalPairConfirm;
+    }
+  | {
       method: "pair.unpair";
       params: LocalOperatorIntent;
     }
@@ -944,6 +948,10 @@ export interface LocalPairTrust {
 export interface LocalPairAccessSet {
   access?: PairAccess | null;
   operatorIntent: Confirmed;
+}
+export interface LocalPairConfirm {
+  operatorIntent: Confirmed;
+  pairId: PairId;
 }
 export interface LocalDirectState {
   enabled: boolean;

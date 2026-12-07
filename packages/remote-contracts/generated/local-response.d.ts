@@ -1218,6 +1218,7 @@ export interface PairAccess {
   preset: AccessPreset;
 }
 export interface PairView {
+  awaitingConfirm: boolean;
   check?: PairCheck | null;
   epoch: DecimalU64;
   incoming?: PairAccess | null;

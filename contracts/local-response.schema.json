@@ -4426,6 +4426,9 @@
     "PairView": {
       "additionalProperties": false,
       "properties": {
+        "awaitingConfirm": {
+          "type": "boolean"
+        },
         "check": {
           "anyOf": [
             {
@@ -4493,7 +4496,8 @@
         "pairId",
         "epoch",
         "me",
-        "partner"
+        "partner",
+        "awaitingConfirm"
       ],
       "type": "object"
     },

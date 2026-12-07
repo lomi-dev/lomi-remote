@@ -86,6 +86,8 @@ pub fn command() -> Command {
         .subcommand(Command::new("pair").about("Show a code, link and QR to connect a phone, browser or desktop to this computer")
             .arg(Arg::new("access").long("access").value_parser(["view", "work", "full"]).default_value("work")
                 .help("What the other device may do: view = look only, work = also type, edit files and use Git and chat, full = also push, run Git commands and let chat edit"))
+            .arg(Arg::new("confirm").long("confirm").action(ArgAction::SetTrue)
+                .help("Confirm a pending pair: the other device shows the same check value as this computer"))
             .arg(json_flag()))
         .subcommand(Command::new("access").about("Show the paired device and what it may do; `access set` changes it")
             .subcommand(Command::new("set").about("Change what the paired device may do on this computer (off stops sharing)")

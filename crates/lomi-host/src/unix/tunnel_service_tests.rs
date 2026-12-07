@@ -617,6 +617,7 @@ fn pair_state(partner: &Identity, preset: Option<AccessPreset>) -> PairState {
         own_device_fingerprint: None,
         check: None,
         outgoing: preset.map(access),
+        pending_access: None,
         incoming: None,
         version: 1,
         mirror_pending: false,
@@ -1575,9 +1576,9 @@ fn a_stream_for_an_unshared_workspace_is_refused_for_every_kind() {
 // ---- device pairing: access, admission, `workspace.recent/open`, the pairing flow -------------
 
 use lomi_remote_protocol::{
-    DecimalU64, LocalHostEvent, LocalPairAccessSet, LocalPairCodeCreate, PAIR_CODE_TTL_MS,
-    PairAccessPutParams, PairAccessPutResult, PairCodeCancelResult, PairCodeCreateParams,
-    PairCodeCreateResult, PairDeleteResult, PairGetResult,
+    DecimalU64, LocalHostEvent, LocalPairAccessSet, LocalPairCodeCreate, LocalPairConfirm,
+    PAIR_CODE_TTL_MS, PairAccessPutParams, PairAccessPutResult, PairCodeCancelResult,
+    PairCodeCreateParams, PairCodeCreateResult, PairDeleteResult, PairGetResult,
     ipc::{LocalCall, LocalError, LocalResult},
 };
 
@@ -2265,6 +2266,21 @@ fn pairing_end_to_end_code_proof_access_admission_and_revocation() {
         )
     };
     roster.apply(&created(key.device_proof(&device_fp, &NONE)));
+    eventually("the pending pair", || {
+        fx.store(|s| s.pair_state().unwrap())
+            .is_some_and(|p| p.pending_access.is_some())
+    });
+    assert_eq!(
+        api.count("access_put"),
+        0,
+        "nothing is published before the owner confirms"
+    );
+    pairing
+        .confirm(LocalPairConfirm {
+            pair_id: PairId::from_bytes(PAIR_ID).unwrap(),
+            operator_intent: lomi_remote_protocol::rpc::Confirmed::Confirmed,
+        })
+        .unwrap();
     eventually("the pair and its mirror", || {
         api.count("access_put") == 1
             && fx
