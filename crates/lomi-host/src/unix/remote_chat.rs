@@ -111,6 +111,20 @@ fn permission_cap(p: ChatPermissions) -> Capability {
         ChatPermissions::Full => Capability::ChatPermissionsFull,
     }
 }
+/// Calls that need only `chat.read` (spec §6: `view` keeps chat readable at level `Off`).
+fn read_only(method: lomi_remote_protocol::Method) -> bool {
+    use lomi_remote_protocol::Method as M;
+    matches!(
+        method,
+        M::ChatProviders
+            | M::ChatThreadsList
+            | M::ChatThreadGet
+            | M::ChatSubscribe
+            | M::ChatTurnDiff
+            | M::ChatThreadCommands
+            | M::ChatTabsList
+    )
+}
 /// A grant may create or send to a thread of mode `p` only when it carries that
 /// mode's capability and the workspace's current level allows the mode.
 fn permits(grant: &Grant, level: ChatLevel, p: ChatPermissions) -> bool {
@@ -1783,7 +1797,7 @@ impl Chat {
     ) -> Result<RpcResult, RemoteError> {
         let ws = String::from(scope.workspace);
         let handle = self.handle()?;
-        if scope.level == ChatLevel::Off {
+        if scope.level == ChatLevel::Off && !read_only(call.method()) {
             handle.ctx.audit(
                 grant,
                 &ws,
@@ -2276,7 +2290,7 @@ async fn run_call(
 ) -> Result<Reply, RemoteError> {
     let ws = String::from(scope.workspace);
     let level = ctx.effective(&ws, scope);
-    if level == ChatLevel::Off || ctx.is_locked() {
+    if (level == ChatLevel::Off && !read_only(call.method())) || ctx.is_locked() {
         return Err(ctx.deny(grant, &ws, call.method().as_str(), "chat disabled"));
     }
     let ok = |r| Ok(Reply::Result(r));
@@ -3279,12 +3293,56 @@ esac; done
             ..fx.scope.clone()
         };
         let err = fx
-            .run_as(&fx.grant, &off, rpc("chat.providers", json!({})), &mut None)
+            .run_as(
+                &fx.grant,
+                &off,
+                rpc(
+                    "chat.thread.create",
+                    json!({"operationId":op(),"providerId":"claude","model":"m","effort":null,
+                        "permissions":"read-only","workspaceMode":"project","title":null}),
+                ),
+                &mut None,
+            )
             .unwrap_err();
         assert_eq!(err.code(), ErrorCode::ScopeDenied);
         let audit = fx.audit();
         assert_eq!(audit.matches("\"op\":\"deny\"").count(), 2, "{audit}");
         assert!(fx.create("read-only").is_ok());
+        // `view` (level Off) still reads chat.
+        for m in ["chat.providers", "chat.threads.list", "chat.tabs.list"] {
+            let params = if m == "chat.threads.list" {
+                json!({"cursor":null,"limit":10})
+            } else {
+                json!({})
+            };
+            let r = fx.run_as(&fx.grant, &off, rpc(m, params), &mut None);
+            assert!(r.is_ok(), "{m}: {r:?}");
+        }
+        let t = fx.create("read-only").unwrap();
+        for (m, params) in [
+            (
+                "chat.thread.get",
+                json!({"threadId":String::from(t.thread_id),"limit":10}),
+            ),
+            (
+                "chat.subscribe",
+                json!({"threadId":String::from(t.thread_id),"after":null}),
+            ),
+        ] {
+            let r = fx.run_as(&fx.grant, &off, rpc(m, params), &mut None);
+            assert!(r.is_ok(), "{m}: {r:?}");
+        }
+        let denied = fx.run_as(
+            &fx.grant,
+            &off,
+            rpc(
+                "chat.send",
+                json!({"operationId":op(),"threadId":String::from(t.thread_id),
+                    "expectedRevision":t.revision.0.to_string(),"text":TEXT,"attachments":[]}),
+            ),
+            &mut None,
+        );
+        assert_eq!(denied.unwrap_err().code(), ErrorCode::ScopeDenied);
     }
 
     #[test]
@@ -6050,7 +6108,15 @@ esac; done
             ..fx.scope.clone()
         };
         let denied = fx
-            .run_as(&fx.grant, &off, rpc("chat.tabs.list", json!({})), &mut None)
+            .run_as(
+                &fx.grant,
+                &off,
+                rpc(
+                    "chat.tab.open",
+                    json!({"operationId":op(),"tabId":op(),"threadId":null}),
+                ),
+                &mut None,
+            )
             .unwrap_err();
         assert_eq!(denied.code(), ErrorCode::ScopeDenied);
     }
