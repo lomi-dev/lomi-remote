@@ -132,7 +132,10 @@ mod tests {
         let host = HostId::try_from("c25f73d4-4a06-478a-aef0-85586eaae01f".to_owned()).unwrap();
         let runtime =
             RuntimeId::try_from("664f9f98-8a5c-4ae5-80c1-82c6a5b3d45e".to_owned()).unwrap();
-        let status = LocalResult::PairStatus(Box::new(PairStatus { pair: None }));
+        let status = LocalResult::PairStatus(Box::new(PairStatus {
+            pair: None,
+            host: None,
+        }));
         for call in [
             LocalCall::PairStatus {},
             LocalCall::HostEvents {},

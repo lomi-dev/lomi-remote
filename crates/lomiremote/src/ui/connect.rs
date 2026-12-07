@@ -331,7 +331,10 @@ mod tests {
     impl Backend for Fake {
         fn request(&mut self, call: LocalCall) -> Result<LocalResult, &'static str> {
             self.0.push(call);
-            Ok(LocalResult::PairStatus(Box::new(PairStatus { pair: None })))
+            Ok(LocalResult::PairStatus(Box::new(PairStatus {
+                pair: None,
+                host: None,
+            })))
         }
     }
     fn key(code: KeyCode) -> KeyEvent {

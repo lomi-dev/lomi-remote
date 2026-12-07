@@ -707,9 +707,15 @@ mirror is published like `pair.access.set`. Until then `PairView` has
     "partnerHostFingerprint": null,
     "check": "QS0TWNFM",
     "awaitingConfirm": false
-  }
+  },
+  "host": {"hostId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", "fingerprint": "accae98330c69067bbff530a1d9ffcb22f10a14e117b01f7baf0d963ea866332"}
 }
 ```
+
+`host` is this Host's own identity (`hostId` and identity fingerprint, the
+same format as `partnerHostFingerprint`), `null` while the Host is not signed
+in. A desktop viewer passes it to `directory.pairCodeNew` as
+`viewerHostFingerprint` and sends `hostId` in `POST /remote/pair/codes`.
 
 Host events (`LocalStreamEvent::Host`, adjacently tagged `event`/`data`):
 
@@ -718,7 +724,7 @@ Host events (`LocalStreamEvent::Host`, adjacently tagged `event`/`data`):
 ```
 
 ```json LocalHostEvent
-{"event": "pair.changed", "data": {"pair": null}}
+{"event": "pair.changed", "data": {"pair": null, "host": null}}
 ```
 
 `pair.changed` follows every change of `PairStatus` (pair redeemed, confirmed

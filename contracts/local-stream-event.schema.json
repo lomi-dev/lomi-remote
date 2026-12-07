@@ -289,6 +289,15 @@
       ],
       "type": "object"
     },
+    "HostId": {
+      "maxLength": 36,
+      "minLength": 36,
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      },
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
     "IdentityFingerprintHex": {
       "maxLength": 64,
       "minLength": 64,
@@ -647,6 +656,22 @@
       "pattern": "^[0-9A-HJKMNP-TV-Z]{8}$",
       "type": "string"
     },
+    "PairHostIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "fingerprint": {
+          "$ref": "#/$defs/IdentityFingerprintHex"
+        },
+        "hostId": {
+          "$ref": "#/$defs/HostId"
+        }
+      },
+      "required": [
+        "hostId",
+        "fingerprint"
+      ],
+      "type": "object"
+    },
     "PairId": {
       "maxLength": 36,
       "minLength": 36,
@@ -711,6 +736,16 @@
     "PairStatus": {
       "additionalProperties": false,
       "properties": {
+        "host": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairHostIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "pair": {
           "anyOf": [
             {

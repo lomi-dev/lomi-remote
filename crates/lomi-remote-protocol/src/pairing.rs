@@ -481,7 +481,16 @@ dto!(PairView {
     // Sharer: the owner has not confirmed the check value yet; `outgoing` stays None until then.
     awaiting_confirm: bool
 });
-dto!(PairStatus { pair: Option<PairView> });
+// This Host's own identity, so a desktop can name it in `POST /remote/pair/codes`.
+dto!(PairHostIdentity {
+    host_id: HostId,
+    fingerprint: IdentityFingerprintHex
+});
+dto!(PairStatus {
+    pair: Option<PairView>,
+    // None until the Host is signed in with its identity ready.
+    host: Option<PairHostIdentity>
+});
 dto!(LocalWorkspaceOpenRequest {
     recent_id: RecentWorkspaceId,
     name: LocalProjectName,

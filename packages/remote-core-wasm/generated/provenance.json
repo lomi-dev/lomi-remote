@@ -52,7 +52,7 @@
     "crates/lomi-remote-protocol/src/lib.rs": "d7f60e9d1388ec2ef7e3e96edf9bd1de818bd9cade456b685de1cf725083110d",
     "crates/lomi-remote-protocol/src/limits.rs": "d9820fdb6cb5b3d36b269d319177ec3516c0a4fa277a0871a44fabde0bc75a2e",
     "crates/lomi-remote-protocol/src/operations.rs": "f9be153bd0899d56d24b95dc3f6c8370c6d0b986eebe9888b970085dc5a342b6",
-    "crates/lomi-remote-protocol/src/pairing.rs": "85b4631d7e6d3364e3fa2829286a8d5069bb368a4c897b1c82a5ca13178dc0f3",
+    "crates/lomi-remote-protocol/src/pairing.rs": "496f43b205a1eebf35ee31d31daa7fca7a6d267fd0b316dc61127b5ca7f74127",
     "crates/lomi-remote-protocol/src/primitives.rs": "5f7309d7183f82f4f7676aa37ebca0414ff28a6390ef00ef5be82bc28a25f0f4",
     "crates/lomi-remote-protocol/src/rpc.rs": "30b94823d8fb7651bbacb009ee1262beee4ff7388edf4e10dc1b75636f2932ee",
     "crates/lomi-remote-protocol/src/streams.rs": "8cc6cc9706af9febcf928bcb0d6bd436112e45c6bec59a412a0191a00e587a5c",

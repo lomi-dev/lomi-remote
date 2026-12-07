@@ -2566,6 +2566,7 @@ pub(super) fn install(
     let pairing = Pairing::new(
         store.clone(),
         account,
+        host_id,
         host_fp,
         Arc::new(pairing::HttpApi),
         Arc::new(now_ms),

@@ -25,12 +25,12 @@ use lomi_host_http::{
 use lomi_host_store::{HostStore, PairState};
 use lomi_remote_crypto::pairing::{self as crypto, NONE, PairKey};
 use lomi_remote_protocol::{
-    AccessPreset, Capability, DecimalU64, ErrorCode, HostAccessCredential, IdentityFingerprintHex,
-    LocalHostEvent, LocalPairAccessSet, LocalPairConfirm, LocalPairRedeem, LocalPairTrust,
-    LocalWorkspaceOpenRequest, PAIR_CODE_TTL_MS, PairAccess, PairAccessPutParams,
-    PairAccessPutResult, PairDeleteResult, PairGetResult, PairLookupHex, PairMemberKind,
-    PairMemberRecord, PairPeer, PairProofHex, PairRecord, PairRedeemParams, PairRedeemResult,
-    PairSlot, PairStatus, PairView,
+    AccessPreset, Capability, DecimalU64, ErrorCode, HostAccessCredential, HostId,
+    IdentityFingerprintHex, LocalHostEvent, LocalPairAccessSet, LocalPairConfirm, LocalPairRedeem,
+    LocalPairTrust, LocalWorkspaceOpenRequest, PAIR_CODE_TTL_MS, PairAccess, PairAccessPutParams,
+    PairAccessPutResult, PairDeleteResult, PairGetResult, PairHostIdentity, PairLookupHex,
+    PairMemberKind, PairMemberRecord, PairPeer, PairProofHex, PairRecord, PairRedeemParams,
+    PairRedeemResult, PairSlot, PairStatus, PairView,
     ipc::LocalError,
     tunnel::{Hello, StaleEpoch},
 };
@@ -122,6 +122,7 @@ pub(super) type AccessHook = Box<dyn Fn(Option<&PairAccess>) + Send>;
 struct Inner {
     store: Arc<Mutex<HostStore>>,
     account: [u8; 16],
+    host_id: [u8; 16],
     host_fp: [u8; 32],
     handle: Option<Handle>,
     hook: Option<AccessHook>,
@@ -232,6 +233,12 @@ impl Inner {
     fn status(&self) -> PairStatus {
         PairStatus {
             pair: self.state().as_ref().map(view),
+            host: HostId::from_bytes(self.host_id)
+                .ok()
+                .map(|host_id| PairHostIdentity {
+                    host_id,
+                    fingerprint: fingerprint_hex(&self.host_fp),
+                }),
         }
     }
     /// Every change of `PairStatus` ends here: tunnels re-read, subscribers hear `pair.changed`.
@@ -316,6 +323,7 @@ impl Pairing {
     pub(super) fn new(
         store: Arc<Mutex<HostStore>>,
         account: [u8; 16],
+        host_id: [u8; 16],
         host_fp: [u8; 32],
         api: Arc<dyn PairApi>,
         clock: Clock,
@@ -325,6 +333,7 @@ impl Pairing {
             inner: Arc::new(Mutex::new(Inner {
                 store,
                 account,
+                host_id,
                 host_fp,
                 handle: None,
                 hook: None,
@@ -1010,6 +1019,7 @@ mod tests {
 
     const ACCOUNT: [u8; 16] = [1; 16];
     const HOST_FP: [u8; 32] = [0x11; 32];
+    const HOST_ID: [u8; 16] = [0x22; 16];
     const T0: u64 = 10_000_000_000;
     const PAIR: &str = "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60";
 
@@ -1120,6 +1130,7 @@ mod tests {
         let p = Pairing::new(
             store,
             ACCOUNT,
+            HOST_ID,
             HOST_FP,
             fake.clone(),
             Arc::new(move || c.load(Ordering::SeqCst)),

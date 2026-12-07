@@ -4293,6 +4293,22 @@
       "pattern": "^[0-9A-HJKMNP-TV-Z]{8}$",
       "type": "string"
     },
+    "PairHostIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "fingerprint": {
+          "$ref": "#/$defs/IdentityFingerprintHex"
+        },
+        "hostId": {
+          "$ref": "#/$defs/HostId"
+        }
+      },
+      "required": [
+        "hostId",
+        "fingerprint"
+      ],
+      "type": "object"
+    },
     "PairId": {
       "maxLength": 36,
       "minLength": 36,
@@ -4357,6 +4373,16 @@
     "PairStatus": {
       "additionalProperties": false,
       "properties": {
+        "host": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairHostIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "pair": {
           "anyOf": [
             {

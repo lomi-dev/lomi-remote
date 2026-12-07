@@ -745,6 +745,7 @@ impl Fx {
         let pairing = Pairing::new(
             self.coordinator.owner.store_handle(),
             ACCOUNT,
+            [0x44; 16],
             host_fp,
             api.clone(),
             Arc::new(now),
@@ -2433,6 +2434,8 @@ fn pair_status_follows_the_installed_pairing() {
     let Ok(LocalResult::PairStatus(status)) = local(&fx, LocalCall::PairStatus {}) else {
         panic!("pair.status")
     };
+    let host = status.host.expect("own identity");
+    assert_eq!(host.host_id.to_bytes(), [0x44; 16]);
     let pair = status.pair.expect("the fixture is paired");
     assert_eq!(pair.pair_id.to_bytes(), PAIR_ID);
     assert_eq!(pair.outgoing, Some(access(AccessPreset::Full)));
