@@ -368,8 +368,9 @@ impl Pairing {
             .ok();
         pairing
     }
-    /// Drops this clone and waits for the worker to end (and release the store); the other
-    /// clones (uplink roster and policy) must already be gone, or this waits for them.
+    /// Drops this clone and waits up to 2 s for the worker to end (and release the store); the
+    /// other clones (uplink roster and policy) must already be gone. A clone still held elsewhere
+    /// must not hang shutdown: the worker then ends whenever that clone goes.
     pub(super) fn close(self) {
         let worker = self
             .worker
@@ -377,7 +378,12 @@ impl Pairing {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         drop(self);
-        if let Some(worker) = worker {
+        let Some(worker) = worker else { return };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !worker.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if worker.is_finished() {
             let _ = worker.join();
         }
     }
