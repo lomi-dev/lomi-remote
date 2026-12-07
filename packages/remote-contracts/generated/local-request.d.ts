@@ -198,12 +198,8 @@ export type LocalCall =
       params: {};
     }
   | {
-      method: "pair.code.create";
-      params: LocalPairCodeCreate;
-    }
-  | {
-      method: "pair.code.cancel";
-      params: {};
+      method: "pair.redeem";
+      params: LocalPairRedeem;
     }
   | {
       method: "pair.trust";
@@ -392,6 +388,7 @@ export type CapabilitySet = Capability[];
  * Permission preset of one access direction. `Custom` is an explicit capability set.
  */
 export type AccessPreset = "view" | "work" | "full" | "custom";
+export type PairCode = string;
 export type DeviceId = string;
 export type IdentityFingerprintHex = string;
 export type DeviceDisplayName = string;
@@ -921,8 +918,9 @@ export interface LocalChatThreadDelete {
 export interface LocalChatAuditRead {
   limit: PageLimit;
 }
-export interface LocalPairCodeCreate {
+export interface LocalPairRedeem {
   access: PairAccess;
+  code: PairCode;
   device?: LocalPairDevice | null;
   name: DeviceDisplayName;
   operatorIntent: Confirmed;

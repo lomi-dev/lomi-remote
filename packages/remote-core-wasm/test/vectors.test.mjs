@@ -84,8 +84,8 @@ test('pairing vectors (contracts/pairing-vectors.json) give the same bytes as Ru
     else assert.equal(coreJson(0, 'pair.parseCode', { input: p.input }).code, p.code, p.input);
   }
   for (const c of v.cases) {
-    for (const link of Object.values(c.links)) assert.deepEqual(coreJson(0, 'pair.parseCode', { input: link }), { code: c.code, display: c.display }, c.name);
-    const args = { code: c.code, accountId: c.accountId, deviceFingerprint: c.deviceFingerprint, redeemerHostFingerprint: c.redeemerHostFingerprint };
+    assert.deepEqual(coreJson(0, 'pair.parseCode', { input: c.display }), { code: c.code, display: c.display }, c.name);
+    const args = { code: c.code, accountId: c.accountId, deviceFingerprint: c.deviceFingerprint, viewerHostFingerprint: c.viewerHostFingerprint };
     assert.deepEqual(coreJson(0, 'pair.prepare', args), { lookup: c.lookup, deviceProof: c.deviceProof }, c.name);
   }
 });
@@ -100,6 +100,26 @@ test('pairing args are wiped after the call', () => {
 });
 
 // Keep last: it retires the instance.
+test('the viewer holds a code, cancels it and refuses a pair.created it cannot vouch for', () => {
+  const { handle } = coreJson(0, 'directory.new', { accountId: '6f1c2b3a-4d5e-4f60-8a71-92b3c4d5e6f7', deviceId: 'd' });
+  const nowMs = 1765031300000;
+  assert.deepEqual(coreJson(handle, 'directory.pairCodeState', { nowMs }), { open: false });
+  const offer = coreJson(handle, 'directory.pairCodeNew', { deviceFingerprint: 'ab'.repeat(32), nowMs });
+  assert.match(offer.code, /^[0-9A-HJKMNP-TV-Z]{8}$/);
+  assert.match(offer.lookup, /^[0-9a-f]{64}$/);
+  assert.match(offer.deviceProof, /^[0-9a-f]{64}$/);
+  assert.equal(offer.expiresAt, String(nowMs + 600000));
+  assert.equal(coreJson(handle, 'directory.pairCodeState', { nowMs }).code, offer.code);
+  assert.deepEqual(coreJson(handle, 'directory.pairCodeState', { nowMs: nowMs + 600000 }), { open: false });
+  coreJson(handle, 'directory.pairCodeNew', { deviceFingerprint: 'ab'.repeat(32), nowMs });
+  const event = { seq: '1', pairId: '5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60', epoch: '1', you: 2,
+    partner: { slot: 1, kind: 'host', name: 'woro-server', deviceId: null, hostId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d',
+      deviceFingerprint: null, hostFingerprint: 'cd'.repeat(32), lastSeenAt: null }, hostProof: '00'.repeat(32) };
+  assert.equal(errorOf(() => coreCall(handle, 'directory.applyPairCreated', { data: event, nowMs })).code, 'proofMismatch');
+  assert.deepEqual(coreJson(handle, 'directory.pairCodeCancel'), { cancelled: false }, 'a failed attempt used the code up');
+  coreFree(handle);
+});
+
 test('a WebAssembly trap retires the instance', () => {
   assert.throws(() => _guard(() => { throw new WebAssembly.RuntimeError('unreachable'); }), /CORE_BROKEN/);
   assert.throws(() => coreCall(0, 'version'), /CORE_BROKEN/);

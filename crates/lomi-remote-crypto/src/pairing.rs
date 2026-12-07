@@ -5,9 +5,9 @@
 //! ```text
 //! K           = HKDF-SHA256(salt = account id (16 bytes), ikm = ASCII(code), info = "lomi-pair-key")
 //! lookup      = HMAC(K, "lomi-pair-lookup")
-//! hostProof   = HMAC(K, "lomi-pair-host"   ‖ hostFp   ‖ creatorDeviceFp)
-//! deviceProof = HMAC(K, "lomi-pair-device" ‖ deviceFp ‖ redeemerHostFp)
-//! check       = Crockford8(SHA-256("lomi-pair-check" ‖ hostFp ‖ creatorDeviceFp ‖ deviceFp ‖ redeemerHostFp)[..5])
+//! hostProof   = HMAC(K, "lomi-pair-host"   ‖ hostFp   ‖ sharerDeviceFp)
+//! deviceProof = HMAC(K, "lomi-pair-device" ‖ deviceFp ‖ viewerHostFp)
+//! check       = Crockford8(SHA-256("lomi-pair-check" ‖ hostFp ‖ sharerDeviceFp ‖ deviceFp ‖ viewerHostFp)[..5])
 //! ```
 //!
 //! HMAC and HKDF are written out over `sha2` (RFC 2104 / RFC 5869, checked against the RFC
@@ -22,12 +22,8 @@ use zeroize::Zeroizing;
 
 /// A SHA-256 key fingerprint (`identity.rs` `fingerprint()`); [`NONE`] when the key is absent.
 pub type Fingerprint = [u8; 32];
-/// The fingerprint of an absent key (CLI creator device, redeemer without a Host).
+/// The fingerprint of an absent key (CLI sharer device, viewer without a Host).
 pub const NONE: Fingerprint = [0; 32];
-
-pub const WEB_LINK_PREFIX: &str = "https://remote.lomi.dev/pair#";
-pub const DESKTOP_LINK_PREFIX: &str = "lomi://pair?code=";
-pub const MOBILE_LINK_PREFIX: &str = "https://mobile.lomi.dev/pair#";
 
 const KEY_INFO: &[u8] = b"lomi-pair-key";
 const LOOKUP: &[u8] = b"lomi-pair-lookup";
@@ -94,16 +90,11 @@ pub fn generate_code() -> Result<PairCode> {
     Ok(code_from_bytes(&bytes))
 }
 
-/// User input → canonical code: a bare code or one of the three links (§5.2); drops `-` and
-/// ASCII spaces, uppercases, maps `O`→`0`, `I`/`L`→`1`. `None` unless exactly 8 alphabet symbols.
+/// User input → canonical code: drops `-` and ASCII spaces, uppercases, maps `O`→`0`,
+/// `I`/`L`→`1`. `None` unless exactly 8 alphabet symbols.
 pub fn parse_code(input: &str) -> Option<PairCode> {
-    let input = input.trim_matches(' ');
-    let bare = [WEB_LINK_PREFIX, DESKTOP_LINK_PREFIX, MOBILE_LINK_PREFIX]
-        .iter()
-        .find_map(|p| input.strip_prefix(p))
-        .unwrap_or(input);
     let mut code = Zeroizing::new(String::with_capacity(PAIR_CODE_LEN));
-    for c in bare.chars().filter(|c| *c != '-' && *c != ' ') {
+    for c in input.chars().filter(|c| *c != '-' && *c != ' ') {
         let c = match c.to_ascii_uppercase() {
             'O' => '0',
             'I' | 'L' => '1',
@@ -136,37 +127,33 @@ impl PairKey {
     pub fn lookup(&self) -> [u8; 32] {
         hmac(&self.0[..], &[LOOKUP])
     }
-    /// Computed by the creator's Host over its own key and the creator desktop's device key.
-    pub fn host_proof(&self, host_fp: &Fingerprint, creator_device_fp: &Fingerprint) -> [u8; 32] {
-        hmac(&self.0[..], &[HOST, host_fp, creator_device_fp])
+    /// Computed by the sharer's Host over its own key and the sharer desktop's device key.
+    pub fn host_proof(&self, host_fp: &Fingerprint, sharer_device_fp: &Fingerprint) -> [u8; 32] {
+        hmac(&self.0[..], &[HOST, host_fp, sharer_device_fp])
     }
-    /// Computed by the redeemer over its device key and its embedded Host key.
-    pub fn device_proof(
-        &self,
-        device_fp: &Fingerprint,
-        redeemer_host_fp: &Fingerprint,
-    ) -> [u8; 32] {
-        hmac(&self.0[..], &[DEVICE, device_fp, redeemer_host_fp])
+    /// Computed by the viewer over its device key and its embedded Host key.
+    pub fn device_proof(&self, device_fp: &Fingerprint, viewer_host_fp: &Fingerprint) -> [u8; 32] {
+        hmac(&self.0[..], &[DEVICE, device_fp, viewer_host_fp])
     }
-    /// Redeemer: constant-time check of the `hostProof` the server returned.
+    /// Viewer: constant-time check of the `hostProof` in `pair.created`.
     pub fn verify_host_proof(
         &self,
         host_fp: &Fingerprint,
-        creator_device_fp: &Fingerprint,
+        sharer_device_fp: &Fingerprint,
         proof: &[u8],
     ) -> bool {
-        self.host_proof(host_fp, creator_device_fp)
+        self.host_proof(host_fp, sharer_device_fp)
             .ct_eq(proof)
             .into()
     }
-    /// Creator's Host: constant-time check of the `deviceProof` in `pair.created`.
+    /// Sharer's Host: constant-time check of the `deviceProof` the server returned on redeem.
     pub fn verify_device_proof(
         &self,
         device_fp: &Fingerprint,
-        redeemer_host_fp: &Fingerprint,
+        viewer_host_fp: &Fingerprint,
         proof: &[u8],
     ) -> bool {
-        self.device_proof(device_fp, redeemer_host_fp)
+        self.device_proof(device_fp, viewer_host_fp)
             .ct_eq(proof)
             .into()
     }
@@ -175,16 +162,16 @@ impl PairKey {
 /// The value both devices show after pairing (D4); equal on both screens means no key was swapped.
 pub fn check(
     host_fp: &Fingerprint,
-    creator_device_fp: &Fingerprint,
+    sharer_device_fp: &Fingerprint,
     device_fp: &Fingerprint,
-    redeemer_host_fp: &Fingerprint,
+    viewer_host_fp: &Fingerprint,
 ) -> PairCheck {
     let digest = Sha256::new()
         .chain_update(CHECK)
         .chain_update(host_fp)
-        .chain_update(creator_device_fp)
+        .chain_update(sharer_device_fp)
         .chain_update(device_fp)
-        .chain_update(redeemer_host_fp)
+        .chain_update(viewer_host_fp)
         .finalize();
     let mut first = [0u8; 5];
     first.copy_from_slice(&digest[..5]);
@@ -247,18 +234,15 @@ mod tests {
     #[test]
     fn parse_refuses_foreign_input() {
         for bad in [
-            "https://evil.example/pair#K7Q4M2XD",
-            "lomi://pair?code=K7Q4M2XD&x=1",
+            "https://example.test/K7Q4M2XD",
+            "scheme://K7Q4M2XD",
             "K7Q4M2XDK7Q4M2XD",
             "ŁK7Q4M2X",
             "K7Q4\u{0}M2XD",
         ] {
             assert!(parse_code(bad).is_none(), "{bad}");
         }
-        assert_eq!(
-            parse_code("lomi://pair?code=k7q4-m2xd").unwrap().as_str(),
-            "K7Q4M2XD"
-        );
+        assert_eq!(parse_code(" k7q4-m2xd ").unwrap().as_str(), "K7Q4M2XD");
     }
 
     #[test]

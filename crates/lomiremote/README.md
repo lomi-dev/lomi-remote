@@ -64,9 +64,10 @@ in `? Shortcuts`. Adding opens a centered name field and a Select directory
 button. The directory picker supports mouse and keyboard navigation, reads
 directory entries only, and preserves the form when cancelled. Creating a
 workspace registers the existing directory without creating or moving files.
-`i` opens Connect a device: the pairing status, `c` shows a one-time code with
-a QR code and countdown (choose view, work or full), `a` changes the access,
-`u` disconnects after a confirmation.
+`i` opens Connect a device: the pairing status, `c` is "I have a code" (type the
+code the other device shows, choose view, work or full, Enter connects), `y`
+confirms the check value, `a` changes the access, `u` disconnects after a
+confirmation.
 Closing the dashboard restores mouse capture, raw mode, alternate screen and
 cursor state independently; it never sends a host stop command.
 Untrusted labels have control characters
@@ -97,16 +98,19 @@ Workspace removal and `unpair` require `--confirm` and pass through local
 IPC admission. Removing a registration never requests deletion of project files.
 
 
-Device pairing connects one phone, browser or desktop to this computer:
+Device pairing shares this computer with one phone, browser or desktop. The other
+device shows a code ("Connect a device"); you type it here and choose what it may do:
 
 ```sh
-lomiremote pair [--access view|work|full]   # code XXXX-XXXX, link and QR; waits for the other device
+lomiremote pair K7Q4-M2XD --access view|work|full   # redeem the code; then confirm the check value
 lomiremote access                           # who is paired and what each side may do
 lomiremote access set view|work|full|off    # change what the paired device may do
 lomiremote unpair --confirm                 # disconnect it
 ```
 
-The other device types or scans the code; the CLI has no command to enter one.
+`pair` prints the check value; on a terminal it asks whether the other device shows the
+same one (`y` grants the access). Without a terminal or with `--json` the pair stays pending:
+run `lomiremote pair --confirm` after comparing. The CLI never shows a code.
 
 Terminal commands inspect the current workspace context and domain revision
 before each explicit mutation. The configured `default` profile starts the

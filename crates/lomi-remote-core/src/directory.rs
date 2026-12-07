@@ -15,9 +15,11 @@
 //! workspaces ([`Directory::apply_ready_state`]). `revoked` wipes the directory.
 //!
 //! Pairing (`docs/specs/pairing.md`): the directory holds the account's [`Pair`] and lists only
-//! the partner's Host. The partner Host key is pinned only from a pairing MAC: `hostProof`
-//! verified here ([`Directory::apply_pair_redeem`]) or `deviceProof` verified by the desktop's own
-//! Host ([`Directory::trust_pair`]); the server never sets or replaces it. A different value from
+//! the partner's Host. This device is the viewer: it creates the code ([`Directory::pair_code_new`],
+//! held in memory for 10 minutes, never stored) and the sharer redeems it. The partner Host key is
+//! pinned only from a pairing MAC: `hostProof` of the `pair.created` event verified here
+//! ([`Directory::apply_pair_created`]) or the pair as the desktop's own Host verified it
+//! ([`Directory::trust_pair`]); the server never sets or replaces it. A different value from
 //! the server is kept as pending (`pinMismatch`, no tunnel) and never adopted: a new key means
 //! pairing again. Without a pair, or when the server reports no pair or another one, the
 //! directory lists no Host ([`Effect::PairRevoked`]). `access.changed` from the Host updates the
@@ -46,11 +48,10 @@ use crate::tunnel::{hex, unhex};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use lomi_remote_crypto::pairing::{self, Fingerprint, PairCheck, PairCode, PairKey};
-use lomi_remote_crypto::{Role, SignedBundle};
 use lomi_remote_protocol::tunnel::{
     DirectoryChange, DirectoryChat, DirectoryMessage, DirectoryTerminal,
 };
-use lomi_remote_protocol::{PairAccess, PairMemberRecord, PairRedeemResult, PairSlot};
+use lomi_remote_protocol::{PairAccess, PairCreatedEvent, PairSlot};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use zeroize::{Zeroize, Zeroizing};
@@ -106,9 +107,11 @@ pub enum Error {
     Malformed,
     /// The response belongs to another account or device.
     Mismatch,
-    /// Pairing: `hostProof`, the Host bundle or a member key does not match the code. Call
-    /// `DELETE /remote/pair` and ask for a new code.
+    /// Pairing: `pair.created` does not match the held code (`hostProof`, a member key, no code or
+    /// an expired one). Call `DELETE /remote/pair` and ask for a new code.
     ProofMismatch,
+    /// The OS entropy source failed.
+    Entropy,
 }
 
 /// What a merge did.
@@ -226,15 +229,6 @@ impl Pair {
     }
 }
 
-fn member(r: &PairRedeemResult, slot: PairSlot) -> Result<&PairMemberRecord, Error> {
-    r.pair
-        .members
-        .0
-        .iter()
-        .find(|m| m.slot == slot)
-        .ok_or(Error::Malformed)
-}
-
 /// A member's fingerprint as sent by the server; absent = [`pairing::NONE`].
 fn member_fp(
     f: Option<&lomi_remote_protocol::IdentityFingerprintHex>,
@@ -256,10 +250,45 @@ pub struct Directory {
     /// Highest revoked epoch per Host id; entries at or below it are ignored.
     revoked: BTreeMap<String, u64>,
     pair: Option<Pair>,
+    /// The code this viewer shows; memory only, never in the blob.
+    open_code: Option<OpenCode>,
     /// The path that last completed a tunnel, per `(host id, network)`; the network is an opaque
     /// label from the platform (for example a hash of the Wi-Fi's gateway).
     paths: BTreeMap<(String, String), Path>,
     wiped: bool,
+}
+
+/// The pairing code this viewer created and waits for the sharer to redeem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OpenCode {
+    code: PairCode,
+    device_fp: Fingerprint,
+    viewer_host_fp: Fingerprint,
+    expires_at: u64,
+}
+
+/// A fresh code and what `POST /remote/pair/codes` needs of it.
+#[derive(Debug)]
+pub struct PairCodeOffer {
+    pub code: PairCode,
+    pub lookup: [u8; 32],
+    pub device_proof: [u8; 32],
+    /// Unix ms; the server's own expiry is never later.
+    pub expires_at: u64,
+}
+
+/// What a verified `pair.created` adopted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairCreated {
+    pub pair_id: String,
+    pub epoch: u64,
+    pub check: PairCheck,
+    pub partner_name: String,
+    pub partner_kind: String,
+    pub host_id: String,
+    pub host_fingerprint: Fingerprint,
+    /// The sharer desktop's device key; [`pairing::NONE`] for the CLI.
+    pub partner_device_fingerprint: Fingerprint,
 }
 
 /// Remembered paths kept; a new one past it replaces the oldest key.
@@ -321,6 +350,7 @@ impl Directory {
             hosts: BTreeMap::new(),
             revoked: BTreeMap::new(),
             pair: None,
+            open_code: None,
             paths: BTreeMap::new(),
             wiped: false,
         }
@@ -349,6 +379,7 @@ impl Directory {
             p.pending = None;
         }
         self.paths.clear();
+        self.open_code = None;
         self.wiped = true;
     }
 
@@ -379,83 +410,142 @@ impl Directory {
         }
     }
 
-    /// Redeemer: checks the `POST /remote/pair/redeem` response (`body`) against the code the
-    /// user entered and this device's own keys, then pins the creator's Host key. Checks
-    /// `hostProof` (constant time), the Host bundle's signature, account and id, and that the
-    /// server recorded this device's keys. Returns the D4 check value. Every failure but
-    /// [`Error::Wiped`] is [`Error::ProofMismatch`] (the server holds a pair this device could
-    /// not verify): nothing changed; call `DELETE /remote/pair`.
-    pub fn apply_pair_redeem(
+    /// Viewer: generates the code to show, derives `lookup` and `deviceProof` for
+    /// `POST /remote/pair/codes` and holds the code for 10 minutes, replacing an open one. When the
+    /// call fails, [`Directory::pair_code_cancel`].
+    pub fn pair_code_new(
         &mut self,
-        code: &PairCode,
         device_fp: &Fingerprint,
-        redeemer_host_fp: &Fingerprint,
-        body: &[u8],
-    ) -> Result<PairCheck, Error> {
+        viewer_host_fp: &Fingerprint,
+        now: u64,
+    ) -> Result<PairCodeOffer, Error> {
         self.live()?;
-        self.verify_pair_redeem(code, device_fp, redeemer_host_fp, body)
-            .map_err(|_| Error::ProofMismatch)
+        let account = uuid_bytes(&self.account_id)?;
+        let code = pairing::generate_code().map_err(|_| Error::Entropy)?;
+        let key = PairKey::derive(&code, &account);
+        let expires_at = now.saturating_add(lomi_remote_protocol::PAIR_CODE_TTL_MS);
+        self.open_code = Some(OpenCode {
+            code: code.clone(),
+            device_fp: *device_fp,
+            viewer_host_fp: *viewer_host_fp,
+            expires_at,
+        });
+        Ok(PairCodeOffer {
+            lookup: key.lookup(),
+            device_proof: key.device_proof(device_fp, viewer_host_fp),
+            code,
+            expires_at,
+        })
     }
 
-    fn verify_pair_redeem(
-        &mut self,
-        code: &PairCode,
-        device_fp: &Fingerprint,
-        redeemer_host_fp: &Fingerprint,
-        body: &[u8],
-    ) -> Result<PairCheck, Error> {
-        let text = std::str::from_utf8(body)
-            .ok()
-            .filter(|_| body.len() <= crate::session::MAX_RESPONSE_BYTES)
-            .ok_or(Error::Malformed)?;
-        let value = json::parse(text).map_err(|_| Error::Malformed)?;
-        let r: PairRedeemResult = serde_json::from_value(value).map_err(|_| Error::Malformed)?;
-        if r.pair.you != Some(PairSlot::REDEEMER) {
-            return Err(Error::Malformed);
+    /// Wipes the held code; true when there was one (then `DELETE /remote/pair/codes`).
+    pub fn pair_code_cancel(&mut self) -> bool {
+        self.open_code.take().is_some()
+    }
+
+    /// Whether a code is held (it may have expired; [`Directory::pair_code`] checks).
+    pub fn has_pair_code(&self) -> bool {
+        self.open_code.is_some()
+    }
+
+    /// The held code unless it expired (an expired one is wiped).
+    pub fn pair_code(&mut self, now: u64) -> Option<(&PairCode, u64)> {
+        if self.open_code.as_ref().is_some_and(|c| c.expires_at <= now) {
+            self.open_code = None;
         }
-        let (creator, me) = (
-            member(&r, PairSlot::CREATOR)?,
-            member(&r, PairSlot::REDEEMER)?,
-        );
-        let host_id = String::from(creator.host_id.ok_or(Error::Malformed)?);
-        let bundle: SignedBundle =
-            serde_json::from_value(r.host_bundle.clone()).map_err(|_| Error::Malformed)?;
-        let host_fp = bundle
-            .bundle
-            .fingerprint()
-            .map_err(|_| Error::ProofMismatch)?;
-        let creator_device_fp = member_fp(creator.device_fingerprint.as_ref())?;
-        let proof = pairing::hex32(r.host_proof.expose_wire()).ok_or(Error::Malformed)?;
-        let account = uuid_bytes(&self.account_id)?;
-        let genuine = bundle.verify(&host_fp).is_ok()
-            && bundle.bundle.role == Role::Host
-            && bundle.bundle.account_id == account
-            && bundle.bundle.subject_id == uuid_bytes(&host_id)?
-            && member_fp(creator.host_fingerprint.as_ref())? == host_fp
-            && member_fp(me.device_fingerprint.as_ref())? == *device_fp
-            && member_fp(me.host_fingerprint.as_ref())? == *redeemer_host_fp
-            && PairKey::derive(code, &account).verify_host_proof(
-                &host_fp,
-                &creator_device_fp,
-                &proof,
-            );
-        if !genuine {
+        self.open_code.as_ref().map(|c| (&c.code, c.expires_at))
+    }
+
+    /// Viewer: the `pair.created` device-feed event (`data`). Verifies `hostProof` over the
+    /// sharer's keys with the held code, pins the sharer's Host key, wipes the code and returns the
+    /// D4 check value. An event for the pair already adopted changes nothing. Every other failure
+    /// (no held or an expired code, a wrong proof, a malformed event) uses the code up and is
+    /// [`Error::ProofMismatch`]: the server holds a pair this device cannot vouch for; call
+    /// `DELETE /remote/pair`.
+    pub fn apply_pair_created(&mut self, data: &Object, now: u64) -> Result<PairCreated, Error> {
+        self.live()?;
+        let Ok(e) =
+            serde_json::from_value::<PairCreatedEvent>(serde_json::Value::Object(data.clone()))
+        else {
+            self.open_code = None;
             return Err(Error::ProofMismatch);
+        };
+        if let Some(p) = self
+            .pair
+            .as_ref()
+            .filter(|p| p.pair_id == String::from(e.pair_id))
+        {
+            return Self::adopted(p).ok_or(Error::ProofMismatch);
         }
-        let check = pairing::check(&host_fp, &creator_device_fp, device_fp, redeemer_host_fp);
-        self.hosts.retain(|id, _| *id == host_id);
-        self.paths.retain(|(h, _), _| *h == host_id);
+        let open = self.open_code.take().filter(|c| c.expires_at > now);
+        let created = open
+            .and_then(|open| self.verify_pair_created(&open, &e))
+            .ok_or(Error::ProofMismatch)?;
+        self.hosts.retain(|id, _| *id == created.host_id);
+        self.paths.retain(|(h, _), _| *h == created.host_id);
         self.pair = Some(Pair {
-            pair_id: String::from(r.pair.pair_id),
-            epoch: r.pair.epoch.0,
-            check: Some(check.as_str().to_owned()),
-            partner_name: Some(creator.name.as_str().to_owned()),
-            partner_kind: Some(json_name(serde_json::to_value(creator.kind))),
-            host_fingerprint: Some(host_fp),
-            host_id: Some(host_id),
+            pair_id: created.pair_id.clone(),
+            epoch: created.epoch,
+            check: Some(created.check.as_str().to_owned()),
+            partner_name: Some(created.partner_name.clone()),
+            partner_kind: Some(created.partner_kind.clone()),
+            host_fingerprint: Some(created.host_fingerprint),
+            host_id: Some(created.host_id.clone()),
             pending: None,
         });
-        Ok(check)
+        Ok(created)
+    }
+
+    fn adopted(p: &Pair) -> Option<PairCreated> {
+        Some(PairCreated {
+            pair_id: p.pair_id.clone(),
+            epoch: p.epoch,
+            check: PairCheck::try_from(p.check.clone()?).ok()?,
+            partner_name: p.partner_name.clone()?,
+            partner_kind: p.partner_kind.clone()?,
+            host_id: p.host_id.clone()?,
+            host_fingerprint: p.host_fingerprint?,
+            // Not kept: only the first answer carries it.
+            partner_device_fingerprint: pairing::NONE,
+        })
+    }
+
+    fn verify_pair_created(&self, open: &OpenCode, e: &PairCreatedEvent) -> Option<PairCreated> {
+        let sharer = &e.partner;
+        if e.you != PairSlot::VIEWER || sharer.slot != PairSlot::SHARER || !sharer.kind.can_share()
+        {
+            return None;
+        }
+        let host_id = String::from(sharer.host_id?);
+        let host_fp = member_fp(sharer.host_fingerprint.as_ref()).ok()?;
+        let sharer_device_fp = member_fp(sharer.device_fingerprint.as_ref()).ok()?;
+        let proof = pairing::hex32(e.host_proof.as_ref()?.expose_wire())?;
+        let account = uuid_bytes(&self.account_id).ok()?;
+        if host_fp == pairing::NONE
+            || !PairKey::derive(&open.code, &account).verify_host_proof(
+                &host_fp,
+                &sharer_device_fp,
+                &proof,
+            )
+        {
+            return None;
+        }
+        let check = pairing::check(
+            &host_fp,
+            &sharer_device_fp,
+            &open.device_fp,
+            &open.viewer_host_fp,
+        );
+        Some(PairCreated {
+            pair_id: String::from(e.pair_id),
+            epoch: e.epoch.0,
+            check,
+            partner_name: sharer.name.as_str().to_owned(),
+            partner_kind: json_name(serde_json::to_value(sharer.kind)),
+            host_id,
+            host_fingerprint: host_fp,
+            partner_device_fingerprint: sharer_device_fp,
+        })
     }
 
     /// Desktop: adopts the pair as the desktop's own Host verified it (`pair.changed` /
@@ -781,7 +871,7 @@ impl Directory {
         }
         let mut next = self.clone();
         // The server is the source of truth for the pair: none or another one ends ours (a new
-        // pair is adopted only through `apply_pair_redeem` / `trust_pair`).
+        // pair is adopted only through `apply_pair_created` / `trust_pair`).
         let mut ended = Effect::Unchanged;
         match (&r.pair, &mut next.pair) {
             (Some(s), Some(p)) if String::from(s.pair_id) == p.pair_id => {

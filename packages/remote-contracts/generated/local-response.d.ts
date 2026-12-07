@@ -152,10 +152,6 @@ export type LocalResult =
       value: PairStatus;
     }
   | {
-      type: "pairCode";
-      value: LocalPairCode;
-    }
-  | {
       type: "rpc";
       value: RpcResponse;
     }
@@ -370,6 +366,7 @@ export type BoundedList8 = LocalChatAuditLine[];
  * @maxItems 8
  */
 export type BoundedList9 = string[];
+export type PairCheck = string;
 export type Capability =
   | (
       | "workspace.read"
@@ -393,8 +390,6 @@ export type CapabilitySet = Capability[];
  * Permission preset of one access direction. `Custom` is an explicit capability set.
  */
 export type AccessPreset = "view" | "work" | "full" | "custom";
-export type PairCode = string;
-export type PairCheck = string;
 export type PairMemberKind = ("desktop" | "mobile" | "web") | "host";
 export type DeviceDisplayName = string;
 export type PairSlot = number;
@@ -1201,21 +1196,7 @@ export interface LocalDirectStatus {
   port?: number | null;
 }
 export interface PairStatus {
-  code?: LocalPairCode | null;
   pair?: PairView | null;
-}
-export interface LocalPairCode {
-  access: PairAccess;
-  code: PairCode;
-  expiresAt: DecimalU64;
-}
-/**
- * One access direction: what the viewing device may do on the sharing Host. A named preset
- * always carries exactly its capabilities; `custom` carries any non-empty closed set.
- */
-export interface PairAccess {
-  capabilities: CapabilitySet;
-  preset: AccessPreset;
 }
 export interface PairView {
   awaitingConfirm: boolean;
@@ -1228,6 +1209,14 @@ export interface PairView {
   partner: PairPeer;
   partnerDeviceFingerprint?: IdentityFingerprintHex | null;
   partnerHostFingerprint?: IdentityFingerprintHex | null;
+}
+/**
+ * One access direction: what the viewing device may do on the sharing Host. A named preset
+ * always carries exactly its capabilities; `custom` carries any non-empty closed set.
+ */
+export interface PairAccess {
+  capabilities: CapabilitySet;
+  preset: AccessPreset;
 }
 export interface PairPeer {
   kind: PairMemberKind;

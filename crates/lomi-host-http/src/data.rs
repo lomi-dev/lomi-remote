@@ -249,15 +249,12 @@ impl DataTransport {
         )?;
         Ok(())
     }
-    pub fn pair_code_create(
+    pub fn pair_redeem(
         &self,
-        request: &PairCodeCreateParams,
+        request: &PairRedeemParams,
         access: &HostAccessCredential,
-    ) -> Result<PairCodeCreateResult> {
-        self.pair_call("POST", "/remote/pair/codes", Some(request), access)
-    }
-    pub fn pair_code_cancel(&self, access: &HostAccessCredential) -> Result<PairCodeCancelResult> {
-        self.pair_call::<(), _>("DELETE", "/remote/pair/codes", None, access)
+    ) -> Result<PairRedeemResult> {
+        self.pair_call("POST", "/remote/pair/redeem", Some(request), access)
     }
     pub fn pair_get(&self, access: &HostAccessCredential) -> Result<PairGetResult> {
         self.pair_call::<(), _>("GET", "/remote/pair", None, access)

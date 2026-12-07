@@ -1,30 +1,36 @@
-//! "Connect a device" screen: pairing status, a one-time code with QR and countdown, the access
-//! preset and unpairing, over the Host's `pair.*` calls (pairing.md §10). Same flow as
-//! `lomiremote pair|access|unpair`; the Host answers each poll, nothing is pushed here.
+//! "Connect a device" screen: pairing status, "I have a code" (the other device's code and the
+//! access preset in one form), confirming the check value, the access and unpairing, over the
+//! Host's `pair.*` calls (pairing.md §10). Same flow as `lomiremote pair|access|unpair`; the Host
+//! answers each poll, nothing is pushed here.
 use super::{Backend, shortcuts, theme};
-use crate::pairing::{self, countdown, now_ms, pair_link, qr_lines};
+use crate::pairing;
 use crossterm::event::{KeyCode, KeyEvent};
+use lomi_remote_crypto::pairing::parse_code;
 use lomi_remote_protocol::{
-    PairStatus,
+    LocalPairConfirm, PairStatus,
     ipc::{LocalCall, LocalOperatorIntent, LocalResult},
     rpc::Confirmed,
 };
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Clear, Paragraph},
 };
 
 const LEVELS: [&str; 4] = ["view", "work", "full", "off"];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Mode {
     Status,
-    /// Choosing the preset for a new code (`false`) or the access of the pair (`true`).
+    /// Choosing the access of the pair.
     Choose {
-        access: bool,
+        index: usize,
+    },
+    /// The other device's code and the preset for it; no auto-submit, the preset is chosen first.
+    Code {
+        input: String,
         index: usize,
     },
     ConfirmUnpair,
@@ -54,13 +60,6 @@ impl Connect {
                 self.message = None;
                 self.status = Some(*status);
             }
-            Ok(LocalResult::PairCode(code)) => {
-                self.message = None;
-                self.status = Some(PairStatus {
-                    pair: None,
-                    code: Some(code),
-                });
-            }
             _ => self.message = Some(failure),
         }
     }
@@ -72,7 +71,7 @@ impl Connect {
             "Pairing is unavailable. Sign in and check the connection.",
         );
     }
-    /// Called about once a second: keeps the countdown and a redeemed code current.
+    /// Called about once a second: keeps the pair current.
     pub(super) fn poll(&mut self, backend: &mut impl Backend) -> bool {
         if self.open && self.mode == Mode::Status {
             let result = backend.request(LocalCall::PairStatus {});
@@ -86,19 +85,17 @@ impl Connect {
     fn paired(&self) -> bool {
         self.status.as_ref().is_some_and(|s| s.pair.is_some())
     }
-    fn code_open(&self) -> bool {
-        self.status.as_ref().is_some_and(|s| s.code.is_some())
+    fn awaiting(&self) -> Option<lomi_remote_protocol::PairId> {
+        let p = self.status.as_ref()?.pair.as_ref()?;
+        p.awaiting_confirm.then_some(p.pair_id)
     }
-    fn close(&mut self, backend: &mut impl Backend) {
-        if self.code_open() && !self.paired() {
-            let _ = backend.request(LocalCall::PairCodeCancel {});
-        }
+    fn close(&mut self) {
         self.open = false;
         self.mode = Mode::Status;
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent, backend: &mut impl Backend) {
-        match self.mode {
+        match self.mode.clone() {
             Mode::ConfirmUnpair => {
                 if matches!(key.code, KeyCode::Char('y') | KeyCode::Enter) {
                     let result = backend.request(LocalCall::Unpair(LocalOperatorIntent {
@@ -108,56 +105,85 @@ impl Connect {
                 }
                 self.mode = Mode::Status;
             }
-            Mode::Choose { access, index } => {
-                let count = if access { LEVELS.len() } else { 3 };
-                match key.code {
-                    KeyCode::Up => {
-                        self.mode = Mode::Choose {
-                            access,
-                            index: index.saturating_sub(1),
-                        }
+            Mode::Code { input, index } => match key.code {
+                KeyCode::Up => {
+                    self.mode = Mode::Code {
+                        input,
+                        index: index.saturating_sub(1),
                     }
-                    KeyCode::Down => {
-                        self.mode = Mode::Choose {
-                            access,
-                            index: (index + 1).min(count - 1),
-                        }
-                    }
-                    KeyCode::Enter => {
-                        self.mode = Mode::Status;
-                        let level = LEVELS[index];
-                        let call = if access {
-                            pairing::access_set_call(level)
-                        } else {
-                            pairing::preset_of(level).map(pairing::create_call)
-                        };
-                        if let Some(call) = call {
-                            let result = backend.request(call);
-                            self.apply(result, "That did not work. If a device is already paired, disconnect it first.");
-                        }
-                    }
-                    KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Status,
-                    _ => {}
                 }
-            }
+                KeyCode::Down => {
+                    self.mode = Mode::Code {
+                        input,
+                        index: (index + 1).min(2),
+                    }
+                }
+                KeyCode::Backspace => {
+                    let mut input = input;
+                    input.pop();
+                    self.mode = Mode::Code { input, index };
+                }
+                KeyCode::Char(c) if input.len() < 16 && (c.is_ascii_alphanumeric() || c == '-') => {
+                    self.mode = Mode::Code {
+                        input: format!("{input}{c}"),
+                        index,
+                    };
+                }
+                KeyCode::Enter => match (parse_code(&input), pairing::preset_of(LEVELS[index])) {
+                    (Some(code), Some(preset)) => {
+                        self.mode = Mode::Status;
+                        let result = backend.request(pairing::redeem_call(code, preset));
+                        self.apply(
+                            result,
+                            "That did not work: the code did not match or has expired, or a device is already paired.",
+                        );
+                    }
+                    _ => self.mode = Mode::Code { input, index },
+                },
+                KeyCode::Esc => self.mode = Mode::Status,
+                _ => self.mode = Mode::Code { input, index },
+            },
+            Mode::Choose { index } => match key.code {
+                KeyCode::Up => {
+                    self.mode = Mode::Choose {
+                        index: index.saturating_sub(1),
+                    }
+                }
+                KeyCode::Down => {
+                    self.mode = Mode::Choose {
+                        index: (index + 1).min(LEVELS.len() - 1),
+                    }
+                }
+                KeyCode::Enter => {
+                    self.mode = Mode::Status;
+                    if let Some(call) = pairing::access_set_call(LEVELS[index]) {
+                        let result = backend.request(call);
+                        self.apply(result, "That did not work. Confirm the check value first.");
+                    }
+                }
+                KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Status,
+                _ => {}
+            },
             Mode::Status => match key.code {
-                KeyCode::Esc | KeyCode::Char('q' | 'i') => self.close(backend),
+                KeyCode::Esc | KeyCode::Char('q' | 'i') => self.close(),
                 KeyCode::Char('r') => self.refresh(backend),
                 KeyCode::Char('c') if !self.paired() => {
-                    self.mode = Mode::Choose {
-                        access: false,
+                    self.mode = Mode::Code {
+                        input: String::new(),
                         index: 1,
                     }
                 }
-                KeyCode::Char('x') if self.code_open() => {
-                    let result = backend.request(LocalCall::PairCodeCancel {});
-                    self.apply(result, "The code could not be cancelled.");
-                }
-                KeyCode::Char('a') if self.paired() => {
-                    self.mode = Mode::Choose {
-                        access: true,
-                        index: 1,
+                KeyCode::Char('y') if self.awaiting().is_some() => {
+                    if let Some(pair_id) = self.awaiting() {
+                        let result = backend.request(LocalCall::PairConfirm(LocalPairConfirm {
+                            pair_id,
+                            operator_intent: Confirmed::Confirmed,
+                        }));
+                        self.apply(result, "The pair could not be confirmed. Try again.");
                     }
+                }
+                KeyCode::Char('a') if self.paired() && self.awaiting().is_none() => {
+                    self.mode = Mode::Choose { index: 1 }
                 }
                 KeyCode::Char('u') if self.paired() => self.mode = Mode::ConfirmUnpair,
                 _ => {}
@@ -181,24 +207,16 @@ impl Connect {
         for line in pairing::render(status).lines() {
             lines.push(plain(line.to_owned()));
         }
-        if let Some(code) = &status.code {
-            let link = pair_link(&code.code);
+        if self.awaiting().is_some() {
             lines.push(Line::raw(""));
-            lines.push(Line::styled(
-                format!(" Code: {}", code.code.display()),
-                Style::default()
-                    .fg(theme::TEXT)
-                    .add_modifier(Modifier::BOLD),
+            lines.push(muted(
+                "Compare the check value on both devices. y: codes match (grants access)."
+                    .to_owned(),
             ));
-            lines.push(muted(format!("or open {link}")));
-            let qr = Style::default().fg(Color::White).bg(Color::Black);
-            for row in qr_lines(&link) {
-                lines.push(Line::from(vec![Span::raw(" "), Span::styled(row, qr)]));
-            }
-            lines.push(muted(format!(
-                "Expires in {}",
-                countdown(code.expires_at.0, now_ms())
-            )));
+            lines.push(muted(
+                "u: codes differ (disconnects). Unconfirmed, the pair dissolves after 10 minutes."
+                    .to_owned(),
+            ));
         }
         lines
     }
@@ -231,19 +249,31 @@ impl Connect {
 
         let mut lines = self.lines();
         let hint = match self.mode {
+            Mode::Status if self.awaiting().is_some() => {
+                "y codes match  u codes differ  r refresh  esc close"
+            }
             Mode::Status if self.paired() => "a access  u disconnect  r refresh  esc close",
-            Mode::Status if self.code_open() => "x cancel code  r refresh  esc cancel and close",
-            Mode::Status => "c connect a device  r refresh  esc close",
+            Mode::Status => "c I have a code  r refresh  esc close",
             Mode::Choose { .. } => "up/down choose  enter confirm  esc back",
+            Mode::Code { .. } => "type the code  up/down access  enter connect  esc back",
             Mode::ConfirmUnpair => "y disconnect  any other key cancels",
         };
-        if let Mode::Choose { access, index } = self.mode {
+        let picker = match &self.mode {
+            Mode::Choose { index } => Some(("Access for the other device:", *index, 4)),
+            Mode::Code { input, index } => {
+                lines.push(Line::raw(""));
+                lines.push(Line::styled(
+                    format!(" Code from the other device: {input}_"),
+                    Style::default()
+                        .fg(theme::TEXT)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                Some(("The other device may:", *index, 3))
+            }
+            _ => None,
+        };
+        if let Some((what, index, count)) = picker {
             lines.push(Line::raw(""));
-            let what = if access {
-                "Access for the other device:"
-            } else {
-                "The other device may:"
-            };
             lines.push(Line::styled(
                 format!(" {what}"),
                 Style::default().fg(theme::TEXT),
@@ -254,7 +284,7 @@ impl Connect {
                 "full" => "full - also push, run Git commands, let chat edit and run code",
                 _ => "off - share nothing",
             };
-            for (i, level) in LEVELS.iter().enumerate().take(if access { 4 } else { 3 }) {
+            for (i, level) in LEVELS.iter().enumerate().take(count) {
                 let style = if i == index {
                     theme::selection_style(true)
                 } else {
@@ -294,24 +324,14 @@ mod tests {
     use super::*;
     use crate::ui::Dashboard;
     use crossterm::event::KeyModifiers;
-    use lomi_remote_protocol::{AccessPreset, DecimalU64, LocalPairCode, PairAccess, PairCode};
+    use lomi_remote_protocol::{AccessPreset, PairAccess};
     use ratatui::{Terminal, backend::TestBackend};
 
     struct Fake(Vec<LocalCall>);
     impl Backend for Fake {
         fn request(&mut self, call: LocalCall) -> Result<LocalResult, &'static str> {
-            self.0.push(call.clone());
-            match call {
-                LocalCall::PairCodeCreate(c) => Ok(LocalResult::PairCode(LocalPairCode {
-                    code: PairCode::try_from("K7Q4M2XD".to_owned()).unwrap(),
-                    expires_at: DecimalU64(now_ms() + 600_000),
-                    access: c.access,
-                })),
-                _ => Ok(LocalResult::PairStatus(Box::new(PairStatus {
-                    pair: None,
-                    code: None,
-                }))),
-            }
+            self.0.push(call);
+            Ok(LocalResult::PairStatus(Box::new(PairStatus { pair: None })))
         }
     }
     fn key(code: KeyCode) -> KeyEvent {
@@ -319,17 +339,16 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_creates_a_code_with_the_chosen_preset_and_cancels_it_on_close() {
+    fn the_screen_redeems_the_typed_code_with_the_chosen_preset() {
         let mut dashboard = Dashboard::default();
         let mut backend = Fake(Vec::new());
         dashboard.dispatch_key(key(KeyCode::Char('i')), &mut backend);
         assert!(dashboard.connect.open);
         dashboard.dispatch_key(key(KeyCode::Char('c')), &mut backend);
+        for c in "k7q4-m2xd".chars() {
+            dashboard.dispatch_key(key(KeyCode::Char(c)), &mut backend);
+        }
         dashboard.dispatch_key(key(KeyCode::Down), &mut backend);
-        dashboard.dispatch_key(key(KeyCode::Enter), &mut backend);
-        assert!(matches!(&backend.0[1],
-            LocalCall::PairCodeCreate(c) if c.access == PairAccess::preset(AccessPreset::Full).unwrap()));
-
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
         terminal.draw(|frame| dashboard.draw(frame)).unwrap();
         let text: String = terminal
@@ -339,13 +358,22 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect();
-        assert!(text.contains("K7Q4-M2XD") && text.contains("Expires in 9:"));
-
+        assert!(text.contains("k7q4-m2xd_") && text.contains("full - also push"));
+        // An incomplete code is not sent.
+        dashboard.dispatch_key(key(KeyCode::Backspace), &mut backend);
+        dashboard.dispatch_key(key(KeyCode::Enter), &mut backend);
+        assert!(
+            !backend
+                .0
+                .iter()
+                .any(|c| matches!(c, LocalCall::PairRedeem(_)))
+        );
+        dashboard.dispatch_key(key(KeyCode::Char('d')), &mut backend);
+        dashboard.dispatch_key(key(KeyCode::Enter), &mut backend);
+        assert!(matches!(backend.0.last(),
+            Some(LocalCall::PairRedeem(r)) if r.code.as_str() == "K7Q4M2XD"
+                && r.access == PairAccess::preset(AccessPreset::Full).unwrap()));
         dashboard.dispatch_key(key(KeyCode::Esc), &mut backend);
         assert!(!dashboard.connect.open);
-        assert!(matches!(
-            backend.0.last(),
-            Some(LocalCall::PairCodeCancel {})
-        ));
     }
 }

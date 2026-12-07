@@ -42,8 +42,7 @@ export type BoundedList = PairMemberRecord[];
 export type PairId = string;
 
 export interface PairRedeemResult {
-  hostBundle: unknown;
-  hostProof: PairProofHex;
+  deviceProof: PairProofHex;
   pair: PairRecord;
 }
 export interface PairRecord {

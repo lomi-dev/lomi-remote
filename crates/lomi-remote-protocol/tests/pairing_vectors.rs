@@ -80,10 +80,10 @@ struct Case {
     name: &'static str,
     code_bytes: [u8; 5],
     account: &'static str,
-    creator: &'static str,
-    redeemer: &'static str,
-    creator_device: bool,
-    redeemer_host: bool,
+    sharer: &'static str,
+    viewer: &'static str,
+    sharer_device: bool,
+    viewer_host: bool,
 }
 
 fn vectors() -> Value {
@@ -92,55 +92,55 @@ fn vectors() -> Value {
             name: "cli-to-mobile",
             code_bytes: [0x99, 0xee, 0x4a, 0x0b, 0xad],
             account: "6f1c2b3a-4d5e-4f60-8a71-92b3c4d5e6f7",
-            creator: "host",
-            redeemer: "mobile",
-            creator_device: false,
-            redeemer_host: false,
+            sharer: "host",
+            viewer: "mobile",
+            sharer_device: false,
+            viewer_host: false,
         },
         Case {
             name: "desktop-to-desktop",
             code_bytes: [0x12, 0x34, 0x56, 0x78, 0x9a],
             account: "0b8f6a52-1c3d-4e5f-9a0b-1c2d3e4f5a6b",
-            creator: "desktop",
-            redeemer: "desktop",
-            creator_device: true,
-            redeemer_host: true,
+            sharer: "desktop",
+            viewer: "desktop",
+            sharer_device: true,
+            viewer_host: true,
         },
         Case {
             name: "desktop-to-web",
             code_bytes: [0xde, 0xad, 0xbe, 0xef, 0x01],
             account: "d3b07384-d113-4ec4-9f1b-2c6a7e8f9a0b",
-            creator: "desktop",
-            redeemer: "web",
-            creator_device: true,
-            redeemer_host: false,
+            sharer: "desktop",
+            viewer: "web",
+            sharer_device: true,
+            viewer_host: false,
         },
         Case {
             name: "cli-to-desktop",
             code_bytes: [0x5a, 0x5a, 0x5a, 0x5a, 0x5a],
             account: "c157a790-2b4c-4d6e-8f01-a2b3c4d5e6f8",
-            creator: "host",
-            redeemer: "desktop",
-            creator_device: false,
-            redeemer_host: true,
+            sharer: "host",
+            viewer: "desktop",
+            sharer_device: false,
+            viewer_host: true,
         },
         Case {
             name: "all-zero-code",
             code_bytes: [0; 5],
             account: "00000000-0000-4000-8000-000000000001",
-            creator: "host",
-            redeemer: "web",
-            creator_device: false,
-            redeemer_host: false,
+            sharer: "host",
+            viewer: "web",
+            sharer_device: false,
+            viewer_host: false,
         },
         Case {
             name: "all-ones-code",
             code_bytes: [0xff; 5],
             account: "ffffffff-ffff-4fff-bfff-fffffffffffe",
-            creator: "desktop",
-            redeemer: "mobile",
-            creator_device: true,
-            redeemer_host: false,
+            sharer: "desktop",
+            viewer: "mobile",
+            sharer_device: true,
+            viewer_host: false,
         },
     ];
     let cases: Vec<Value> = cases
@@ -148,16 +148,17 @@ fn vectors() -> Value {
         .map(|c| {
             let code = encode(c.code_bytes);
             let host_fp = fp(&format!("{}/host", c.name));
-            let creator_device_fp = c
-                .creator_device
+            // Seed labels predate the direction reversal; kept so the vector bytes stay identical.
+            let sharer_device_fp = c
+                .sharer_device
                 .then(|| fp(&format!("{}/creator-device", c.name)));
             let device_fp = fp(&format!("{}/device", c.name));
-            let redeemer_host_fp = c
-                .redeemer_host
+            let viewer_host_fp = c
+                .viewer_host
                 .then(|| fp(&format!("{}/redeemer-host", c.name)));
             let key = hkdf32(&uuid_bytes(c.account), code.as_bytes(), KEY_INFO);
-            let cd = creator_device_fp.unwrap_or(NONE);
-            let rh = redeemer_host_fp.unwrap_or(NONE);
+            let cd = sharer_device_fp.unwrap_or(NONE);
+            let rh = viewer_host_fp.unwrap_or(NONE);
             let digest = Sha256::new()
                 .chain_update(CHECK)
                 .chain_update(host_fp)
@@ -167,26 +168,21 @@ fn vectors() -> Value {
                 .finalize();
             json!({
                 "name": c.name,
-                "creatorKind": c.creator,
-                "redeemerKind": c.redeemer,
+                "sharerKind": c.sharer,
+                "viewerKind": c.viewer,
                 "codeBytes": hex(&c.code_bytes),
                 "code": code,
                 "display": format!("{}-{}", &code[..4], &code[4..]),
                 "accountId": c.account,
                 "hostFingerprint": hex(&host_fp),
-                "creatorDeviceFingerprint": creator_device_fp.map(|f| hex(&f)),
+                "sharerDeviceFingerprint": sharer_device_fp.map(|f| hex(&f)),
                 "deviceFingerprint": hex(&device_fp),
-                "redeemerHostFingerprint": redeemer_host_fp.map(|f| hex(&f)),
+                "viewerHostFingerprint": viewer_host_fp.map(|f| hex(&f)),
                 "key": hex(&key),
                 "lookup": hex(&hmac(&key, &[LOOKUP])),
                 "hostProof": hex(&hmac(&key, &[HOST, &host_fp, &cd])),
                 "deviceProof": hex(&hmac(&key, &[DEVICE, &device_fp, &rh])),
                 "check": encode(digest[..5].try_into().unwrap()),
-                "links": {
-                    "web": format!("https://remote.lomi.dev/pair#{code}"),
-                    "desktop": format!("lomi://pair?code={code}"),
-                    "mobile": format!("https://mobile.lomi.dev/pair#{code}"),
-                },
             })
         })
         .collect();

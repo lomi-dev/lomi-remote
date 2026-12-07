@@ -65,9 +65,9 @@ routes! {
     HostRevocationAck: Post, "/hosts/{hostId}/revocation-ack", HostRevocationProof;
     HostSelfRetirement: Post, "/hosts/{hostId}/retire", HostRevocationProof;
     HostEnrollmentRevocationAck: Post, "/hosts/{hostId}/enrollment-revocation-ack", HostEnrollmentRevocationProof;
-    PairCodeCreate: Post, "/pair/codes", HostAccess;
-    PairCodeCancel: Delete, "/pair/codes", HostAccess;
-    PairRedeem: Post, "/pair/redeem", ConsumerSession;
+    PairCodeCreate: Post, "/pair/codes", ConsumerSession;
+    PairCodeCancel: Delete, "/pair/codes", ConsumerSession;
+    PairRedeem: Post, "/pair/redeem", HostAccess;
     PairGet: Get, "/pair", PairMemberOrAccount;
     PairAccessPut: Put, "/pair/access", HostAccess;
     PairDelete: Delete, "/pair", PairMemberOrAccount;
