@@ -1578,7 +1578,7 @@ use lomi_remote_protocol::{
     DecimalU64, LocalHostEvent, LocalPairAccessSet, LocalPairCodeCreate, PAIR_CODE_TTL_MS,
     PairAccessPutParams, PairAccessPutResult, PairCodeCancelResult, PairCodeCreateParams,
     PairCodeCreateResult, PairDeleteResult, PairGetResult,
-    ipc::{LocalCall, LocalChatLevelSet, LocalError, LocalResult},
+    ipc::{LocalCall, LocalError, LocalResult},
 };
 
 /// The pairing server: records the calls the Host makes and answers them.
@@ -2408,24 +2408,8 @@ fn local(fx: &Fx, call: LocalCall) -> Result<LocalResult, LocalError> {
 }
 
 #[test]
-fn per_device_grant_calls_are_gone_and_pair_status_follows_the_installed_pairing() {
+fn pair_status_follows_the_installed_pairing() {
     let fx = Fx::new(false);
-    for call in [
-        LocalCall::DevicesList {},
-        LocalCall::DevicesNotices {},
-        LocalCall::DevicesModeGet {},
-        LocalCall::ChatLevelSet(LocalChatLevelSet {
-            workspace_id: fx.ws(),
-            level: ChatLevel::Off,
-            operator_intent: Confirmed::Confirmed,
-        }),
-    ] {
-        assert_eq!(
-            local(&fx, call.clone()),
-            Err(LocalError::Unavailable),
-            "{call:?}"
-        );
-    }
     assert_eq!(
         local(&fx, LocalCall::PairStatus {}),
         Err(LocalError::Unavailable),
