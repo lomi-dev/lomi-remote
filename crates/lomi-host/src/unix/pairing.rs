@@ -40,7 +40,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Bumped on every change of the local pair record: open tunnels re-read their view at once
@@ -57,6 +57,13 @@ pub(super) fn live(pair: Option<PairState>) -> Option<PairState> {
 const JOBS: usize = 16;
 const SUBSCRIBERS: usize = 8;
 const EVENTS: usize = 16;
+/// Bounds of the delay before a failed reconcile is retried.
+const RETRY_FIRST: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_secs(2)
+};
+const RETRY_MAX: Duration = Duration::from_secs(60);
 
 /// A failed call to the pairing API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +149,12 @@ struct Inner {
     /// The creator's `pair.created` waiting for the worker: a slot, not a queued job, so a full
     /// job queue cannot lose it.
     created: Option<Box<PairCreatedEvent>>,
+    /// The server confirmed the pair in this uplink connection (§11.6); the direct path admits
+    /// nobody before.
+    confirmed: bool,
+    /// Bumped on every Ready: a reconcile that began in an earlier connection must not
+    /// set `confirmed` in the new one.
+    connection: u64,
 }
 
 enum Job {
@@ -346,6 +359,8 @@ impl Pairing {
                 revoked_ids: BTreeSet::new(),
                 subscribers: Vec::new(),
                 created: None,
+                confirmed: false,
+                connection: 0,
             })),
             api,
             clock,
@@ -577,6 +592,8 @@ impl Roster for Pairing {
                 inner.epochs = Some((*host_access_epoch, *runtime_generation));
                 inner.revoked.clear();
                 inner.revoked_ids.clear();
+                inner.confirmed = false;
+                inner.connection += 1;
                 drop(inner);
                 // §11.6: every (re)connect re-reads the pair and sends a pending mirror.
                 self.job(Job::Reconcile);
@@ -614,6 +631,8 @@ impl Roster for Pairing {
             DeviceEvent::HostRevoked => {
                 inner.forget(now);
                 (inner.list, inner.epochs) = (None, None);
+                inner.confirmed = false;
+                inner.connection += 1;
                 Some(Box::new(|_| true))
             }
             DeviceEvent::Pair(PairEvent::Created(e)) => {
@@ -655,7 +674,7 @@ impl Roster for Pairing {
         let (Some(state), Some(list)) = (inner.state(), &inner.list) else {
             return Vec::new();
         };
-        if state.outgoing.is_none() {
+        if !inner.confirmed || state.outgoing.is_none() {
             return Vec::new();
         }
         state
@@ -687,27 +706,47 @@ impl Worker {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
     fn run(self, jobs: Receiver<Job>) {
+        let mut retry: Option<(Instant, Duration)> = None;
         loop {
             // Taken on every turn: its job may have been dropped by a full queue.
             let created = self.lock().created.take();
             if let Some(e) = created {
                 self.created(&e);
             }
-            let expires = self.lock().code.as_ref().map(|c| c.expires_at);
-            let job = match expires {
+            let expires =
+                self.lock().code.as_ref().map(|c| {
+                    Duration::from_millis(c.expires_at.saturating_sub((self.clock)()).max(1))
+                });
+            let retry_in = retry.map(|(at, _)| at.saturating_duration_since(Instant::now()));
+            let job = match expires.into_iter().chain(retry_in).min() {
                 None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                Some(at) => jobs.recv_timeout(Duration::from_millis(
-                    at.saturating_sub((self.clock)()).max(1),
-                )),
+                Some(d) => jobs.recv_timeout(d),
             };
             match job {
                 Ok(Job::Created) | Ok(Job::Wake) => {}
-                Ok(Job::Reconcile) => self.reconcile(true),
+                Ok(Job::Reconcile) => {
+                    retry = None;
+                    self.retry_reconcile(&mut retry);
+                }
                 Ok(Job::Flush) => self.flush(),
-                Err(RecvTimeoutError::Timeout) => self.expire(),
+                Err(RecvTimeoutError::Timeout) => {
+                    self.expire();
+                    if retry.is_some_and(|(at, _)| at <= Instant::now()) {
+                        self.retry_reconcile(&mut retry);
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
+    }
+    /// A failed reconcile is retried with a doubling, bounded delay until it succeeds.
+    fn retry_reconcile(&self, retry: &mut Option<(Instant, Duration)>) {
+        if self.reconcile(true) {
+            *retry = None;
+            return;
+        }
+        let delay = retry.map_or(RETRY_FIRST, |(_, d)| (d * 2).min(RETRY_MAX));
+        *retry = Some((Instant::now() + delay, delay));
     }
     fn expire(&self) {
         let now = (self.clock)();
@@ -804,12 +843,16 @@ impl Worker {
     /// §11.6: the server is the truth about the pair. No pair or another pair there: forget
     /// ours. A pair this Host created but never verified: dissolve it.
     /// `flush`: also send a pending mirror (not when called from `flush` itself).
-    fn reconcile(&self, flush: bool) {
+    /// Returns `false` when the server could not be asked.
+    fn reconcile(&self, flush: bool) -> bool {
+        let connection = self.lock().connection;
         let Ok(PairGetResult { pair }) = self.api.get() else {
-            return; // the next READY tries again
+            return false;
         };
         let now = (self.clock)();
         let mut inner = self.lock();
+        // A newer Ready queued its own reconcile; this answer may predate it.
+        inner.confirmed |= inner.connection == connection;
         if inner.state().is_none() {
             inner.clear(); // a forgotten record the store refused to delete before
         }
@@ -820,9 +863,9 @@ impl Worker {
         {
             inner.forget(now);
         }
-        let Some(record) = pair else { return };
+        let Some(record) = pair else { return true };
         let (Some(me), Some(partner)) = (member(&record, true), member(&record, false)) else {
-            return;
+            return true;
         };
         match inner.state() {
             Some(mut state) => {
@@ -882,6 +925,7 @@ impl Worker {
                 }
             }
         }
+        true
     }
 
     /// The mirror outbox (§7.5, §11.6): one PUT of the local record; a newer stored version is
@@ -973,6 +1017,8 @@ mod tests {
         /// Errors `access_put` answers with, first to last, before succeeding.
         put_errors: Mutex<Vec<ApiError>>,
         delete_fails: AtomicU64,
+        /// `get` fails this many more times.
+        get_fails: AtomicU64,
     }
     impl Fake {
         fn calls(&self) -> Vec<String> {
@@ -996,6 +1042,10 @@ mod tests {
         }
         fn get(&self) -> ApiResult<PairGetResult> {
             self.log("get");
+            if self.get_fails.load(Ordering::SeqCst) > 0 {
+                self.get_fails.fetch_sub(1, Ordering::SeqCst);
+                return Err(ApiError::Unavailable);
+            }
             Ok(PairGetResult {
                 pair: self.pair.lock().unwrap().clone(),
             })
@@ -1559,9 +1609,42 @@ mod tests {
                 ]),
             },
         );
+        wait("confirmed", || !Roster::devices(&r.p).is_empty());
         let devices = Roster::devices(&r.p);
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].fingerprint, PHONE_FP);
         assert_eq!(devices[0].pair_id, Some(pair_id().to_bytes()));
+    }
+
+    #[test]
+    fn the_direct_path_waits_for_the_server_to_confirm_the_pair() {
+        let mut r = rig();
+        r.paired();
+        // Revoked on the server while offline; the first GETs fail.
+        r.fake.get_fails.store(2, Ordering::SeqCst);
+        *r.fake.pair.lock().unwrap() = None;
+        let entry = DeviceEntry {
+            device_id: [0x22; 16],
+            fingerprint: PHONE_FP,
+            client_class: None,
+            auth_epoch: 5,
+            expires_at: T0 + 1,
+        };
+        Roster::apply(
+            &mut r.p,
+            &DeviceEvent::Ready {
+                host_access_epoch: 2,
+                runtime_generation: 3,
+                devices: Some(vec![entry]),
+            },
+        );
+        assert!(
+            Roster::devices(&r.p).is_empty(),
+            "stale access before reconcile"
+        );
+        // The failed GET is retried (not only on the next READY) and finds the pair gone.
+        wait("retried", || r.fake.get_fails.load(Ordering::SeqCst) == 0);
+        wait("forgotten", || r.p.state().is_none());
+        assert!(Roster::devices(&r.p).is_empty());
     }
 }
