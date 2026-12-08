@@ -16,11 +16,12 @@ pub use host_refresh::{
     HOST_REFRESH_PROOF_DOMAIN,
 };
 mod identity;
+pub mod kem;
+pub mod sig;
 pub use host_key_enrollment::{
     AccountIndependentHostKey, PendingHostIdentity, SignedHostKeyCommitment,
     HOST_KEY_COMMITMENT_DOMAIN,
 };
-mod mailbox;
 pub mod pairing;
 mod tunnel;
 pub use tunnel::{
@@ -32,12 +33,10 @@ pub use enrollment::{EnrollmentChallenge, SignedEnrollmentProof, ENROLLMENT_PROO
 pub use identity::{device_registration_message, Identity, PublicBundle, SignedBundle};
 pub use permissions::Permissions;
 pub const REMOTE_PRODUCTION_QUALIFIED: bool = false;
-pub use mailbox::{Envelope, EnvelopeMetadata, MailboxPolicy};
 pub use wire::Role;
 pub type Result<T> = std::result::Result<T, String>;
 pub const PROFILE: &str = "lomi-remote-live-v1";
 pub const MAX_PLAINTEXT: usize = 16 * 1024;
-pub const MAX_MAILBOX_PAYLOAD: usize = 8 * 1024;
 pub const MAX_JSON: usize = 128 * 1024;
 pub const PRODUCTION_QUALIFIED: bool = false;
 fn random<const N: usize>() -> Result<[u8; N]> {
@@ -47,7 +46,6 @@ fn random<const N: usize>() -> Result<[u8; N]> {
 }
 
 pub const LIVE_PRODUCTION_QUALIFIED: bool = true;
-pub const MAILBOX_PRODUCTION_QUALIFIED: bool = false;
 
 mod public_identity_wire;
 pub use public_identity_wire::verify_registered_host_identity;

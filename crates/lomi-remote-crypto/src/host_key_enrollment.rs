@@ -1,6 +1,5 @@
 //! Commit host keys before the approved account is known, then bind them once.
-use crate::{identity::verify_signature, Identity, PublicBundle, Result, Role};
-use ed25519_dalek::{Signer, VerifyingKey};
+use crate::{sig, Identity, PublicBundle, Result, Role};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 #[cfg(not(target_arch = "wasm32"))]
@@ -17,45 +16,52 @@ pub struct AccountIndependentHostKey {
     pub host_id: [u8; 16],
     pub role: Role,
     pub key_version: u32,
-    pub identity_key: [u8; 32],
+    /// Composite Ed25519 || ML-DSA-65 public key (`sig::PUBLIC_KEY_LEN` bytes).
+    pub identity_key: Vec<u8>,
     pub channel_key: [u8; 32],
-    pub mailbox_key: [u8; 32],
 }
 impl AccountIndependentHostKey {
     pub fn canonical(&self) -> Result<Vec<u8>> {
-        let key = VerifyingKey::from_bytes(&self.identity_key)
+        sig::PublicKey::from_bytes(&self.identity_key)
             .map_err(|_| "invalid host commitment signing key")?;
         if self.version != 1
             || self.host_id == [0; 16]
             || self.role != Role::Host
             || self.key_version == 0
-            || key.is_weak()
-            || [self.identity_key, self.channel_key, self.mailbox_key].contains(&[0; 32])
+            || self.channel_key == [0; 32]
         {
             return Err("invalid account-independent host key".into());
         }
         let mut e = minicbor::Encoder::new(Vec::new());
-        e.array(8).unwrap();
+        e.array(7).unwrap();
         e.str(HOST_KEY_COMMITMENT_DOMAIN).unwrap();
         e.u8(self.version).unwrap();
         e.bytes(&self.host_id).unwrap();
         e.u8(1).unwrap();
         e.u32(self.key_version).unwrap();
-        for bytes in [self.identity_key, self.channel_key, self.mailbox_key] {
-            e.bytes(&bytes).unwrap();
-        }
+        e.bytes(&self.identity_key).unwrap();
+        e.bytes(&self.channel_key).unwrap();
         Ok(e.into_writer())
     }
     /// Decode only the bounded, exact canonical commitment representation.
     pub fn from_canonical(bytes: &[u8]) -> Result<Self> {
-        // Array, domain, version, UUID, role, u32 and three 32-byte keys.
-        const MAX_CBOR: usize = 1 + 2 + HOST_KEY_COMMITMENT_DOMAIN.len() + 1 + 17 + 1 + 5 + 3 * 34;
+        // Array, domain, version, UUID, role, u32, composite key and X25519 key.
+        const MAX_CBOR: usize = 1
+            + 2
+            + HOST_KEY_COMMITMENT_DOMAIN.len()
+            + 1
+            + 17
+            + 1
+            + 5
+            + 3
+            + sig::PUBLIC_KEY_LEN
+            + 34;
         let invalid = "invalid canonical host key commitment";
         if bytes.len() > MAX_CBOR {
             return Err(invalid.into());
         }
         let mut d = minicbor::Decoder::new(bytes);
-        if d.array().map_err(|_| invalid)? != Some(8)
+        if d.array().map_err(|_| invalid)? != Some(7)
             || d.str().map_err(|_| invalid)? != HOST_KEY_COMMITMENT_DOMAIN
         {
             return Err(invalid.into());
@@ -74,17 +80,14 @@ impl AccountIndependentHostKey {
             host_id,
             role: Role::Host,
             key_version: d.u32().map_err(|_| invalid)?,
-            identity_key: d
-                .bytes()
-                .map_err(|_| invalid)?
-                .try_into()
-                .map_err(|_| invalid)?,
+            identity_key: {
+                let key = d.bytes().map_err(|_| invalid)?;
+                if key.len() != sig::PUBLIC_KEY_LEN {
+                    return Err(invalid.into());
+                }
+                key.to_vec()
+            },
             channel_key: d
-                .bytes()
-                .map_err(|_| invalid)?
-                .try_into()
-                .map_err(|_| invalid)?,
-            mailbox_key: d
                 .bytes()
                 .map_err(|_| invalid)?
                 .try_into()
@@ -109,14 +112,13 @@ impl AccountIndependentHostKey {
     }
     fn bundle(&self, account_id: [u8; 16]) -> PublicBundle {
         PublicBundle {
-            version: 1,
+            version: 2,
             account_id,
             subject_id: self.host_id,
             role: Role::Host,
             key_version: self.key_version,
-            identity_key: self.identity_key,
+            identity_key: self.identity_key.clone(),
             channel_key: self.channel_key,
-            mailbox_key: self.mailbox_key,
         }
     }
     pub fn from_json(json: &str) -> Result<Self> {
@@ -138,7 +140,7 @@ impl SignedHostKeyCommitment {
         if self.descriptor.commitment()? != *expected_commitment {
             return Err("host key init commitment mismatch".into());
         }
-        verify_signature(
+        sig::verify(
             &self.descriptor.identity_key,
             &self.descriptor.canonical()?,
             &self.signature,
@@ -191,20 +193,14 @@ impl PendingHostIdentity {
             host_id: b.subject_id,
             role: b.role,
             key_version: b.key_version,
-            identity_key: b.identity_key,
+            identity_key: b.identity_key.clone(),
             channel_key: b.channel_key,
-            mailbox_key: b.mailbox_key,
         }
     }
     pub fn signed_commitment(&self) -> Result<SignedHostKeyCommitment> {
         self.check_pending()?;
         let descriptor = self.descriptor();
-        let signature = self
-            .identity
-            .signing
-            .sign(&descriptor.canonical()?)
-            .to_bytes()
-            .to_vec();
+        let signature = self.identity.sign(&descriptor.canonical()?)?.to_vec();
         Ok(SignedHostKeyCommitment {
             descriptor,
             signature,
@@ -223,12 +219,7 @@ impl PendingHostIdentity {
         let bound = signed
             .descriptor
             .account_bound_bundle(approved_account_id)?;
-        let signature = self
-            .identity
-            .signing
-            .sign(&bound.canonical()?)
-            .to_bytes()
-            .to_vec();
+        let signature = self.identity.sign(&bound.canonical()?)?.to_vec();
         self.identity.signed = crate::SignedBundle {
             bundle: bound,
             signature,
@@ -238,7 +229,7 @@ impl PendingHostIdentity {
     pub fn dispose(&mut self) {
         self.identity.dispose();
     }
-    /// Same bounded native version-1 97-byte seed format as existing Identity.
+    /// Same bounded native 97-byte seed blob format as existing Identity.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn export_secret_seed_blob(&self) -> Result<Zeroizing<Vec<u8>>> {
         self.check_pending()?;
@@ -295,6 +286,6 @@ impl crate::SignedEnrollmentProof {
         {
             return Err("committed enrollment trusted context mismatch or expiry".into());
         }
-        verify_signature(&host.identity_key, &expected.canonical()?, &self.signature)
+        sig::verify(&host.identity_key, &expected.canonical()?, &self.signature)
     }
 }

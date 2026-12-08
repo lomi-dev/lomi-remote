@@ -7,7 +7,7 @@ use lomi_remote_protocol::{DecimalU64, EnrollmentInitiateParams, EnrollmentProof
 use serde::{Deserialize, Serialize};
 
 // Both canonical schemas fit below this cap; their decoders enforce exact limits.
-const MAX_CANONICAL_CBOR: usize = 1024;
+const MAX_CANONICAL_CBOR: usize = 8192;
 pub(crate) fn hex_bytes(value: &str, max: usize) -> Result<Vec<u8>> {
     if value.is_empty()
         || value.len() > max * 2
@@ -36,7 +36,7 @@ fn fixed_hex<const N: usize>(value: &str) -> Result<[u8; N]> {
         .map_err(|_| "invalid enrollment hex length".into())
 }
 pub(crate) fn signature(proof: &EnrollmentProof) -> Result<Vec<u8>> {
-    Ok(fixed_hex::<64>(proof.signature.expose_wire())?.to_vec())
+    Ok(fixed_hex::<{ crate::sig::SIGNATURE_LEN }>(proof.signature.expose_wire())?.to_vec())
 }
 
 /// Verify public possession of a complete preapproval host descriptor.

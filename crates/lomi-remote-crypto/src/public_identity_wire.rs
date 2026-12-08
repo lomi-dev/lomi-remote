@@ -1,21 +1,21 @@
 //! Canonical public identities. A self-signature proves possession, not approval.
-use crate::{
-    identity::verify_signature, PublicBundle, Result, Role, SignedBundle, SignedHostKeyCommitment,
-    PROFILE,
-};
+use crate::{sig, PublicBundle, Result, Role, SignedBundle, SignedHostKeyCommitment, PROFILE};
 use lomi_remote_protocol::EnrollmentProof;
 
+const MAX_CANONICAL_BUNDLE: usize = 8192;
 impl PublicBundle {
     /// Decode the historical encoder's exact representation, without changing
     /// its semantics (including account-zero pending host projections).
     pub fn from_canonical(bytes: &[u8]) -> Result<Self> {
-        const MAX: usize = 1 + 1 + PROFILE.len() + 1 + 13 + 5 + 2 * 17 + 1 + 5 + 3 * 34;
+        // array, profile, label, version, two ids, role, key version, 1984-byte key, channel key.
+        const MAX: usize =
+            1 + 1 + PROFILE.len() + 1 + 13 + 5 + 2 * 17 + 1 + 5 + 3 + sig::PUBLIC_KEY_LEN + 34;
         let invalid = "invalid canonical public bundle";
         if bytes.len() > MAX {
             return Err(invalid.into());
         }
         let mut d = minicbor::Decoder::new(bytes);
-        if d.array().map_err(|_| invalid)? != Some(10)
+        if d.array().map_err(|_| invalid)? != Some(9)
             || d.str().map_err(|_| invalid)? != PROFILE
             || d.str().map_err(|_| invalid)? != "public-bundle"
         {
@@ -35,9 +35,14 @@ impl PublicBundle {
             subject_id,
             role,
             key_version: d.u32().map_err(|_| invalid)?,
-            identity_key: fixed(&mut d)?,
+            identity_key: {
+                let key = d.bytes().map_err(|_| invalid)?;
+                if key.len() != sig::PUBLIC_KEY_LEN {
+                    return Err(invalid.into());
+                }
+                key.to_vec()
+            },
             channel_key: fixed(&mut d)?,
-            mailbox_key: fixed(&mut d)?,
         };
         if d.position() != bytes.len() || value.canonical()? != bytes {
             return Err(invalid.into());
@@ -70,12 +75,15 @@ impl SignedBundle {
         wire(&self.bundle.canonical()?, &self.signature)
     }
     pub fn from_wire(value: &EnrollmentProof) -> Result<Self> {
-        let bytes = crate::enrollment_wire::hex_bytes(value.canonical_cbor.expose_wire(), 256)?;
+        let bytes = crate::enrollment_wire::hex_bytes(
+            value.canonical_cbor.expose_wire(),
+            MAX_CANONICAL_BUNDLE,
+        )?;
         let signed = Self {
             bundle: PublicBundle::from_canonical(&bytes)?,
             signature: crate::enrollment_wire::signature(value)?,
         };
-        verify_signature(&signed.bundle.identity_key, &bytes, &signed.signature)?;
+        sig::verify(&signed.bundle.identity_key, &bytes, &signed.signature)?;
         Ok(signed)
     }
 }
