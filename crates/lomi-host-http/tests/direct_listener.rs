@@ -653,9 +653,9 @@ fn a_connection_that_never_speaks_or_stalls_is_closed() {
 fn oversize_and_empty_frames_close_the_connection() {
     let t = Setup::new();
     let raw = t.raw();
-    // a first frame over its 256 bytes, refused at the header
+    // a first frame over its limit, refused at the header
     let mut s = t.world.connect();
-    s.write_all(&257u32.to_be_bytes()).unwrap();
+    s.write_all(&(proto::FIRST_FRAME_MAX as u32 + 1).to_be_bytes()).unwrap();
     assert!(wait_closed(&mut s, 3));
     let mut s = t.world.connect();
     s.write_all(&0u32.to_be_bytes()).unwrap();
