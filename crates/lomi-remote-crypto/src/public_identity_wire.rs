@@ -86,6 +86,28 @@ impl SignedBundle {
         sig::verify(&signed.bundle.identity_key, &bytes, &signed.signature)?;
         Ok(signed)
     }
+    /// Compact binary form for the tunnel `hello`: canonical CBOR followed by the composite
+    /// signature (fixed length, so no framing is needed).
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let mut out = self.bundle.canonical()?;
+        out.extend_from_slice(&self.signature);
+        Ok(out)
+    }
+    /// Inverse of `to_bytes`; checks the self-signature. Pinning stays the caller's duty.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() <= sig::SIGNATURE_LEN
+            || bytes.len() > MAX_CANONICAL_BUNDLE + sig::SIGNATURE_LEN
+        {
+            return Err("invalid signed bundle length".into());
+        }
+        let (canonical, signature) = bytes.split_at(bytes.len() - sig::SIGNATURE_LEN);
+        let signed = Self {
+            bundle: PublicBundle::from_canonical(canonical)?,
+            signature: signature.to_vec(),
+        };
+        sig::verify(&signed.bundle.identity_key, canonical, signature)?;
+        Ok(signed)
+    }
 }
 /// Verify the finalized account-bound self-signature against the independently
 /// retained init commitment, deriving every public field inside Rust.
@@ -104,4 +126,25 @@ pub fn verify_registered_host_identity(
         return Err("registered host identity context mismatch".into());
     }
     Ok(signed)
+}
+
+#[cfg(test)]
+mod bytes_tests {
+    use crate::{Identity, Role, SignedBundle};
+
+    #[test]
+    fn signed_bundle_bytes_round_trip_and_reject_tampering() {
+        let id = Identity::generate([1; 16], [2; 16], Role::Device, 1).unwrap();
+        let signed = id.public_bundle();
+        let bytes = signed.to_bytes().unwrap();
+        assert!(bytes.len() < 6 * 1024);
+        assert_eq!(SignedBundle::from_bytes(&bytes).unwrap(), signed);
+        for i in [0, bytes.len() - 3000, bytes.len() - 1] {
+            let mut bad = bytes.clone();
+            bad[i] ^= 1;
+            assert!(SignedBundle::from_bytes(&bad).is_err());
+        }
+        assert!(SignedBundle::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+        assert!(SignedBundle::from_bytes(&[0; 3373]).is_err());
+    }
 }

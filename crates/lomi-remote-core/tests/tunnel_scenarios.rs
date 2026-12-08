@@ -849,7 +849,7 @@ fn resume_cursors_go_into_the_next_hello() {
     assert_eq!(got, [("terminal".to_owned(), 42), ("chat".to_owned(), 7)]);
     // the device bundle travels in the hello
     assert_eq!(
-        serde_json::from_slice::<SignedBundle>(&h.device_bundle.0).unwrap(),
+        SignedBundle::from_bytes(&h.device_bundle.0).unwrap(),
         rig.device.public_bundle()
     );
 }

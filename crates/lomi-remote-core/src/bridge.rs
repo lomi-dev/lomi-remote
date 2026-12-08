@@ -954,7 +954,7 @@ fn tunnel_params(
     hello.insert("deviceBundle".into(), json!([]));
     let mut hello: Hello =
         serde_json::from_value(Value::Object(hello)).map_err(|_| fail("badArgs"))?;
-    hello.device_bundle.0 = serde_json::to_vec(&device).map_err(|_| fail("badArgs"))?;
+    hello.device_bundle.0 = device.to_bytes().map_err(|_| fail("badArgs"))?;
     Ok(tunnel::Params {
         identity,
         host,

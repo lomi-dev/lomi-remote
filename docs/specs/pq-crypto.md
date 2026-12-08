@@ -109,6 +109,9 @@ Noise_XXhfs_25519+XWing_ChaChaPoly_SHA256
   own static. The device verifies `host_auth_sig` with the pinned Host bundle before writing
   message 3; the Host verifies `device_auth_sig` in `verify_device` with the bundle from
   `hello`. Either failure closes the handshake.
+- `hello.deviceBundle` carries `SignedBundle::to_bytes()`: canonical CBOR ‖ composite signature
+  (≈5.5 KB; `SignedBundle::from_bytes` splits off the fixed-length signature and checks the
+  self-signature). The direct path's first frame grows to 1328 B (80 B header + message 1).
 - Prologue, SAS commit/reveal, confirmation code, rekeying and the transport frame are unchanged.
 - Limits: `MAX_HELLO_PAYLOAD` 16384; `MAX_HANDSHAKE_MESSAGE` = 32 + 3373 + 16384 + Noise
   overhead (≤ 2 × 1216 + 1120 + 4 × 16 + 2 × 32), rounded up to 24576. Protocol
