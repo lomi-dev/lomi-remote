@@ -24,6 +24,7 @@ pub use host_key_enrollment::{
 };
 pub mod pairing;
 mod tunnel;
+mod xwing_resolver;
 pub use tunnel::{
     Sas, Tunnel, TunnelHandshake, TunnelPath, TunnelPrologue, MAX_HELLO_PAYLOAD,
     MAX_TUNNEL_CIPHERTEXT, MAX_TUNNEL_PLAINTEXT, REKEY_INTERVAL, SAS_LEN,

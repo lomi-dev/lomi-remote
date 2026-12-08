@@ -30,8 +30,8 @@ pub const MAX_TERMINAL_STREAMS: usize = 32;
 pub const STREAM_WINDOW: u64 = 64 * 1024;
 pub const TUNNEL_WINDOW: u64 = 256 * 1024;
 /// Handshake payloads travel in one Noise message; they stay far below it.
-pub const MAX_HANDSHAKE_PAYLOAD: usize = 8 * 1024;
-pub const MAX_DEVICE_BUNDLE: usize = 4096;
+pub const MAX_HANDSHAKE_PAYLOAD: usize = 24 * 1024;
+pub const MAX_DEVICE_BUNDLE: usize = 12 * 1024;
 pub const MAX_RESUME_ENTRIES: usize = MAX_OPEN_STREAMS;
 pub const APPROVAL_DEADLINE_MS: u32 = 120_000;
 pub const FLAG_FIN: u8 = 0x01;

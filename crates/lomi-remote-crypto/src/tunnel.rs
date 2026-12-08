@@ -7,22 +7,32 @@
 //! `hello` in message 3, and the Host reveals `host_sas` only after message 3 (inside the tunnel).
 //! The code hashes the handshake hash, both values; a last writer cannot grind it.
 use crate::{
+    sig,
     wire::{self, Id},
+    xwing_resolver::Resolver,
     Identity, Result, Role, SignedBundle,
 };
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-const NOISE: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
+const NOISE: &str = "Noise_XXhfs_25519+XWing_ChaChaPoly_SHA256";
+const AUTH_DOMAIN: &str = "lomi-remote/tunnel-auth";
 const PROLOGUE_DOMAIN: &str = "lomi-remote/tunnel";
 const SAS_COMMIT_DOMAIN: &str = "lomi-remote/tunnel-sas-commit";
 const CONFIRM_DOMAIN: &str = "lomi-remote/tunnel-confirm-v2";
 /// Length of `host_sas`, `device_sas` and the commitment.
 pub const SAS_LEN: usize = 32;
 /// Largest payload accepted or produced in a handshake message (the encrypted `hello`).
-pub const MAX_HELLO_PAYLOAD: usize = 4096;
-/// Payload (`device_sas` + `hello`) plus the largest Noise overhead (ephemeral + static + tags, < 128 bytes).
-const MAX_HANDSHAKE_MESSAGE: usize = MAX_HELLO_PAYLOAD + SAS_LEN + 128;
+pub const MAX_HELLO_PAYLOAD: usize = 16384;
+/// Composite signature carried after the SAS value in messages 2 and 3.
+const AUTH_LEN: usize = sig::SIGNATURE_LEN;
+/// Largest message: SAS + composite signature + hello + Noise overhead (<= 2 * 1216 + 1120 +
+/// 4 * 16 + 2 * 32 bytes), rounded up (spec section 5).
+const MAX_HANDSHAKE_MESSAGE: usize = 24576;
+const _: () = assert!(
+    MAX_HANDSHAKE_MESSAGE
+        >= SAS_LEN + AUTH_LEN + MAX_HELLO_PAYLOAD + 2 * 1216 + 1120 + 4 * 16 + 2 * 32
+);
 const _: () = assert!(REKEY_INTERVAL == 1 << 20);
 /// A relay DATA frame is type byte + 16-byte circuitId + bytes and must fit in 65535.
 pub const MAX_TUNNEL_CIPHERTEXT: usize = 65535 - 17;
@@ -88,6 +98,22 @@ pub struct TunnelHandshake {
     device_sas: Option<Zeroizing<[u8; SAS_LEN]>>,
     /// Device: the commitment read from message 2.
     peer_commit: Option<[u8; SAS_LEN]>,
+    /// Re-derived from the identity seeds so the handshake owns no borrow.
+    signer: sig::SigningKey,
+    /// Device side: the pinned Host's composite key, checked against `host_auth_sig`.
+    host_key: Option<sig::PublicKey>,
+    /// Host side: the device's `device_auth_sig` and the hash it signs, checked in `verify_device`.
+    device_auth: Option<(Box<[u8; AUTH_LEN]>, [u8; 32])>,
+}
+
+/// CBOR `["lomi-remote/tunnel-auth", role, h]`, `h` = handshake hash before the payload.
+fn auth_message(role: Role, h: &[u8]) -> Vec<u8> {
+    let mut e = wire::encoder();
+    e.array(3).unwrap();
+    e.str(AUTH_DOMAIN).unwrap();
+    wire::number(&mut e, role.code());
+    wire::bytes(&mut e, h);
+    e.into_writer()
 }
 
 fn digest(parts: &[&[u8]], domain: &str) -> [u8; 32] {
@@ -144,17 +170,40 @@ fn build(
     identity: &Identity,
     prologue: &TunnelPrologue,
     expected_remote: Option<[u8; 32]>,
+    host_key: Option<sig::PublicKey>,
     ephemeral: Option<&[u8; 32]>,
 ) -> Result<TunnelHandshake> {
     if identity.disposed {
         return Err("identity disposed".into());
     }
+    let blob = identity.export_secret_seed_blob()?;
+    let signer = sig::SigningKey::from_seeds(
+        blob[1..33].try_into().map_err(|_| "seed length")?,
+        blob[33..65].try_into().map_err(|_| "seed length")?,
+    );
+    #[allow(unused_mut)]
+    let mut resolver = Resolver::default();
+    #[cfg(test)]
+    if let Some(e) = ephemeral {
+        // Deterministic X-Wing key seed and encapsulation randomness for the vectors.
+        let h = |tag: &[u8]| -> [u8; 32] {
+            Sha256::new()
+                .chain_update(e)
+                .chain_update(tag)
+                .finalize()
+                .into()
+        };
+        resolver.fixed_kem = Some((h(b"kem-seed"), [h(b"eseed-1"), h(b"eseed-2")].concat()));
+    }
     let encoded = prologue.encode();
-    let builder = snow::Builder::new(NOISE.parse().map_err(|_| "Noise profile unavailable")?)
-        .local_private_key(identity.channel_secret.as_ref())
-        .map_err(|_| "Noise key rejected")?
-        .prologue(&encoded)
-        .map_err(|_| "Noise prologue rejected")?;
+    let builder = snow::Builder::with_resolver(
+        NOISE.parse().map_err(|_| "Noise profile unavailable")?,
+        Box::new(resolver),
+    )
+    .local_private_key(identity.channel_secret.as_ref())
+    .map_err(|_| "Noise key rejected")?
+    .prologue(&encoded)
+    .map_err(|_| "Noise prologue rejected")?;
     #[cfg(test)]
     let builder = match ephemeral {
         Some(key) => builder.fixed_ephemeral_key_for_testing_only(key),
@@ -182,6 +231,9 @@ fn build(
         },
         device_sas: None,
         peer_commit: None,
+        signer,
+        host_key,
+        device_auth: None,
     })
 }
 
@@ -235,7 +287,15 @@ impl TunnelHandshake {
             &prologue.device_fingerprint,
             prologue,
         )?;
-        build(true, identity, prologue, Some(h.channel_key), ephemeral)
+        let host_key = sig::PublicKey::from_bytes(&h.identity_key)?;
+        build(
+            true,
+            identity,
+            prologue,
+            Some(h.channel_key),
+            Some(host_key),
+            ephemeral,
+        )
     }
     fn host_inner(
         identity: &Identity,
@@ -246,7 +306,7 @@ impl TunnelHandshake {
         if identity.signed.bundle.subject_id != prologue.host_id {
             return Err("tunnel local identity mismatch".into());
         }
-        build(false, identity, prologue, None, ephemeral)
+        build(false, identity, prologue, None, None, ephemeral)
     }
 
     fn settle(&mut self, state: snow::HandshakeState) {
@@ -265,23 +325,39 @@ impl TunnelHandshake {
         if payload.len() > MAX_HELLO_PAYLOAD || (self.messages < 2 && !payload.is_empty()) {
             return Err("handshake payload limit".into());
         }
-        let wire_payload = Zeroizing::new(match (self.attested.is_some(), self.messages) {
-            (true, 1) => commitment(self.host_sas.as_ref().ok_or("handshake closed")?).to_vec(),
+        // Messages 2 (Host) and 3 (device) carry `sas | composite auth signature | payload`.
+        let (host, messages) = (self.attested.is_some(), self.messages);
+        let role = if host { Role::Host } else { Role::Device };
+        let sas = match (host, messages) {
+            (true, 1) => commitment(self.host_sas.as_ref().ok_or("handshake closed")?),
             (false, 2) => {
                 let sas = match self.device_sas.take() {
                     Some(s) => s, // fixed by a test
                     None => Zeroizing::new(crate::random()?),
                 };
-                let mut v = sas.to_vec();
-                v.extend_from_slice(payload);
+                let v = *sas;
                 self.device_sas = Some(sas);
                 v
             }
-            _ => payload.to_vec(),
-        });
+            _ => [0; SAS_LEN],
+        };
+        let signer = &self.signer;
         let mut out = vec![0u8; MAX_HANDSHAKE_MESSAGE];
         let n = state
-            .write_message(&wire_payload, &mut out)
+            .write_message_with(
+                |h| -> std::result::Result<Zeroizing<Vec<u8>>, snow::Error> {
+                    if !(1..=2).contains(&messages) {
+                        return Ok(Zeroizing::new(payload.to_vec()));
+                    }
+                    let mut v =
+                        Zeroizing::new(Vec::with_capacity(SAS_LEN + AUTH_LEN + payload.len()));
+                    v.extend_from_slice(&sas);
+                    v.extend_from_slice(&signer.sign(&auth_message(role, h)));
+                    v.extend_from_slice(payload);
+                    Ok(v)
+                },
+                &mut out,
+            )
             .map_err(|_| "handshake write rejected")?;
         out.truncate(n);
         self.settle(state);
@@ -298,25 +374,41 @@ impl TunnelHandshake {
             .read_message(message, &mut out)
             .map_err(|_| "handshake authentication failed")?;
         out.truncate(n);
-        match (self.attested.is_some(), self.messages) {
-            // Host reads message 1: nothing.
-            (true, 0) if n == 0 => {}
-            // Device reads message 2: exactly the 32-byte commitment, kept here.
-            (false, 1) if n == SAS_LEN => {
-                self.peer_commit = out[..].try_into().ok();
-                out.clear();
-            }
-            // Host reads message 3: `device_sas` then the hello.
-            (true, 2) if (SAS_LEN..=SAS_LEN + MAX_HELLO_PAYLOAD).contains(&n) => {
-                self.device_sas = Some(Zeroizing::new(out[..SAS_LEN].try_into().unwrap()));
-                out.drain(..SAS_LEN);
-            }
-            _ => return Err("unexpected handshake payload".into()),
-        }
         if let (Some(expected), Some(remote)) = (self.expected_remote, state.get_remote_static()) {
             if remote != expected {
                 return Err("Noise static pin mismatch".into());
             }
+        }
+        match (self.attested.is_some(), self.messages) {
+            // Host reads message 1: nothing.
+            (true, 0) if n == 0 => {}
+            // Device reads message 2: exactly commitment | host_auth_sig. The signature must
+            // verify under the pinned Host key over the hash before the payload.
+            (false, 1) if n == SAS_LEN + AUTH_LEN => {
+                let key = self.host_key.as_ref().ok_or("handshake closed")?;
+                key.verify(
+                    &auth_message(Role::Host, state.payload_hash()),
+                    &out[SAS_LEN..],
+                )
+                .map_err(|_| "host authentication failed")?;
+                self.peer_commit = out[..SAS_LEN].try_into().ok();
+                out.clear();
+            }
+            // Host reads message 3: `device_sas | device_auth_sig | hello`; the signature is
+            // checked in `verify_device` once the bundle is known.
+            (true, 2)
+                if (SAS_LEN + AUTH_LEN..=SAS_LEN + AUTH_LEN + MAX_HELLO_PAYLOAD).contains(&n) =>
+            {
+                self.device_sas = Some(Zeroizing::new(out[..SAS_LEN].try_into().unwrap()));
+                let auth = out[SAS_LEN..SAS_LEN + AUTH_LEN].try_into().unwrap();
+                let hash = state
+                    .payload_hash()
+                    .try_into()
+                    .map_err(|_| "handshake hash")?;
+                self.device_auth = Some((Box::new(auth), hash));
+                out.drain(..SAS_LEN + AUTH_LEN);
+            }
+            _ => return Err("unexpected handshake payload".into()),
         }
         self.settle(state);
         Ok(out)
@@ -349,6 +441,13 @@ impl TunnelHandshake {
         let (fingerprint, account) = self.attested.ok_or("not a Host handshake")?;
         let remote = self.remote_static().ok_or("device static not received")?;
         verify_device(bundle, &fingerprint, &account, &remote)?;
+        let (signature, hash) = self
+            .device_auth
+            .as_ref()
+            .ok_or("device signature not received")?;
+        sig::PublicKey::from_bytes(&bundle.bundle.identity_key)?
+            .verify(&auth_message(Role::Device, hash), &**signature)
+            .map_err(|_| "device authentication failed")?;
         self.device_verified = true;
         Ok(())
     }
