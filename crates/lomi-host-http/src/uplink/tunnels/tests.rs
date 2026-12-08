@@ -174,7 +174,7 @@ fn handshake_as(
     let hello: Hello = serde_json::from_value(json!({
         "deviceName": "T", "deviceKind": "web", "authEpoch": 1, "hostAccessEpoch": 2,
         "runtimeGeneration": 3, "resume": [], "sendDirectory": send_directory,
-        "deviceBundle": serde_json::to_vec(&id.public_bundle()).unwrap(),
+        "deviceBundle": id.public_bundle().to_bytes().unwrap(),
     }))
     .unwrap();
     let m3 = hs.write_message(&hello.encode().unwrap()).unwrap();
