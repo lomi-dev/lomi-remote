@@ -35,7 +35,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct CliUsage {
-    cache: Mutex<UsageCache>,
+    /// One cache per process: the desktop and its embedded Host each hold a `CliUsage`, and
+    /// separate caches doubled the requests to providers that rate-limit their usage APIs.
+    cache: &'static Mutex<UsageCache>,
     network_slots: Arc<Semaphore>,
     /// One intentional Keychain authorization at a time (desktop only).
     pub cursor_authorization: Semaphore,
@@ -45,7 +47,10 @@ pub struct CliUsage {
 impl Default for CliUsage {
     fn default() -> Self {
         Self {
-            cache: Mutex::new(UsageCache::default()),
+            cache: {
+                static CACHE: OnceLock<Mutex<UsageCache>> = OnceLock::new();
+                CACHE.get_or_init(|| Mutex::new(UsageCache::default()))
+            },
             network_slots: Arc::new(Semaphore::new(4)),
             cursor_authorization: Semaphore::new(1),
             client: OnceLock::new(),
@@ -2749,6 +2754,14 @@ mod chat_target_tests {
     use super::*;
 
     #[test]
+    fn every_usage_reader_in_a_process_shares_one_cache() {
+        assert!(std::ptr::eq(
+            CliUsage::default().cache,
+            CliUsage::default().cache
+        ));
+    }
+
+    #[test]
     fn validates_chat_target_ids() {
         let claude = |pid| TitleProcess {
             cli: TitleCli::Claude,
@@ -2796,7 +2809,10 @@ mod captured_stdout_tests {
         .unwrap();
         assert!(status.success());
         assert_eq!(out.len(), 204_800);
-        assert!(start.elapsed() < Duration::from_secs(3), "child was stalled");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "child was stalled"
+        );
     }
 
     #[test]
