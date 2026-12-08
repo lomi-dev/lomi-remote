@@ -1,6 +1,5 @@
 //! Isolated enrollment proof; this is not a grant or a Noise context.
-use crate::{identity::verify_signature, Identity, Result, Role, SignedBundle};
-use ed25519_dalek::Signer;
+use crate::{sig, Identity, Result, Role, SignedBundle};
 use serde::{Deserialize, Serialize};
 
 /// Independent domain; historical live-profile signatures cannot be reused.
@@ -161,7 +160,7 @@ impl Identity {
         let canonical = challenge.canonical()?;
         Ok(SignedEnrollmentProof {
             challenge: challenge.clone(),
-            signature: self.signing.sign(&canonical).to_bytes().to_vec(),
+            signature: self.sign(&canonical)?.to_vec(),
         })
     }
 }
@@ -186,7 +185,7 @@ impl SignedEnrollmentProof {
         }
         host.verify(pinned_host_fingerprint)?;
         expected.validate_host(host)?;
-        verify_signature(&host.bundle.identity_key, &canonical, &self.signature)
+        sig::verify(&host.bundle.identity_key, &canonical, &self.signature)
     }
 }
 mod decimal_u64 {

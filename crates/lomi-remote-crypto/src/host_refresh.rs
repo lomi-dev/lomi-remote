@@ -5,8 +5,7 @@
 //! Self-retirement reuses the strict refresh CBOR and WASM verifier, with a
 //! narrow audience derived internally from trusted origin, path host, epoch and
 //! immutable 300-second intent times.
-use crate::{identity::verify_signature, Identity, Result, Role, SignedHostKeyCommitment};
-use ed25519_dalek::Signer;
+use crate::{sig, Identity, Result, Role, SignedHostKeyCommitment};
 use lomi_remote_protocol::EnrollmentProof;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -408,7 +407,7 @@ pub fn verify_host_refresh_proof(
     if *expected != trusted || HostRefreshStatement::from_canonical(&bytes)? != trusted {
         return Err("refresh trusted context mismatch".into());
     }
-    verify_signature(
+    sig::verify(
         &committed.descriptor.identity_key,
         &bytes,
         &crate::enrollment_wire::signature(proof)?,
@@ -481,7 +480,7 @@ impl Identity {
             canonical_cbor: hex(&canonical)
                 .try_into()
                 .map_err(|_| "invalid refresh CBOR")?,
-            signature: hex(&self.signing.sign(&canonical).to_bytes())
+            signature: hex(&self.sign(&canonical)?)
                 .try_into()
                 .map_err(|_| "invalid refresh signature")?,
         })
