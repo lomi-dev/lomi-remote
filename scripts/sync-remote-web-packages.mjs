@@ -7,10 +7,12 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const web = resolve(root, '../remote-web');
+const web = process.env.LOMI_REMOTE_WEB ? resolve(process.env.LOMI_REMOTE_WEB) : resolve(root, '../remote-web');
 const mobile = process.env.LOMI_MOBILE_APP ? resolve(process.env.LOMI_MOBILE_APP) : resolve(root, '../mobile-app');
 // --mobile-only: refresh just modules/lomi-remote-{crypto,core} (see vendor-mobile-crypto.mjs); web and JS packages untouched.
 const mobileOnly = process.argv.includes('--mobile-only');
+// --web-only leaves mobile-app untouched (each repo is re-vendored on its own branch).
+const webOnly = process.argv.includes('--web-only');
 const check = process.argv.includes('--check');
 const contractSource = join(root, 'packages/remote-contracts');
 const coreWasmSource = join(root, 'packages/remote-core-wasm');
@@ -84,11 +86,13 @@ async function runtimePackageJson(source) {
   return Buffer.from(`${JSON.stringify(pkg, null, 2)}\n`);
 }
 const errors = [];
-await syncMobileCrypto();
-await syncMobileProtocol();
-await syncMobileCore();
+if (!webOnly) {
+  await syncMobileCrypto();
+  await syncMobileProtocol();
+  await syncMobileCore();
+}
 const manifestDigests = {};
-for (const snapshot of mobileOnly ? [] : snapshots) {
+for (const snapshot of mobileOnly ? [] : snapshots.filter(s => !webOnly || !s.destination.startsWith(mobile + '/'))) {
   const files = (await snapshot.files()).sort();
   const expected = new Map();
   for (const path of files) expected.set(path, await readFile(join(snapshot.source, path)));
