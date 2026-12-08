@@ -3,6 +3,8 @@ name = "lomi-remote-crypto"
 version = "0.1.0"
 edition = "2021"
 publish = false
+[features]
+server-wasm = []
 [lib]
 crate-type = ["rlib", "cdylib"]
 [dependencies]
