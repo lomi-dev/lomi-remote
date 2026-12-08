@@ -6,7 +6,7 @@ One key set per install: a browser profile (not per tab), a phone, a desktop
 install. Every tab opens its own tunnel with its own ephemeral keys.
 
 - Created by the core: `device.create {accountId, deviceId, random}` returns a
-  signed public bundle, its fingerprint (hex 64) and a 97-byte seed blob
+  signed public bundle, its fingerprint (hex 64) and a 97-byte seed blob (tag `0x02`, Ed25519 + ML-DSA-65 + channel seeds)
   (`crates/lomi-remote-core/README.md`, "Device identity"). The platform stores
   the blob in Keychain / Keystore / (web) IndexedDB wrapped by a non-extractable
   WebCrypto key. The bundle can always be re-derived.
@@ -16,10 +16,9 @@ install. Every tab opens its own tunnel with its own ephemeral keys.
   behind `REMOTE_DEVICES_ENABLED`), two steps:
   1. `{bundle}` returns `{challenge, expiresIn}`; challenge = 64 hex, 60 s, single use,
      bound to account and bundle fingerprint.
-  2. `{bundle, challenge, signature}` returns `{device}` (idempotent). `signature` = 128 hex,
-     Ed25519 over CBOR `["lomi-remote/device-registration", challenge, account, fingerprint]`
+  2. `{bundle, challenge, signature}` returns `{device}` (idempotent). `signature` = 6746 hex (composite Ed25519 + ML-DSA-65, 3373 B) over CBOR `["lomi-remote/device-registration", challenge, account, fingerprint]`
      (`device.signRegistration`, `lomi-remote-crypto/src/identity.rs:144`).
-  Body at most 4096 bytes. Auth is the session route's: cookie (web) or bearer (desktop, mobile).
+  Body: a signed bundle is about 5.4 KB of JSON bytes (about 22 KB as number arrays), so auth-app must raise the old 4096-byte limit (32 KiB). Auth is the session route's: cookie (web) or bearer (desktop, mobile).
 - `GET /remote/devices` and `DELETE /remote/devices/{id}` need account management rights.
   At most 16 devices per account. Authorization deadline (`expiresAt`, attested by the relay):
   web 12 h idle, sliding, never past the session; desktop and mobile = session expiry.

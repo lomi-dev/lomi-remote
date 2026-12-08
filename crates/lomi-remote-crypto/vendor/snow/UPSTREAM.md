@@ -19,9 +19,20 @@ Security changes:
 - `src/builder.rs`: PSK buffers are `Zeroizing`.
 - `Cargo.toml`: sha2 0.11 pinned, `zeroize` dependency, `sha2/std` and the test profile removed.
 
+Post-quantum hybrid tunnel (stage PQ0, spec `docs/specs/pq-crypto.md` section 5; no pqcrypto dependency):
+- `src/params/mod.rs`: `KemChoice::XWing`, parsed from `XWing` (so `Noise_XXhfs_25519+XWing_ChaChaPoly_SHA256` parses with feature `hfs`). The implementation comes from the caller's `CryptoResolver::resolve_kem`; the default resolver returns `None` for it.
+- `src/resolvers/default.rs`: `_ => None` arm in `resolve_kem` for the new variant.
+- `src/handshakestate.rs`: handshake hash "after this message's tokens, before its payload" is recorded on write and read. Reader: `HandshakeState::payload_hash(&self) -> &[u8]` after a successful `read_message`. Writer: `HandshakeState::write_message_with(payload_fn: impl FnOnce(&[u8]) -> Result<P, Error>, message: &mut [u8]) -> Result<usize, Error>` (`P: AsRef<[u8]>`) calls `payload_fn(h)` after the tokens and encrypts the returned payload; `write_message` is a wrapper. `MAXKEMPUBLEN`/`MAXKEMCTLEN` (4096) already cover 1216/1120.
+- `Cargo.toml`: `[[test]] xxhfs` entry (`autotests = false`).
+- `tests/xxhfs.rs`: XXhfs with a toy KEM (equal handshake hashes, equal payload hash on writer and reader for all three messages, tampered KEM ciphertext fails).
+Required features for the crypto crate: `default-resolver use-curve25519 use-chacha20poly1305 use-sha2 use-getrandom hfs` (+ `std` on native).
+
 Formatting and lint only (rustfmt of the integrated workspace, Rust 1.98 lints; no behaviour change):
 - `benches/benches.rs`, `build.rs`, `tests/general.rs`, `tests/vectors.rs` (import order, wrapping),
   `src/cipherstate.rs`, `src/transportstate.rs`, `src/utils.rs` (one-line `if`/`else`),
   `src/params/mod.rs` (retired `match_on_vec_items` allow), `src/resolvers/ring.rs` (import order).
 
 Removed: `Cargo.lock` (the enclosing workspace owns the lockfile).
+
+The KEM shared-secret stack buffers in `handshakestate.rs` are `Zeroizing`, so the X-Wing secret
+is wiped after `mix_key` (PQ0 security review L1).

@@ -26,4 +26,3 @@ lomi-remote-protocol = { path = "../lomi-remote-protocol" }
 jni = "=0.21.1"
 
 [dev-dependencies]
-ed25519-dalek = "=2.2.0"

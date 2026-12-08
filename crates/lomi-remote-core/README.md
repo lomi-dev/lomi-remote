@@ -268,9 +268,9 @@ bundle is public and can always be re-derived from it.
 * `device.create {accountId, deviceId, random}`: `random` = at least 192 hex chars (96 platform random bytes, the
   first 96 are used; `args` holds seed material, so wipe your copy of it). Result = record list (like the link
   ops): record 1 = JSON `{bundle, fingerprint}` (`bundle` = `SignedBundle` JSON, `fingerprint` = hex 64), record 2
-  = the seed blob.
+  = the seed blob (`0x02 | ed25519 seed | ML-DSA-65 seed | channel seed`; a blob with another tag is `badIdentity`).
 * `device.bundle {accountId, deviceId}` + seed blob: `{bundle, fingerprint}`, equal to what `create` returned.
-* `device.signRegistration {accountId, deviceId, challenge}` + seed blob: `{signature}` (hex 128), Ed25519 over
+* `device.signRegistration {accountId, deviceId, challenge}` + seed blob: `{signature}` (hex 6746 = composite Ed25519 + ML-DSA-65, 3373 bytes), over
   the registration message for step 2 of `POST /remote/devices` (`deviceId` is needed because the fingerprint in
   the message covers it). `challenge` = hex 64 from step 1.
 

@@ -1,6 +1,6 @@
 diff -ru a/Cargo.toml b/Cargo.toml
---- a/Cargo.toml
-+++ b/Cargo.toml
+--- a/Cargo.toml	2026-12-08 03:06:36
++++ b/Cargo.toml	2026-12-08 03:06:36
 @@ -82,7 +82,6 @@
      "subtle/std",
      "ring/std",
@@ -9,7 +9,18 @@ diff -ru a/Cargo.toml b/Cargo.toml
  ]
  use-aes-gcm = [
      "aes-gcm",
-@@ -193,7 +192,8 @@
+@@ -142,6 +141,10 @@
+ path = "tests/general.rs"
+ 
+ [[test]]
++name = "xxhfs"
++path = "tests/xxhfs.rs"
++
++[[test]]
+ name = "vectors"
+ path = "tests/vectors.rs"
+ 
+@@ -193,7 +196,8 @@
  optional = true
  
  [dependencies.sha2]
@@ -19,7 +30,7 @@ diff -ru a/Cargo.toml b/Cargo.toml
  optional = true
  default-features = false
  
-@@ -243,5 +243,7 @@
+@@ -243,5 +247,7 @@
  [lints.rust]
  unsafe_code = "forbid"
  
@@ -30,8 +41,8 @@ diff -ru a/Cargo.toml b/Cargo.toml
 +features = ["alloc"]
 +
 diff -ru a/benches/benches.rs b/benches/benches.rs
---- a/benches/benches.rs
-+++ b/benches/benches.rs
+--- a/benches/benches.rs	2026-12-08 03:06:36
++++ b/benches/benches.rs	2026-12-08 03:06:36
 @@ -3,7 +3,7 @@
  extern crate criterion;
  
@@ -42,8 +53,8 @@ diff -ru a/benches/benches.rs b/benches/benches.rs
  const MSG_SIZE: usize = 4096;
  
 diff -ru a/build.rs b/build.rs
---- a/build.rs
-+++ b/build.rs
+--- a/build.rs	2026-12-08 03:06:36
++++ b/build.rs	2026-12-08 03:06:36
 @@ -1,4 +1,4 @@
 -use rustc_version::{version_meta, Channel};
 +use rustc_version::{Channel, version_meta};
@@ -51,8 +62,8 @@ diff -ru a/build.rs b/build.rs
  
  fn main() {
 diff -ru a/src/builder.rs b/src/builder.rs
---- a/src/builder.rs
-+++ b/src/builder.rs
+--- a/src/builder.rs	2026-12-08 03:06:36
++++ b/src/builder.rs	2026-12-08 03:06:36
 @@ -1,4 +1,5 @@
  use core::fmt::Debug;
 +use zeroize::Zeroizing;
@@ -79,8 +90,8 @@ diff -ru a/src/builder.rs b/src/builder.rs
          }
  
 diff -ru a/src/cipherstate.rs b/src/cipherstate.rs
---- a/src/cipherstate.rs
-+++ b/src/cipherstate.rs
+--- a/src/cipherstate.rs	2026-12-08 03:06:36
++++ b/src/cipherstate.rs	2026-12-08 03:06:36
 @@ -188,11 +188,7 @@
      // 2^64-1 is reserved and may not be used in the state machine (5.1).
      //
@@ -95,8 +106,8 @@ diff -ru a/src/cipherstate.rs b/src/cipherstate.rs
  
  impl From<CipherState> for StatelessCipherState {
 diff -ru a/src/handshakestate.rs b/src/handshakestate.rs
---- a/src/handshakestate.rs
-+++ b/src/handshakestate.rs
+--- a/src/handshakestate.rs	2026-12-08 03:06:36
++++ b/src/handshakestate.rs	2026-12-08 03:06:36
 @@ -21,6 +21,7 @@
      convert::{TryFrom, TryInto},
      fmt,
@@ -105,7 +116,7 @@ diff -ru a/src/handshakestate.rs b/src/handshakestate.rs
  
  /// A state machine encompassing the handshake phase of a Noise session.
  ///
-@@ -39,7 +40,7 @@
+@@ -39,11 +40,12 @@
      pub(crate) re: Toggle<[u8; MAXDHLEN]>,
      pub(crate) initiator: bool,
      pub(crate) params: NoiseParams,
@@ -114,7 +125,12 @@ diff -ru a/src/handshakestate.rs b/src/handshakestate.rs
      #[cfg(feature = "hfs")]
      pub(crate) kem: Option<Box<dyn Kem>>,
      #[cfg(feature = "hfs")]
-@@ -142,7 +143,7 @@
+     pub(crate) kem_re: Option<[u8; MAXKEMPUBLEN]>,
++    pub(crate) payload_hash: [u8; crate::constants::MAXHASHLEN],
+     pub(crate) my_turn: bool,
+     pub(crate) message_patterns: MessagePatterns,
+     pub(crate) pattern_position: usize,
+@@ -142,11 +144,12 @@
              re,
              initiator,
              params,
@@ -123,7 +139,12 @@ diff -ru a/src/handshakestate.rs b/src/handshakestate.rs
              #[cfg(feature = "hfs")]
              kem: None,
              #[cfg(feature = "hfs")]
-@@ -162,8 +163,8 @@
+             kem_re: None,
++            payload_hash: [0; crate::constants::MAXHASHLEN],
+             my_turn: initiator,
+             message_patterns: tokens.msg_patterns,
+             pattern_position: 0,
+@@ -162,8 +165,8 @@
          self.kem = Some(kem);
      }
  
@@ -134,7 +155,7 @@ diff -ru a/src/handshakestate.rs b/src/handshakestate.rs
          let (dh, key) = match (token, self.is_initiator()) {
              (DhToken::Ee, _) => (&self.e, &self.re),
              (DhToken::Ss, _) => (&self.s, &self.rs),
-@@ -173,7 +174,7 @@
+@@ -173,7 +176,7 @@
          if !(dh.is_on() && key.is_on()) {
              return Err(StateProblem::MissingKeyMaterial.into());
          }
@@ -143,7 +164,45 @@ diff -ru a/src/handshakestate.rs b/src/handshakestate.rs
          Ok(dh_out)
      }
  
-@@ -259,9 +260,9 @@
+@@ -207,8 +210,23 @@
+     /// Will result in `Error::Input` if the size of the output exceeds the max message
+     /// length in the Noise Protocol (65535 bytes).
+     pub fn write_message(&mut self, payload: &[u8], message: &mut [u8]) -> Result<usize, Error> {
++        self.write_message_with(|_| Ok(payload), message)
++    }
++
++    /// Like `write_message`, but the payload is produced by `payload_fn`, which receives the
++    /// handshake hash after this message's tokens and before its payload (the same value the
++    /// reader gets from `payload_hash`). If `payload_fn` fails, the state is left unchanged.
++    ///
++    /// # Errors
++    ///
++    /// As `write_message`, plus any error returned by `payload_fn` (e.g. `Error::Input`).
++    pub fn write_message_with<P: AsRef<[u8]>>(
++        &mut self,
++        payload_fn: impl FnOnce(&[u8]) -> Result<P, Error>,
++        message: &mut [u8],
++    ) -> Result<usize, Error> {
+         let checkpoint = self.symmetricstate.checkpoint();
+-        match self._write_message(payload, message) {
++        match self._write_message(payload_fn, message) {
+             Ok(res) => {
+                 self.pattern_position += 1;
+                 self.my_turn = false;
+@@ -221,7 +239,11 @@
+         }
+     }
+ 
+-    fn _write_message(&mut self, payload: &[u8], message: &mut [u8]) -> Result<usize, Error> {
++    fn _write_message<P: AsRef<[u8]>>(
++        &mut self,
++        payload_fn: impl FnOnce(&[u8]) -> Result<P, Error>,
++        message: &mut [u8],
++    ) -> Result<usize, Error> {
+         if !self.my_turn {
+             return Err(StateProblem::NotTurnToWrite.into());
+         } else if self.pattern_position >= self.message_patterns.len() {
+@@ -259,9 +281,9 @@
                          .symmetricstate
                          .encrypt_and_mix_hash(self.s.pubkey(), &mut message[byte_index..])?;
                  },
@@ -155,7 +214,27 @@ diff -ru a/src/handshakestate.rs b/src/handshakestate.rs
                      },
                      None => {
                          return Err(StateProblem::MissingPsk.into());
-@@ -393,9 +394,9 @@
+@@ -286,7 +308,7 @@
+                 #[cfg(feature = "hfs")]
+                 Token::Ekem1 => {
+                     let kem = self.kem.as_mut().unwrap();
+-                    let mut kem_output_buf = [0; MAXKEMSSLEN];
++                    let mut kem_output_buf = Zeroizing::new([0; MAXKEMSSLEN]);
+                     let mut ciphertext_buf = [0; MAXKEMCTLEN];
+ 
+                     if kem.ciphertext_len() > message.len() {
+@@ -309,6 +331,10 @@
+             }
+         }
+ 
++        let hash_len = self.symmetricstate.handshake_hash().len();
++        self.payload_hash[..hash_len].copy_from_slice(self.symmetricstate.handshake_hash());
++        let payload = payload_fn(&self.payload_hash[..hash_len])?;
++        let payload = payload.as_ref();
+         if byte_index + payload.len() + TAGLEN > message.len() {
+             return Err(Error::Input);
+         }
+@@ -393,9 +419,9 @@
                      self.symmetricstate.decrypt_and_mix_hash(data, &mut self.rs[..pub_len])?;
                      self.rs.enable();
                  },
@@ -167,7 +246,25 @@ diff -ru a/src/handshakestate.rs b/src/handshakestate.rs
                      },
                      None => {
                          return Err(StateProblem::MissingPsk.into());
-@@ -459,9 +460,9 @@
+@@ -430,7 +456,7 @@
+                     let mut ciphertext_buf = [0; MAXKEMCTLEN];
+                     let ciphertext = &mut ciphertext_buf[..kem.ciphertext_len()];
+                     self.symmetricstate.decrypt_and_mix_hash(&ptr[..read_len], ciphertext)?;
+-                    let mut kem_output_buf = [0; MAXKEMSSLEN];
++                    let mut kem_output_buf = Zeroizing::new([0; MAXKEMSSLEN]);
+                     let kem_output = &mut kem_output_buf[..kem.shared_secret_len()];
+                     kem.decapsulate(ciphertext, kem_output)?;
+                     self.symmetricstate.mix_key(&kem_output[..kem.shared_secret_len()]);
+@@ -439,6 +465,8 @@
+             }
+         }
+ 
++        let hash_len = self.symmetricstate.handshake_hash().len();
++        self.payload_hash[..hash_len].copy_from_slice(self.symmetricstate.handshake_hash());
+         self.symmetricstate.decrypt_and_mix_hash(ptr, payload)?;
+         if last {
+             self.symmetricstate.split(&mut self.cipherstates.0, &mut self.cipherstates.1);
+@@ -459,9 +487,9 @@
              return Err(Error::Input);
          }
  
@@ -179,17 +276,48 @@ diff -ru a/src/handshakestate.rs b/src/handshakestate.rs
  
          Ok(())
      }
+@@ -483,6 +511,13 @@
+     #[must_use]
+     pub fn get_handshake_hash(&self) -> &[u8] {
+         self.symmetricstate.handshake_hash()
++    }
++
++    /// The handshake hash after the tokens of the last written or read message and before its
++    /// payload (valid after a successful `write_message*` / `read_message`).
++    #[must_use]
++    pub fn payload_hash(&self) -> &[u8] {
++        &self.payload_hash[..self.symmetricstate.handshake_hash().len()]
+     }
+ 
+     /// Check if this session was started with the "initiator" role.
 diff -ru a/src/params/mod.rs b/src/params/mod.rs
---- a/src/params/mod.rs
-+++ b/src/params/mod.rs
+--- a/src/params/mod.rs	2026-12-08 03:06:36
++++ b/src/params/mod.rs	2026-12-08 03:06:36
 @@ -1,4 +1,3 @@
 -#![allow(clippy::match_on_vec_items)]
  #![allow(clippy::enum_glob_use)]
  
  //! All structures related to Noise parameter definitions (cryptographic primitive choices, protocol
+@@ -128,6 +127,8 @@
+ pub enum KemChoice {
+     /// The 1024-bit Kyber variant.
+     Kyber1024,
++    /// X-Wing (ML-KEM-768 + X25519); supplied by the caller's `CryptoResolver`.
++    XWing,
+ }
+ 
+ #[cfg(feature = "hfs")]
+@@ -138,6 +139,7 @@
+         use self::KemChoice::*;
+         match s {
+             "Kyber1024" => Ok(Kyber1024),
++            "XWing" => Ok(XWing),
+             _ => Err(PatternProblem::UnsupportedKemType.into()),
+         }
+     }
 diff -ru a/src/resolvers/default.rs b/src/resolvers/default.rs
---- a/src/resolvers/default.rs
-+++ b/src/resolvers/default.rs
+--- a/src/resolvers/default.rs	2026-12-08 03:06:36
++++ b/src/resolvers/default.rs	2026-12-08 03:06:36
 @@ -1,5 +1,6 @@
  #[cfg(not(feature = "std"))]
  use alloc::boxed::Box;
@@ -197,7 +325,19 @@ diff -ru a/src/resolvers/default.rs b/src/resolvers/default.rs
  
  // DH
  #[cfg(feature = "use-curve25519")]
-@@ -218,16 +219,16 @@
+@@ -116,9 +117,11 @@
+     }
+ 
+     #[cfg(feature = "use-pqcrypto-kyber1024")]
++    #[allow(unreachable_patterns)]
+     fn resolve_kem(&self, choice: &KemChoice) -> Option<Box<dyn Kem>> {
+         match *choice {
+             KemChoice::Kyber1024 => Some(Box::new(Kyber1024::default())),
++            _ => None,
+         }
+     }
+ }
+@@ -218,16 +221,16 @@
      }
  
      fn set(&mut self, privkey: &[u8]) {
@@ -219,7 +359,7 @@ diff -ru a/src/resolvers/default.rs b/src/resolvers/default.rs
          self.derive_pubkey();
          Ok(())
      }
-@@ -244,8 +245,12 @@
+@@ -244,8 +247,12 @@
          let mut pubkey_owned = [0_u8; CIPHERKEYLEN];
          assert!(pubkey.len() >= 32, "invalid public key length passed into dh function");
          copy_slices!(&pubkey[..32], pubkey_owned);
@@ -234,7 +374,7 @@ diff -ru a/src/resolvers/default.rs b/src/resolvers/default.rs
          Ok(())
      }
  }
-@@ -287,7 +292,7 @@
+@@ -287,7 +294,7 @@
  
      fn generate(&mut self, rng: &mut dyn Random) -> Result<(), Error> {
          let mut bytes = [0_u8; 32];
@@ -243,7 +383,7 @@ diff -ru a/src/resolvers/default.rs b/src/resolvers/default.rs
          self.privkey = bytes;
          self.derive_pubkey();
          Ok(())
-@@ -382,7 +387,8 @@
+@@ -382,7 +389,8 @@
  
          copy_slices!(plaintext, out);
  
@@ -253,7 +393,7 @@ diff -ru a/src/resolvers/default.rs b/src/resolvers/default.rs
              .encrypt_in_place_detached(&nonce_bytes.into(), authtext, &mut out[0..plaintext.len()])
              .unwrap();
  
-@@ -405,7 +411,8 @@
+@@ -405,7 +413,8 @@
  
          copy_slices!(ciphertext[..message_len], out);
  
@@ -263,7 +403,7 @@ diff -ru a/src/resolvers/default.rs b/src/resolvers/default.rs
              .decrypt_in_place_detached(
                  &nonce_bytes.into(),
                  authtext,
-@@ -434,7 +441,8 @@
+@@ -434,7 +443,8 @@
  
          copy_slices!(plaintext, out);
  
@@ -273,7 +413,7 @@ diff -ru a/src/resolvers/default.rs b/src/resolvers/default.rs
              .encrypt_in_place_detached(&nonce_bytes.into(), authtext, &mut out[0..plaintext.len()])
              .unwrap();
  
-@@ -457,7 +465,8 @@
+@@ -457,7 +467,8 @@
  
          copy_slices!(ciphertext[..message_len], out);
  
@@ -283,7 +423,7 @@ diff -ru a/src/resolvers/default.rs b/src/resolvers/default.rs
              .decrypt_in_place_detached(
                  &nonce_bytes.into(),
                  authtext,
-@@ -493,8 +502,9 @@
+@@ -493,8 +504,9 @@
      }
  
      fn result(&mut self, out: &mut [u8]) {
@@ -295,7 +435,7 @@ diff -ru a/src/resolvers/default.rs b/src/resolvers/default.rs
      }
  }
  
-@@ -521,8 +531,9 @@
+@@ -521,8 +533,9 @@
      }
  
      fn result(&mut self, out: &mut [u8]) {
@@ -307,7 +447,7 @@ diff -ru a/src/resolvers/default.rs b/src/resolvers/default.rs
      }
  }
  
-@@ -549,7 +560,7 @@
+@@ -549,7 +562,7 @@
      }
  
      fn result(&mut self, out: &mut [u8]) {
@@ -316,7 +456,7 @@ diff -ru a/src/resolvers/default.rs b/src/resolvers/default.rs
          out[..64].copy_from_slice(&hash);
      }
  }
-@@ -577,7 +588,7 @@
+@@ -577,7 +590,7 @@
      }
  
      fn result(&mut self, out: &mut [u8]) {
@@ -325,7 +465,7 @@ diff -ru a/src/resolvers/default.rs b/src/resolvers/default.rs
          out[..32].copy_from_slice(&hash);
      }
  }
-@@ -997,5 +1008,18 @@
+@@ -997,5 +1010,18 @@
          } else {
              assert!(rng.is_none());
          }
@@ -345,8 +485,8 @@ diff -ru a/src/resolvers/default.rs b/src/resolvers/default.rs
      }
  }
 diff -ru a/src/resolvers/ring.rs b/src/resolvers/ring.rs
---- a/src/resolvers/ring.rs
-+++ b/src/resolvers/ring.rs
+--- a/src/resolvers/ring.rs	2026-12-08 03:06:36
++++ b/src/resolvers/ring.rs	2026-12-08 03:06:36
 @@ -1,9 +1,9 @@
  use super::CryptoResolver;
  use crate::{
@@ -359,8 +499,8 @@ diff -ru a/src/resolvers/ring.rs b/src/resolvers/ring.rs
  use ring::{
      aead::{self, LessSafeKey, UnboundKey},
 diff -ru a/src/symmetricstate.rs b/src/symmetricstate.rs
---- a/src/symmetricstate.rs
-+++ b/src/symmetricstate.rs
+--- a/src/symmetricstate.rs	2026-12-08 03:06:36
++++ b/src/symmetricstate.rs	2026-12-08 03:06:36
 @@ -1,5 +1,6 @@
  #[cfg(not(feature = "std"))]
  use alloc::boxed::Box;
@@ -454,8 +594,8 @@ diff -ru a/src/symmetricstate.rs b/src/symmetricstate.rs
      }
  }
 diff -ru a/src/transportstate.rs b/src/transportstate.rs
---- a/src/transportstate.rs
-+++ b/src/transportstate.rs
+--- a/src/transportstate.rs	2026-12-08 03:06:36
++++ b/src/transportstate.rs	2026-12-08 03:06:36
 @@ -153,11 +153,7 @@
      /// Will result in `Error::State` if not in transport mode.
      #[must_use]
@@ -483,8 +623,8 @@ diff -ru a/src/transportstate.rs b/src/transportstate.rs
  
      /// Check if this session was started with the "initiator" role.
 diff -ru a/src/types.rs b/src/types.rs
---- a/src/types.rs
-+++ b/src/types.rs
+--- a/src/types.rs	2026-12-08 03:06:36
++++ b/src/types.rs	2026-12-08 03:06:36
 @@ -1,8 +1,9 @@
  //! The traits for cryptographic implementations that can be used by Noise.
 +use zeroize::Zeroizing;
@@ -568,8 +708,8 @@ diff -ru a/src/types.rs b/src/types.rs
  }
  
 diff -ru a/src/utils.rs b/src/utils.rs
---- a/src/utils.rs
-+++ b/src/utils.rs
+--- a/src/utils.rs	2026-12-08 03:06:36
++++ b/src/utils.rs	2026-12-08 03:06:36
 @@ -26,11 +26,7 @@
      }
  
@@ -584,8 +724,8 @@ diff -ru a/src/utils.rs b/src/utils.rs
  }
  
 diff -ru a/tests/general.rs b/tests/general.rs
---- a/tests/general.rs
-+++ b/tests/general.rs
+--- a/tests/general.rs	2026-12-08 03:06:36
++++ b/tests/general.rs	2026-12-08 03:06:36
 @@ -6,11 +6,11 @@
  
  use hex::FromHex;
@@ -623,8 +763,8 @@ diff -ru a/tests/general.rs b/tests/general.rs
      println!("expected: {}", hex::encode(&expected));
      assert_eq!(&buf[..64], &expected[..]);
 diff -ru a/tests/vectors.rs b/tests/vectors.rs
---- a/tests/vectors.rs
-+++ b/tests/vectors.rs
+--- a/tests/vectors.rs	2026-12-08 03:06:36
++++ b/tests/vectors.rs	2026-12-08 03:06:36
 @@ -8,7 +8,7 @@
      de::{self, Deserialize, Deserializer, Unexpected, Visitor},
      ser::{Serialize, Serializer},
@@ -634,3 +774,161 @@ diff -ru a/tests/vectors.rs b/tests/vectors.rs
  use std::{
      fmt,
      fmt::Write as _,
+diff -ru a/tests/xxhfs.rs b/tests/xxhfs.rs
+--- a/tests/xxhfs.rs	2026-12-08 03:06:36
++++ b/tests/xxhfs.rs	2026-12-08 03:06:36
+@@ -0,0 +1,154 @@
++#![cfg(all(feature = "hfs", feature = "std"))]
++//! XXhfs with a toy KEM (the real X-Wing lives in `lomi-remote-crypto`).
++
++use snow::{
++    Builder, Error,
++    params::{KemChoice, NoiseParams},
++    resolvers::{CryptoResolver, DefaultResolver},
++    types::{Cipher, Dh, Hash, Kem, Random},
++};
++
++const NAME: &str = "Noise_XXhfs_25519+XWing_ChaChaPoly_SHA256";
++const SS: [u8; 32] = [0x42; 32];
++
++#[derive(Default)]
++struct ToyKem {
++    sk: [u8; 32],
++    pk: Vec<u8>,
++}
++
++impl ToyKem {
++    fn pk_of(sk: &[u8; 32]) -> Vec<u8> {
++        (0..1216).map(|i| sk[i % 32] ^ 0x5a).collect()
++    }
++}
++
++impl Kem for ToyKem {
++    fn name(&self) -> &'static str {
++        "XWing"
++    }
++    fn pub_len(&self) -> usize {
++        1216
++    }
++    fn ciphertext_len(&self) -> usize {
++        1120
++    }
++    fn shared_secret_len(&self) -> usize {
++        32
++    }
++    fn generate(&mut self, rng: &mut dyn Random) {
++        rng.try_fill_bytes(&mut self.sk).unwrap();
++        self.pk = Self::pk_of(&self.sk);
++    }
++    fn pubkey(&self) -> &[u8] {
++        &self.pk
++    }
++    fn encapsulate(&self, pubkey: &[u8], ss: &mut [u8], ct: &mut [u8]) -> Result<(usize, usize), Error> {
++        ss.copy_from_slice(&SS);
++        ct.fill(0xc3);
++        for i in 0..32 {
++            ct[i] = SS[i] ^ pubkey[i];
++        }
++        Ok((32, 1120))
++    }
++    fn decapsulate(&self, ct: &[u8], ss: &mut [u8]) -> Result<usize, Error> {
++        let pk = Self::pk_of(&self.sk);
++        for i in 0..32 {
++            ss[i] = ct[i] ^ pk[i];
++        }
++        Ok(32)
++    }
++}
++
++struct Resolver;
++
++impl CryptoResolver for Resolver {
++    fn resolve_rng(&self) -> Option<Box<dyn Random>> {
++        DefaultResolver.resolve_rng()
++    }
++    fn resolve_dh(&self, c: &snow::params::DHChoice) -> Option<Box<dyn Dh>> {
++        DefaultResolver.resolve_dh(c)
++    }
++    fn resolve_hash(&self, c: &snow::params::HashChoice) -> Option<Box<dyn Hash>> {
++        DefaultResolver.resolve_hash(c)
++    }
++    fn resolve_cipher(&self, c: &snow::params::CipherChoice) -> Option<Box<dyn Cipher>> {
++        DefaultResolver.resolve_cipher(c)
++    }
++    fn resolve_kem(&self, c: &KemChoice) -> Option<Box<dyn Kem>> {
++        (*c == KemChoice::XWing).then(|| Box::new(ToyKem::default()) as Box<dyn Kem>)
++    }
++}
++
++fn pair() -> (snow::HandshakeState, snow::HandshakeState) {
++    let params: NoiseParams = NAME.parse().unwrap();
++    let ki = Builder::new(params.clone()).generate_keypair().unwrap();
++    let kr = Builder::new(params.clone()).generate_keypair().unwrap();
++    let i = Builder::with_resolver(params.clone(), Box::new(Resolver))
++        .local_private_key(&ki.private)
++        .unwrap()
++        .build_initiator()
++        .unwrap();
++    let r = Builder::with_resolver(params, Box::new(Resolver))
++        .local_private_key(&kr.private)
++        .unwrap()
++        .build_responder()
++        .unwrap();
++    (i, r)
++}
++
++#[test]
++fn parses_xwing() {
++    let p: NoiseParams = NAME.parse().unwrap();
++    assert_eq!(p.kem, Some(KemChoice::XWing));
++}
++
++#[test]
++fn xxhfs_payload_hash_matches_on_both_sides() {
++    let (mut i, mut r) = pair();
++    let mut buf = vec![0_u8; 8192];
++    let mut out = vec![0_u8; 8192];
++    for round in 0..3 {
++        let (w, rd) = if round % 2 == 0 { (&mut i, &mut r) } else { (&mut r, &mut i) };
++        let mut seen = Vec::new();
++        let n = w
++            .write_message_with(
++                |h| {
++                    seen = h.to_vec();
++                    Ok(format!("payload {round} {}", seen[0]).into_bytes())
++                },
++                &mut buf,
++            )
++            .unwrap();
++        assert_eq!(seen.len(), 32);
++        assert_eq!(w.payload_hash(), &seen[..]);
++        let m = rd.read_message(&buf[..n], &mut out).unwrap();
++        assert_eq!(rd.payload_hash(), &seen[..], "round {round}");
++        assert_eq!(&out[..m], format!("payload {round} {}", seen[0]).as_bytes());
++        // the hash really is "before payload": it differs from the post-payload hash
++        assert_ne!(w.get_handshake_hash(), &seen[..]);
++    }
++    assert!(i.is_handshake_finished() && r.is_handshake_finished());
++    assert_eq!(i.get_handshake_hash(), r.get_handshake_hash());
++}
++
++#[test]
++fn builder_error_leaves_state_usable() {
++    let (mut i, _r) = pair();
++    let mut buf = vec![0_u8; 8192];
++    assert!(i.write_message_with(|_| Err::<Vec<u8>, _>(Error::Input), &mut buf).is_err());
++    assert!(i.write_message(b"x", &mut buf).is_ok());
++}
++
++#[test]
++fn tampered_kem_ciphertext_fails() {
++    let (mut i, mut r) = pair();
++    let mut buf = vec![0_u8; 8192];
++    let mut out = vec![0_u8; 8192];
++    let n = i.write_message(b"", &mut buf).unwrap();
++    r.read_message(&buf[..n], &mut out).unwrap();
++    let n = r.write_message(b"", &mut buf).unwrap();
++    // message 2 = e(32) ‖ enc(ct)(1120+16) ‖ ...; flip a byte inside the ciphertext
++    buf[32 + 500] ^= 1;
++    assert!(i.read_message(&buf[..n], &mut out).is_err());
++}

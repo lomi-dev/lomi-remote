@@ -3,7 +3,7 @@
 /**
  * Opaque signed device bundle; verified elsewhere.
  *
- * @maxItems 4096
+ * @maxItems 12288
  */
 export type BoundedList2 = number[];
 export type DeviceKind = "web" | "mobile" | "desktop";

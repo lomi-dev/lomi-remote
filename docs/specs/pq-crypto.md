@@ -1,0 +1,161 @@
+# Post-quantum hybrid cryptography
+
+Contract for stage PQ (plan: `remote-pairing/09-kryptografia-pq.md`, decisions D11–D17,
+2026-12-08). Where the plan and this file differ, this file wins. There is no backward
+compatibility: old seeds, bundles, signatures and tunnels are rejected, never migrated.
+
+## 1. Primitives
+
+| Use | Primitive | Crate (pinned `=`) |
+|---|---|---|
+| Key exchange (tunnel ephemeral KEM) | **X-Wing** (ML-KEM-768 + X25519, SHA3-256 combiner), `draft-connolly-cfrg-xwing-kem` | `x-wing` (or own combiner over `ml-kem` + `x25519-dalek`, exactly per draft) |
+| Signatures | **Composite Ed25519 ‖ ML-DSA-65** (§3) | `ed25519-dalek` (strict verify), `ml-dsa` (FIPS 204) |
+| Symmetric, hashes, MACs, KDFs | unchanged: ChaCha20-Poly1305, XChaCha20-Poly1305, AES-256-GCM, SHA-256, HMAC-SHA256, HKDF-SHA256 | — |
+
+All crates are pure Rust and build for native, `wasm32-unknown-unknown` (browser, Bun) and the
+mobile targets from the same source.
+
+Sizes (bytes):
+
+| Value | Size |
+|---|---|
+| X-Wing public key / ciphertext / shared secret | 1216 / 1120 / 32 |
+| ML-DSA-65 public key / signature | 1952 / 3309 |
+| Composite public key `ed25519_pk ‖ mldsa65_pk` | **1984** |
+| Composite signature `ed25519_sig ‖ mldsa65_sig` | **3373** |
+| Identity seed blob (§2) | 97 |
+| Fingerprint (SHA-256 of canonical bundle) | 32 (unchanged) |
+
+The mailbox (HPKE X25519, `mailbox.rs`, `mailbox_key`) is removed (D14).
+
+## 2. Identity seed blob
+
+```
+blob = 0x02 | ed25519_seed (32) | mldsa65_seed ξ (32) | channel_seed (32)      -- 97 bytes
+```
+
+- `ed25519_seed`: RFC 8032 secret key. `mldsa65_seed`: the FIPS 204 `KeyGen_internal` seed ξ.
+  `channel_seed`: the X25519 Noise static private key (tunnel, §5).
+- Leading byte `0x02` is the format tag. Any other tag or length is rejected
+  (`invalid identity seed blob`); old `0x01` blobs therefore fail and the client must delete
+  them and register a fresh identity.
+- The blob is secret: held only in `Zeroizing` buffers, wiped on `dispose`/drop. Storage at rest
+  is unchanged (Keychain/DPAPI/Secret Service, IndexedDB AES-GCM wrap, mobile secure store).
+
+## 3. Composite signature (D12)
+
+```
+M'  = "lomi-remote/composite-sig/ed25519+ml-dsa-65" | 0x00 | M
+sig = Ed25519.Sign(sk_ed, M')  (64)  ‖  ML-DSA-65.Sign_deterministic(sk_ml, M', ctx = "")  (3309)
+pk  = ed25519_pk (32) ‖ mldsa65_pk (1952)
+```
+
+- Verification parses exact lengths (`pk` 1984, `sig` 3373; anything else is rejected before any
+  math), then requires **both** `Ed25519.verify_strict` and `ML-DSA-65.Verify` to succeed. There
+  is no path that accepts one component alone and no algorithm identifier on the wire (no
+  downgrade surface).
+- The prefix binds both components to the composite construction; the component keys are never
+  used alone. Every signed message `M` keeps its own domain label (e.g. CBOR
+  `[PROFILE, "public-bundle", …]`), as today.
+- ML-DSA signing is deterministic (FIPS 204 §3.4, `rnd = 0^32`), like Ed25519, so vectors are
+  byte-identical across Rust, WASM and mobile.
+- Rust API (`lomi_remote_crypto::sig`): `SigningKey::from_seeds(&[u8;32], &[u8;32])`,
+  `SigningKey::sign(&[u8]) -> [u8; 3373]`, `SigningKey::public_key() -> PublicKey`,
+  `PublicKey::from_bytes(&[u8]) -> Result<PublicKey>`, `PublicKey::verify(&[u8], &[u8]) -> Result<()>`,
+  `verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<()>`, constants `PUBLIC_KEY_LEN`,
+  `SIGNATURE_LEN`.
+
+## 4. Public bundle
+
+Canonical CBOR (definite lengths, shortest integers), fingerprint = SHA-256 of it:
+
+```
+[ "lomi-remote-live-v1", "public-bundle", version = 2, account_id (16), subject_id (16),
+  role (1 host | 2 device), key_version (≥1), identity_key (1984, composite pk),
+  channel_key (32, X25519) ]                                   -- array(9), ~2.1 KiB
+```
+
+`version` other than 2 is rejected. `SignedBundle.signature` is the composite signature (3373)
+over the canonical bytes. JSON wire (`EnrollmentProof` / `SignedIdentityWire`): `canonicalCbor`
+lowercase hex (≤ 16384 chars), `signature` lowercase hex of exactly 6746 chars.
+
+Every former Ed25519 signature uses the composite signature over the unchanged message:
+device registration (`device_registration_message`), Host key commitment
+(`HostKeyCommitmentDescriptor`: `identity_key` 1984 bytes, no `mailbox_key`; `CommitmentSignature`
+3373 bytes), enrollment proof, Host refresh proof, Host self-retirement proof.
+
+## 5. Tunnel handshake (D13)
+
+```
+Noise_XXhfs_25519+XWing_ChaChaPoly_SHA256
+  -> e, e1
+  <- e, ee, ekem1, s, es        payload: host_sas_commit (32) ‖ host_auth_sig (3373)
+  -> s, se                      payload: device_sas (32) ‖ device_auth_sig (3373) ‖ hello
+```
+
+- `e1`/`ekem1` carry an ephemeral X-Wing key and its ciphertext (vendored `snow`, feature `hfs`,
+  `KemChoice::XWing` resolved by `lomi-remote-crypto`). Session keys mix X25519 `ee` and the
+  X-Wing secret, so confidentiality holds if either X25519 or ML-KEM-768 holds.
+- Authentication: the static `s` keys stay X25519 and stay pinned through the bundle
+  (`channel_key`), as today. Each side also signs with its composite identity key:
+
+  ```
+  auth_sig = Sign(sk, CBOR ["lomi-remote/tunnel-auth", role (1 host | 2 device), h])
+  ```
+
+  where `h` is the Noise handshake hash **after the message's tokens and before its payload**
+  (vendored snow exposes it to the writer and reader). The Host's `h` covers the prologue, both
+  ephemerals, the KEM ciphertext and the Host static; the device's covers everything up to its
+  own static. The device verifies `host_auth_sig` with the pinned Host bundle before writing
+  message 3; the Host verifies `device_auth_sig` in `verify_device` with the bundle from
+  `hello`. Either failure closes the handshake.
+- `hello.deviceBundle` carries `SignedBundle::to_bytes()`: canonical CBOR ‖ composite signature
+  (≈5.5 KB; `SignedBundle::from_bytes` splits off the fixed-length signature and checks the
+  self-signature). The direct path's first frame grows to 1328 B (80 B header + message 1).
+- Prologue, SAS commit/reveal, confirmation code, rekeying and the transport frame are unchanged.
+- Limits: `MAX_HELLO_PAYLOAD` 16384; `MAX_HANDSHAKE_MESSAGE` = 32 + 3373 + 16384 + Noise
+  overhead (≤ 2 × 1216 + 1120 + 4 × 16 + 2 × 32), rounded up to 24576. Protocol
+  `MAX_HANDSHAKE_PAYLOAD` 24 KiB, `MAX_DEVICE_BUNDLE` 12 KiB.
+
+## 6. Release signatures (D17)
+
+Release manifests and desktop update artifacts carry a composite signature (§3) made with
+release keys that only the owner generates and holds:
+
+```
+M = CBOR ["lomi-release", kind ("host-manifest" | "desktop-artifact"), SHA-256(file bytes)]
+signature file: <file>.pqsig = 3373 raw bytes
+```
+
+`lomi-update-trust` (Host) and the desktop updater verify it with the compiled-in release public
+key before TUF / minisign, and refuse to install when it is missing or invalid. Tests use keys
+generated at test time; production public keys are supplied by the owner.
+
+## 7. Server verification (D16)
+
+auth-app verifies through WASM built from `lomi-remote-crypto` with feature `server-wasm`
+(`packages/remote-crypto-wasm`, `node packages/remote-crypto-wasm/scripts/build.mjs [--check]`,
+provenance in `generated/provenance.json`). The module is a raw C ABI (`lomi_alloc`, `lomi_free`,
+`lomi_composite_verify`, `lomi_verify_signed_bundle`) with no imports: wasm-bindgen 0.2.126 is
+run only to link away the getrandom glue and the glue JS is discarded. Size about 95 KiB.
+
+```ts
+initSync(wasmBytes: BufferSource): void            // synchronous; Bun/Node read generated/remote_crypto_bg.wasm
+compositeVerify(pk, msg, sig): boolean             // exact lengths, both halves, never throws on bad lengths
+verifySignedBundle(canonical, sig): SignedBundleInfo // strict Rust CBOR decode + self-signature; throws
+```
+
+`SignedBundleInfo` = `{version, accountId, subjectId, role, keyVersion, channelKey, fingerprint,
+identityKey}`; `fingerprint` is SHA-256 of the canonical bytes, computed in Rust. TypeScript keeps
+the other canonical message builders (device registration, approvals) and checks them against the
+shared vectors in `contracts/pq-vectors.json`.
+
+Mobile: `node scripts/vendor-mobile-crypto.mjs [mobile-app path]` refreshes
+`modules/lomi-remote-{crypto,core}` (including the whole vendored `snow`), then
+`python3 scripts/check-crypto.py --write` in mobile-app records the hashes.
+
+## 8. Size limits (DoS)
+
+Every decoder checks exact or maximum lengths before allocation or verification: composite pk
+1984, signature 3373, canonical bundle ≤ 8192, hello ≤ 16384, handshake message ≤ 24576. JSON
+bodies that carry bundles or signatures are bounded by these plus their fixed fields.

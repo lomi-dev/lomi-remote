@@ -45,6 +45,7 @@ pub struct HandshakeState {
     pub(crate) kem: Option<Box<dyn Kem>>,
     #[cfg(feature = "hfs")]
     pub(crate) kem_re: Option<[u8; MAXKEMPUBLEN]>,
+    pub(crate) payload_hash: [u8; crate::constants::MAXHASHLEN],
     pub(crate) my_turn: bool,
     pub(crate) message_patterns: MessagePatterns,
     pub(crate) pattern_position: usize,
@@ -148,6 +149,7 @@ impl HandshakeState {
             kem: None,
             #[cfg(feature = "hfs")]
             kem_re: None,
+            payload_hash: [0; crate::constants::MAXHASHLEN],
             my_turn: initiator,
             message_patterns: tokens.msg_patterns,
             pattern_position: 0,
@@ -208,8 +210,23 @@ impl HandshakeState {
     /// Will result in `Error::Input` if the size of the output exceeds the max message
     /// length in the Noise Protocol (65535 bytes).
     pub fn write_message(&mut self, payload: &[u8], message: &mut [u8]) -> Result<usize, Error> {
+        self.write_message_with(|_| Ok(payload), message)
+    }
+
+    /// Like `write_message`, but the payload is produced by `payload_fn`, which receives the
+    /// handshake hash after this message's tokens and before its payload (the same value the
+    /// reader gets from `payload_hash`). If `payload_fn` fails, the state is left unchanged.
+    ///
+    /// # Errors
+    ///
+    /// As `write_message`, plus any error returned by `payload_fn` (e.g. `Error::Input`).
+    pub fn write_message_with<P: AsRef<[u8]>>(
+        &mut self,
+        payload_fn: impl FnOnce(&[u8]) -> Result<P, Error>,
+        message: &mut [u8],
+    ) -> Result<usize, Error> {
         let checkpoint = self.symmetricstate.checkpoint();
-        match self._write_message(payload, message) {
+        match self._write_message(payload_fn, message) {
             Ok(res) => {
                 self.pattern_position += 1;
                 self.my_turn = false;
@@ -222,7 +239,11 @@ impl HandshakeState {
         }
     }
 
-    fn _write_message(&mut self, payload: &[u8], message: &mut [u8]) -> Result<usize, Error> {
+    fn _write_message<P: AsRef<[u8]>>(
+        &mut self,
+        payload_fn: impl FnOnce(&[u8]) -> Result<P, Error>,
+        message: &mut [u8],
+    ) -> Result<usize, Error> {
         if !self.my_turn {
             return Err(StateProblem::NotTurnToWrite.into());
         } else if self.pattern_position >= self.message_patterns.len() {
@@ -287,7 +308,7 @@ impl HandshakeState {
                 #[cfg(feature = "hfs")]
                 Token::Ekem1 => {
                     let kem = self.kem.as_mut().unwrap();
-                    let mut kem_output_buf = [0; MAXKEMSSLEN];
+                    let mut kem_output_buf = Zeroizing::new([0; MAXKEMSSLEN]);
                     let mut ciphertext_buf = [0; MAXKEMCTLEN];
 
                     if kem.ciphertext_len() > message.len() {
@@ -310,6 +331,10 @@ impl HandshakeState {
             }
         }
 
+        let hash_len = self.symmetricstate.handshake_hash().len();
+        self.payload_hash[..hash_len].copy_from_slice(self.symmetricstate.handshake_hash());
+        let payload = payload_fn(&self.payload_hash[..hash_len])?;
+        let payload = payload.as_ref();
         if byte_index + payload.len() + TAGLEN > message.len() {
             return Err(Error::Input);
         }
@@ -431,7 +456,7 @@ impl HandshakeState {
                     let mut ciphertext_buf = [0; MAXKEMCTLEN];
                     let ciphertext = &mut ciphertext_buf[..kem.ciphertext_len()];
                     self.symmetricstate.decrypt_and_mix_hash(&ptr[..read_len], ciphertext)?;
-                    let mut kem_output_buf = [0; MAXKEMSSLEN];
+                    let mut kem_output_buf = Zeroizing::new([0; MAXKEMSSLEN]);
                     let kem_output = &mut kem_output_buf[..kem.shared_secret_len()];
                     kem.decapsulate(ciphertext, kem_output)?;
                     self.symmetricstate.mix_key(&kem_output[..kem.shared_secret_len()]);
@@ -440,6 +465,8 @@ impl HandshakeState {
             }
         }
 
+        let hash_len = self.symmetricstate.handshake_hash().len();
+        self.payload_hash[..hash_len].copy_from_slice(self.symmetricstate.handshake_hash());
         self.symmetricstate.decrypt_and_mix_hash(ptr, payload)?;
         if last {
             self.symmetricstate.split(&mut self.cipherstates.0, &mut self.cipherstates.1);
@@ -484,6 +511,13 @@ impl HandshakeState {
     #[must_use]
     pub fn get_handshake_hash(&self) -> &[u8] {
         self.symmetricstate.handshake_hash()
+    }
+
+    /// The handshake hash after the tokens of the last written or read message and before its
+    /// payload (valid after a successful `write_message*` / `read_message`).
+    #[must_use]
+    pub fn payload_hash(&self) -> &[u8] {
+        &self.payload_hash[..self.symmetricstate.handshake_hash().len()]
     }
 
     /// Check if this session was started with the "initiator" role.

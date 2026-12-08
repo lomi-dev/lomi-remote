@@ -34,9 +34,9 @@ fn fp(label: &str) -> [u8; 32] {
     sha2::Sha256::digest(label.as_bytes()).into()
 }
 
-/// A deterministic Host identity (Ed25519 signatures are deterministic, so the bundle is too).
+/// A deterministic Host identity (composite signatures are deterministic, so the bundle is too).
 fn host_bundle(account: &str, host: &str, seed: u8) -> SignedBundle {
-    let mut blob = vec![1u8];
+    let mut blob = vec![2u8];
     blob.extend((0..96u8).map(|i| i.wrapping_mul(seed) | 1));
     Identity::from_seed_blob(&blob, uuid(account), uuid(host), Role::Host, 1)
         .unwrap()

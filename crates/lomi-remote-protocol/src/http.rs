@@ -107,7 +107,7 @@ secret!(DeviceCode, 256, false, false);
 secret!(UserCode, 64, false, false);
 secret!(PublicClientId, 128, false, false);
 secret!(PublicKeyHex, 64, true, true);
-secret!(SignatureHex, 128, true, true);
+secret!(SignatureHex, 6746, true, true);
 secret!(HostKeyCommitmentHex, 64, true, true);
 secret!(IdentityFingerprintHex, 64, true, true);
 // Pairing code derivatives (docs/specs/pairing.md): never logged, hence redacted Debug.
@@ -416,39 +416,55 @@ pub enum InventoryStatus {
     Offline,
     Publishing,
 }
+// Fixed-length raw bytes serialized as a JSON number array (docs/specs/pq-crypto.md section 4).
+macro_rules! byte_array {
+    ($name:ident, $len:expr, $what:literal) => {
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+        #[serde(transparent)]
+        pub struct $name(Vec<u8>);
+        impl $name {
+            pub fn as_bytes(&self) -> &[u8] {
+                &self.0
+            }
+        }
+        impl TryFrom<Vec<u8>> for $name {
+            type Error = &'static str;
+            fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
+                if bytes.len() != $len {
+                    return Err(concat!($what, " must contain ", stringify!($len), " bytes"));
+                }
+                Ok(Self(bytes))
+            }
+        }
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                Self::try_from(Vec::<u8>::deserialize(d)?).map_err(serde::de::Error::custom)
+            }
+        }
+        impl JsonSchema for $name {
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                stringify!($name).into()
+            }
+            fn json_schema(_: &mut SchemaGenerator) -> Schema {
+                json_schema!({"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":$len,"maxItems":$len})
+            }
+        }
+    };
+}
+byte_array!(CommitmentIdentityKey, 1984, "identity key");
+byte_array!(CommitmentSignature, 3373, "signature");
 dto!(HostKeyCommitmentDescriptor {
     version: u8,
     host_id: [u8; 16],
     role: CommitmentHostRole,
     key_version: u32,
-    identity_key: [u8; 32],
-    channel_key: [u8; 32],
-    mailbox_key: [u8; 32]
+    identity_key: CommitmentIdentityKey,
+    channel_key: [u8; 32]
 });
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CommitmentHostRole {
     Host,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct CommitmentSignature(Vec<u8>);
-impl<'de> Deserialize<'de> for CommitmentSignature {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let bytes = Vec::<u8>::deserialize(d)?;
-        if bytes.len() != 64 {
-            return Err(serde::de::Error::custom("signature must contain 64 bytes"));
-        }
-        Ok(Self(bytes))
-    }
-}
-impl JsonSchema for CommitmentSignature {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "CommitmentSignature".into()
-    }
-    fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":64,"maxItems":64})
-    }
 }
 dto!(SignedHostKeyCommitmentWire {
     descriptor: HostKeyCommitmentDescriptor,
@@ -795,12 +811,16 @@ pub fn validate_http_wire(kind: &str, json: &str) -> Result<(), &'static str> {
 mod self_retirement_wire_tests {
     use super::*;
 
-    const VALID: &str = r#"{"hostAuthorizationId":"22222222-2222-4222-8222-222222222222","operationId":"33333333-3333-4333-8333-333333333333","expectedHostAccessEpoch":"2","preparedAt":"1700000000","expiresAt":"1700000300","refresh":"refresh_token","proof":{"canonicalCbor":"aa","signature":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#;
+    fn valid() -> String {
+        r#"{"hostAuthorizationId":"22222222-2222-4222-8222-222222222222","operationId":"33333333-3333-4333-8333-333333333333","expectedHostAccessEpoch":"2","preparedAt":"1700000000","expiresAt":"1700000300","refresh":"refresh_token","proof":{"canonicalCbor":"aa","signature":"SIG"}}"#
+            .replace("SIG", &"a".repeat(6746))
+    }
 
     #[test]
     fn request_has_exact_seven_wire_fields_and_canonical_time_window() {
-        validate_http_wire("HostSelfRetirementParams", VALID).unwrap();
-        let request: HostSelfRetirementParams = serde_json::from_str(VALID).unwrap();
+        let valid = valid();
+        validate_http_wire("HostSelfRetirementParams", &valid).unwrap();
+        let request: HostSelfRetirementParams = serde_json::from_str(&valid).unwrap();
         let value = serde_json::to_value(request).unwrap();
         let keys = value
             .as_object()
@@ -826,7 +846,16 @@ mod self_retirement_wire_tests {
     }
 
     #[test]
+    fn commitment_key_and_signature_have_exact_lengths() {
+        let ok = |n: usize| serde_json::from_value::<CommitmentSignature>(vec![0u8; n].into());
+        assert!(ok(3373).is_ok() && ok(64).is_err() && ok(3374).is_err());
+        assert!(CommitmentIdentityKey::try_from(vec![0; 1984]).is_ok());
+        assert!(CommitmentIdentityKey::try_from(vec![0; 32]).is_err());
+    }
+
+    #[test]
     fn request_rejects_malformed_epoch_timestamps_and_duration_overflow() {
+        let valid = valid();
         for (from, to) in [
             (
                 "\"expectedHostAccessEpoch\":\"2\"",
@@ -846,10 +875,10 @@ mod self_retirement_wire_tests {
                 "\"expiresAt\":\"1700000299\"",
             ),
         ] {
-            let malformed = VALID.replace(from, to);
+            let malformed = valid.replace(from, to);
             assert!(validate_http_wire("HostSelfRetirementParams", &malformed).is_err());
         }
-        let wrong_kind = VALID.replace("\"expiresAt\":\"1700000300\"", "\"expiresAt\":1700000300");
+        let wrong_kind = valid.replace("\"expiresAt\":\"1700000300\"", "\"expiresAt\":1700000300");
         assert!(validate_http_wire("HostSelfRetirementParams", &wrong_kind).is_err());
     }
 }

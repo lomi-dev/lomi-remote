@@ -22,7 +22,7 @@ WebView or browser; those adapters are not in this repository and are not covere
   `SHA-256("lomi-remote/direct-listener" | hostId | hostFingerprint)[..16]`, so a listing cached
   for another key is dropped. The core accepts only addresses that pass `direct::allowed` and
   re-checks when dialling; the directory lists them ordered LAN, then Tailscale.
-- **First frame** (device, at most 256 B, within 5 s): `circuitId | nonce | hostId | selector |
+- **First frame** (device, at most 1328 B: 80 B header + Noise message 1 with the X-Wing ephemeral, within 5 s): `circuitId | nonce | hostId | selector |
   Noise message 1`, length-prefixed (`u32 BE | bytes`; later frames at most one Noise message,
   65 518 B, refused at the length header). `selector = SHA-256(domain | circuit | nonce |
   hostId | deviceFingerprint)`: a bystander on the LAN reads no device identity; the Host tries

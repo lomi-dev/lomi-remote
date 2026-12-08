@@ -331,6 +331,7 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
     for name in [
         "contracts/terminal-profile-experimental.json",
         "contracts/pairing-vectors.json",
+        "contracts/pq-vectors.json",
     ] {
         hashes.insert(
             name.into(),

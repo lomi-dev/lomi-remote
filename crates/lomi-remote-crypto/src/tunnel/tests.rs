@@ -172,7 +172,7 @@ fn wrong_host_static_fails_after_message_two() {
         &f.prologue.host_fingerprint,
     )
     .unwrap();
-    let mut h = build(false, &impostor, &f.prologue, None, None).unwrap();
+    let mut h = build(false, &impostor, &f.prologue, None, None, None).unwrap();
     let m1 = d.write_message(&[]).unwrap();
     h.read_message(&m1).unwrap();
     let m2 = h.write_message(&[]).unwrap();
@@ -340,10 +340,10 @@ fn vectors() -> Value {
         assert_eq!(*to.decrypt(&ct).unwrap(), pt);
         transport.push(json!({"direction": dir, "plaintext": hex(&pt), "ciphertext": hex(&ct)}));
     }
-    let seed = |base: u8| json!({"identity": hex(&[base; 32]), "channel": hex(&[base + 1; 32]), "mailbox": hex(&[base + 2; 32])});
+    let seed = |base: u8| json!({"ed25519": hex(&[base; 32]), "mldsa65": hex(&[base + 1; 32]), "channel": hex(&[base + 2; 32])});
     let p = &f.prologue;
     json!({
-        "version": 1,
+        "version": 2,
         "noise": NOISE,
         "ids": {"account": hex(&ACCOUNT), "host": hex(&HOST_ID), "device": hex(&DEVICE_ID)},
         "host_seeds": seed(0x10),
@@ -476,14 +476,17 @@ fn any_prologue_field_mismatch_fails_the_handshake() {
 fn reader_rejects_early_payload() {
     let f = fixture();
     let mut h = TunnelHandshake::host(&f.host, &f.prologue).unwrap();
-    let mut raw = snow::Builder::new(NOISE.parse().unwrap())
-        .local_private_key(&[0x44; 32])
-        .unwrap()
-        .prologue(&f.prologue.encode())
-        .unwrap()
-        .build_initiator()
-        .unwrap();
-    let mut m1 = vec![0u8; 256];
+    let mut raw = snow::Builder::with_resolver(
+        NOISE.parse().unwrap(),
+        Box::new(crate::xwing_resolver::Resolver::default()),
+    )
+    .local_private_key(&[0x44; 32])
+    .unwrap()
+    .prologue(&f.prologue.encode())
+    .unwrap()
+    .build_initiator()
+    .unwrap();
+    let mut m1 = vec![0u8; 2048];
     let n = raw.write_message(b"cleartext", &mut m1).unwrap();
     assert!(h.read_message(&m1[..n]).is_err());
 }
@@ -540,11 +543,268 @@ fn grinding_message_three_cannot_hit_a_code_that_depends_on_an_unknown_host_sas(
     }
 }
 
+/// Device with message 1 sent against a Host whose message 2 payload is built by `payload`
+/// from (commitment, hash before payload, Host handshake); returns the device's verdict.
+fn message_two_with(
+    f: &Fixture,
+    payload: impl FnOnce(&[u8; SAS_LEN], &[u8], &TunnelHandshake) -> Vec<u8>,
+    tamper: impl FnOnce(&mut Vec<u8>),
+) -> Result<Zeroizing<Vec<u8>>> {
+    let mut d = TunnelHandshake::device(
+        &f.device,
+        &f.prologue,
+        &f.host.signed,
+        &f.prologue.host_fingerprint,
+    )
+    .unwrap();
+    let mut host = TunnelHandshake::host(&f.host, &f.prologue).unwrap();
+    host.read_message(&d.write_message(&[]).unwrap()).unwrap();
+    let commit = commitment(host.host_sas.as_ref().unwrap());
+    let mut state = host.state.take().unwrap();
+    let mut out = vec![0u8; MAX_HANDSHAKE_MESSAGE];
+    let n = state
+        .write_message_with(
+            |h| Ok::<_, snow::Error>(payload(&commit, h, &host)),
+            &mut out,
+        )
+        .unwrap();
+    out.truncate(n);
+    tamper(&mut out);
+    d.read_message(&out)
+}
+
+fn honest_payload(commit: &[u8; SAS_LEN], h: &[u8], host: &TunnelHandshake) -> Vec<u8> {
+    [
+        &commit[..],
+        &host.signer.sign(&auth_message(Role::Host, h))[..],
+    ]
+    .concat()
+}
+
 #[test]
-fn message_two_must_carry_exactly_the_commitment() {
+fn message_two_must_carry_exactly_commitment_and_signature() {
     let f = fixture();
-    let raw_responder = |payload: &[u8]| {
-        // a Host whose message 2 carries the given payload instead of the commitment
+    assert!(message_two_with(&f, honest_payload, |_| {}).is_ok());
+    for len in [0, SAS_LEN, SAS_LEN + AUTH_LEN - 1, SAS_LEN + AUTH_LEN + 1] {
+        let r = message_two_with(&f, |_, _, _| vec![7; len], |_| {});
+        assert!(r.is_err(), "len {len}");
+    }
+}
+
+#[test]
+fn tampered_host_auth_sig_is_rejected_per_half() {
+    let f = fixture();
+    // Offsets inside the composite signature: 0 = Ed25519 half, 64 + 5 = ML-DSA half.
+    for off in [0usize, 63, 64 + 5, AUTH_LEN - 1] {
+        let r = message_two_with(
+            &f,
+            |c, h, host| {
+                let mut p = honest_payload(c, h, host);
+                p[SAS_LEN + off] ^= 1;
+                p
+            },
+            |_| {},
+        );
+        assert_eq!(r.unwrap_err(), "host authentication failed", "offset {off}");
+    }
+}
+
+#[test]
+fn host_signature_by_other_identity_or_other_hash_or_role_is_rejected() {
+    let f = fixture();
+    let other = seeded(Role::Host, HOST_ID, 0x40);
+    let r = message_two_with(
+        &f,
+        |c, h, _| {
+            [
+                &c[..],
+                &other.sign(&auth_message(Role::Host, h)).unwrap()[..],
+            ]
+            .concat()
+        },
+        |_| {},
+    );
+    assert_eq!(r.unwrap_err(), "host authentication failed");
+    let r = message_two_with(
+        &f,
+        |c, h, host| {
+            [
+                &c[..],
+                &host.signer.sign(&auth_message(Role::Device, h))[..],
+            ]
+            .concat()
+        },
+        |_| {},
+    );
+    assert!(r.is_err());
+    let r = message_two_with(
+        &f,
+        |c, _, host| {
+            [
+                &c[..],
+                &host.signer.sign(&auth_message(Role::Host, &[0; 32]))[..],
+            ]
+            .concat()
+        },
+        |_| {},
+    );
+    assert!(r.is_err());
+}
+
+#[test]
+fn tampered_kem_ciphertext_or_public_key_fails() {
+    let f = fixture();
+    // Message 2: e (32) | encrypted ekem ciphertext.
+    for off in [32usize, 32 + 600, 32 + 1119] {
+        let r = message_two_with(&f, honest_payload, |m| m[off] ^= 1);
+        assert!(r.is_err(), "ciphertext offset {off}");
+    }
+    // Message 1 carries the X-Wing public key in clear: any change breaks the handshake.
+    let mut d = TunnelHandshake::device(
+        &f.device,
+        &f.prologue,
+        &f.host.signed,
+        &f.prologue.host_fingerprint,
+    )
+    .unwrap();
+    let mut h = TunnelHandshake::host(&f.host, &f.prologue).unwrap();
+    let mut m1 = d.write_message(&[]).unwrap();
+    assert_eq!(m1.len(), 32 + crate::kem::PUBLIC_KEY_LEN);
+    m1[32 + 100] ^= 1;
+    h.read_message(&m1).unwrap();
+    let m2 = h.write_message(&[]).unwrap();
+    assert!(d.read_message(&m2).is_err());
+}
+
+/// Host side with a raw device whose message 3 payload is `sas | sig | hello`, signed by `signer`.
+fn message_three_with(
+    f: &Fixture,
+    signer: impl Fn(&[u8]) -> Vec<u8>,
+    tamper: impl FnOnce(&mut Vec<u8>),
+) -> (TunnelHandshake, Result<Zeroizing<Vec<u8>>>) {
+    let mut d = TunnelHandshake::device(
+        &f.device,
+        &f.prologue,
+        &f.host.signed,
+        &f.prologue.host_fingerprint,
+    )
+    .unwrap();
+    let mut h = TunnelHandshake::host(&f.host, &f.prologue).unwrap();
+    h.read_message(&d.write_message(&[]).unwrap()).unwrap();
+    d.read_message(&h.write_message(&[]).unwrap()).unwrap();
+    let mut state = d.state.take().unwrap();
+    let mut out = vec![0u8; MAX_HANDSHAKE_MESSAGE];
+    let n = state
+        .write_message_with(
+            |hash| Ok::<_, snow::Error>([&DEVICE_SAS[..], &signer(hash)[..], HELLO].concat()),
+            &mut out,
+        )
+        .unwrap();
+    out.truncate(n);
+    tamper(&mut out);
+    let r = h.read_message(&out);
+    (h, r)
+}
+
+#[test]
+fn device_auth_sig_is_checked_in_verify_device() {
+    let f = fixture();
+    let honest = |h: &[u8]| {
+        f.device
+            .sign(&auth_message(Role::Device, h))
+            .unwrap()
+            .to_vec()
+    };
+    let (mut h, r) = message_three_with(&f, honest, |_| {});
+    assert_eq!(&**r.as_ref().unwrap(), HELLO);
+    h.verify_device(&f.device.signed).unwrap();
+    assert!(h.into_transport().is_ok());
+
+    // Each half flipped, wrong identity, wrong role: read succeeds, verify_device refuses.
+    let other = seeded(Role::Device, DEVICE_ID, 0x50);
+    type Signer<'a> = Box<dyn Fn(&[u8]) -> Vec<u8> + 'a>;
+    let bad: Vec<Signer> = vec![
+        Box::new(|h| {
+            let mut s = honest(h);
+            s[0] ^= 1;
+            s
+        }),
+        Box::new(|h| {
+            let mut s = honest(h);
+            s[64 + 5] ^= 1;
+            s
+        }),
+        Box::new(|h| other.sign(&auth_message(Role::Device, h)).unwrap().to_vec()),
+        Box::new(|h| {
+            f.device
+                .sign(&auth_message(Role::Host, h))
+                .unwrap()
+                .to_vec()
+        }),
+    ];
+    for (i, signer) in bad.iter().enumerate() {
+        let (mut h, r) = message_three_with(&f, signer, |_| {});
+        r.unwrap();
+        assert_eq!(
+            h.verify_device(&f.device.signed).unwrap_err(),
+            "device authentication failed",
+            "case {i}"
+        );
+        assert!(h.into_transport().is_err());
+    }
+}
+
+#[test]
+fn oversize_and_malformed_handshake_messages_are_rejected() {
+    let f = fixture();
+    let mut h = TunnelHandshake::host(&f.host, &f.prologue).unwrap();
+    assert!(h.read_message(&vec![0; MAX_HANDSHAKE_MESSAGE + 1]).is_err());
+    let mut d = TunnelHandshake::device(
+        &f.device,
+        &f.prologue,
+        &f.host.signed,
+        &f.prologue.host_fingerprint,
+    )
+    .unwrap();
+    assert!(d.write_message(&vec![0; MAX_HELLO_PAYLOAD + 1]).is_err());
+    // A maximal hello still fits.
+    let mut d = TunnelHandshake::device(
+        &f.device,
+        &f.prologue,
+        &f.host.signed,
+        &f.prologue.host_fingerprint,
+    )
+    .unwrap();
+    let mut h = TunnelHandshake::host(&f.host, &f.prologue).unwrap();
+    h.read_message(&d.write_message(&[]).unwrap()).unwrap();
+    d.read_message(&h.write_message(&[]).unwrap()).unwrap();
+    let m3 = d.write_message(&vec![5; MAX_HELLO_PAYLOAD]).unwrap();
+    assert!(m3.len() <= MAX_HANDSHAKE_MESSAGE);
+    assert_eq!(h.read_message(&m3).unwrap().len(), MAX_HELLO_PAYLOAD);
+}
+
+#[test]
+fn message_sizes() {
+    let f = fixture();
+    let (_, _, m) = run(&f, false);
+    assert_eq!(m[0].len(), 32 + 1216);
+    assert_eq!(m[1].len(), 32 + 1120 + 16 + 48 + SAS_LEN + AUTH_LEN + 16);
+    assert_eq!(m[2].len(), 48 + SAS_LEN + AUTH_LEN + HELLO.len() + 16);
+}
+
+/// Per-connection handshake cost (identities made once). Run with:
+/// cargo test --release -p lomi-remote-crypto bench_handshake -- --ignored --nocapture
+#[test]
+#[ignore]
+fn bench_handshake() {
+    use std::time::Instant;
+    let n = if cfg!(target_family = "wasm") {
+        50
+    } else {
+        200
+    };
+    let f = fixture();
+    let once = || {
         let mut d = TunnelHandshake::device(
             &f.device,
             &f.prologue,
@@ -552,16 +812,35 @@ fn message_two_must_carry_exactly_the_commitment() {
             &f.prologue.host_fingerprint,
         )
         .unwrap();
-        let mut host = build(false, &f.host, &f.prologue, None, None).unwrap();
+        let mut h = TunnelHandshake::host(&f.host, &f.prologue).unwrap();
         let m1 = d.write_message(&[]).unwrap();
-        host.read_message(&m1).unwrap();
-        let mut state = host.state.take().unwrap();
-        let mut out = vec![0u8; MAX_HANDSHAKE_MESSAGE];
-        let n = state.write_message(payload, &mut out).unwrap();
-        d.read_message(&out[..n]).is_err()
+        h.read_message(&m1).unwrap();
+        let m2 = h.write_message(&[]).unwrap();
+        d.read_message(&m2).unwrap();
+        let m3 = d.write_message(HELLO).unwrap();
+        h.read_message(&m3).unwrap();
+        h.verify_device(&f.device.signed).unwrap();
+        let _ = (d.into_transport().unwrap(), h.into_transport().unwrap());
+        [m1.len(), m2.len(), m3.len()]
     };
-    assert!(raw_responder(&[]));
-    assert!(raw_responder(&[7; SAS_LEN - 1]));
-    assert!(raw_responder(&[7; SAS_LEN + 1]));
-    assert!(!raw_responder(&[7; SAS_LEN]));
+    let mut sizes = [0; 3];
+    for _ in 0..n.min(20) {
+        sizes = once();
+    }
+    let mut t: Vec<u128> = (0..n)
+        .map(|_| {
+            let s = Instant::now();
+            once();
+            s.elapsed().as_micros()
+        })
+        .collect();
+    t.sort();
+    println!(
+        "BENCH handshake n={n} median_us={} p95_us={} min_us={} msg_bytes(1,2,3)={:?} (m3 carries {}-byte hello)",
+        t[n / 2],
+        t[n * 95 / 100],
+        t[0],
+        sizes,
+        HELLO.len()
+    );
 }

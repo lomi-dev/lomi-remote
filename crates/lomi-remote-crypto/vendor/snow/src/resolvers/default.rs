@@ -117,9 +117,11 @@ impl CryptoResolver for DefaultResolver {
     }
 
     #[cfg(feature = "use-pqcrypto-kyber1024")]
+    #[allow(unreachable_patterns)]
     fn resolve_kem(&self, choice: &KemChoice) -> Option<Box<dyn Kem>> {
         match *choice {
             KemChoice::Kyber1024 => Some(Box::new(Kyber1024::default())),
+            _ => None,
         }
     }
 }

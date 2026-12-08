@@ -1,13 +1,13 @@
 {
   "changed": {
-    "Cargo.toml": "3d366decd8240eb15435940b08efb8089c75840d24abb85d1c6dd264aa9fc59e",
+    "Cargo.toml": "cb1ded992a3f17d12c4edf1e2c538926e9f6ebbb12fd4399736bfafb97d0d9bb",
     "benches/benches.rs": "16537b6e16d15c4751275591a53949addcedf565765e2d40108a26e84a985add",
     "build.rs": "67c1ae504636fd1c367634efc9fc35a3eddd5b227d4ed7dc461a7f361c7c5fb9",
     "src/builder.rs": "5ba207d41fcffeb24727d6fac464dadeb6e17a8b894fe139a0d7b76066c66a4a",
     "src/cipherstate.rs": "808884608a9fcbca5e13174045feb0f85c0ccaf54b0b74123da49b136a01b0f5",
-    "src/handshakestate.rs": "52b4b0996b67f0b14abbfc6a90ba6ebd11e7eb84926a7de6d8031781f1f725e8",
-    "src/params/mod.rs": "824a1a4fd8c49b60e26ba569f11b15942a68ce6b056ff0ea670a0d542717a619",
-    "src/resolvers/default.rs": "b2e349c9951cafd497d0e6db144f0df7f73b71fc9634354d6decfab98ef17693",
+    "src/handshakestate.rs": "0e35b74ef50fb4538721ffed15cffc0cf733b2b897968d23c0c71ccf3cbca1ab",
+    "src/params/mod.rs": "7b373dd1bc5760ffb2097703fb648d74dbafa6e49c7a4a54d36f091e0878d3e7",
+    "src/resolvers/default.rs": "25c127d273a830be4aa5471a34c547dc32ee0a28e1a27ec1fc87506a9a1c3211",
     "src/resolvers/ring.rs": "d435f1e60ebb012bc01eb63a61ab50c07d18578a5c266651c1227259d5081bd6",
     "src/symmetricstate.rs": "b28169bdc954338e5110aa0e41cc80b495416de18c8017931b41efa45b108620",
     "src/transportstate.rs": "c12729609dfbcc7f391984121ddce6e2b04965057c7fc6e318dff5710dab33b1",
@@ -16,9 +16,11 @@
     "tests/general.rs": "f776335aecb3e9abb5e523d0d3d5c762bb5ffe40a5fd37f4ad3f166d8b3855fc",
     "tests/vectors.rs": "04d0354bef0f16b6557b16921b18b1cd61aabf582a21cbb24b70fc3f1ae7e396"
   },
-  "added": {},
+  "added": {
+    "tests/xxhfs.rs": "3b817eae0d10d727d4b044026b8690dc5c6fdbeebc6c806952c6e8fd15388fef"
+  },
   "removed": [
     "Cargo.lock"
   ],
-  "patchSha256": "32b858f54e4ba772c944d8a0c6b218eed36b27aeb7a2bc3130ab3560b481400a"
+  "patchSha256": "2bc13714d9eb9ad0cd83a682e640b4c2b3062124f1352df83ccb89638cde7f74"
 }

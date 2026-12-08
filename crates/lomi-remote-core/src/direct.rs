@@ -11,7 +11,8 @@ use std::net::IpAddr;
 /// Largest frame either side accepts: one Noise message, as on the relay.
 pub const MAX_FRAME: usize = MAX_TUNNEL_CIPHERTEXT;
 /// The first frame is `circuitId | nonce | hostId | selector | message 1`; message 1 is 32 bytes.
-pub const FIRST_FRAME_MAX: usize = 256;
+/// Header plus Noise message 1 (ephemeral X25519 + ephemeral X-Wing key, no payload).
+pub const FIRST_FRAME_MAX: usize = FIRST_HEAD + 32 + lomi_remote_crypto::kem::PUBLIC_KEY_LEN;
 const FIRST_HEAD: usize = 16 + 16 + 16 + 32;
 /// A client gives up on a TCP connect after this long (the race has the relay meanwhile).
 pub const CONNECT_MS: u64 = 3_000;

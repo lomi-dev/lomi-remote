@@ -26,8 +26,8 @@
       "type": "object"
     },
     "SignatureHex": {
-      "maxLength": 128,
-      "minLength": 128,
+      "maxLength": 6746,
+      "minLength": 6746,
       "not": {
         "pattern": "[^0-9a-f]"
       },
