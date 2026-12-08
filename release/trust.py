@@ -266,19 +266,35 @@ def verify_metadata(document: dict, root_signed: dict, role: str, openssl=None) 
 HOST_KEY_ENV = "LOMI_RELEASE_PQ_HOST_KEY"
 HOST_MANIFEST = "lomiremote-release.json"
 
+_PQ_BUILT: list[str] = []
+
 def pq_sign_command() -> list[str]:
-    """Command for the Rust signing tool (release/pq-sign); LOMI_PQ_SIGN overrides it with a binary path."""
+    """Command for the Rust signing tool (release/pq-sign); LOMI_PQ_SIGN overrides it with a binary path.
+
+    Without the override the tool is built once with the signing keys removed from the environment, so
+    dependency build scripts never see them; only the finished binary is later given a key.
+    """
     override = os.environ.get("LOMI_PQ_SIGN")
     if override:
         return [override]
-    manifest = Path(__file__).with_name("pq-sign") / "Cargo.toml"
-    return ["cargo", "run", "--locked", "--quiet", "--manifest-path", str(manifest), "--"]
+    if not _PQ_BUILT:
+        project = Path(__file__).with_name("pq-sign")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("LOMI_RELEASE_PQ_")}
+        built = subprocess.run(["cargo", "build", "--locked", "--release", "--quiet", "--manifest-path",
+                                str(project / "Cargo.toml")], env=env, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=1800)
+        _require(built.returncode == 0, "building pq-sign failed: " + built.stderr.strip()[-300:])
+        _PQ_BUILT.append(str(project / "target" / "release" / "lomi-pq-sign"))
+    return list(_PQ_BUILT)
 
 def pq_sign(kind: str, path: Path, key_env: str) -> Path:
     """Write <path>.pqsig (composite Ed25519+ML-DSA-65, spec section 6); the secret stays in the environment."""
     _require(bool(os.environ.get(key_env)), f"PQ release signing key is missing: {key_env}")
-    result = subprocess.run([*pq_sign_command(), "sign", "--kind", kind, "--key-env", key_env, str(path)],
-                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
+    command = pq_sign_command()
+    # The signer gets only PATH and its key, never tokens or other release secrets.
+    env = {"PATH": os.environ.get("PATH", ""), key_env: os.environ[key_env]}
+    result = subprocess.run([*command, "sign", "--kind", kind, "--key-env", key_env, str(path)],
+                            env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
     _require(result.returncode == 0, "PQ release signing failed: " + result.stderr.strip()[-300:])
     return Path(str(path) + ".pqsig")
 
