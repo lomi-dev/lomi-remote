@@ -32,6 +32,7 @@ use tough::{
 };
 use url::Url;
 
+mod release_manifest;
 #[cfg(unix)]
 mod activation;
 #[cfg(target_os = "macos")]
@@ -4456,6 +4457,7 @@ impl TrustStore {
             return Err(invalid("primary and companion release targets must differ"));
         }
         let mut verified = Vec::new();
+        let mut manifest: Option<(Vec<u8>, Vec<u8>)> = None;
         for target_name in [target, companion_target].into_iter().flatten() {
             let name = TargetName::new(target_name)?;
             let described = repo
@@ -4475,16 +4477,38 @@ impl TrustStore {
                 require_release_version(&custom, expected)?;
             }
             require_minimum_release_version(&custom, MINIMUM_RELEASE_VERSION)?;
-            let mut stream = repo
-                .read_target(&name)
-                .await?
-                .ok_or_else(|| invalid("missing target"))?;
-            let mut bytes = Vec::new();
-            while let Some(chunk) = stream.try_next().await? {
-                if bytes.len().saturating_add(chunk.len()) > MAX_TARGET {
-                    return Err(invalid("target exceeds allocation limit"));
+            let bytes = read_tuf_target(&repo, &name, MAX_TARGET).await?;
+            if release_policy.is_some() {
+                // The hybrid manifest must vouch for the artifact before it is accepted.
+                if manifest.is_none() {
+                    let m = read_tuf_target(
+                        &repo,
+                        &TargetName::new(release_manifest::MANIFEST_TARGET)?,
+                        release_manifest::MAX_MANIFEST,
+                    )
+                    .await?;
+                    let sig = read_tuf_target(
+                        &repo,
+                        &TargetName::new(release_manifest::SIGNATURE_TARGET)?,
+                        release_manifest::MAX_SIGNATURE,
+                    )
+                    .await?;
+                    manifest = Some((m, sig));
                 }
-                bytes.extend_from_slice(&chunk);
+                let (manifest, sig) = manifest.as_ref().expect("loaded above");
+                let version = custom
+                    .get("lomiRelease")
+                    .and_then(|r| r.get("version"))
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| invalid("TUF target lacks a release version"))?;
+                release_manifest::verify_host_manifest(
+                    &release_manifest::release_public_key()?,
+                    manifest,
+                    sig,
+                    version,
+                    target_name,
+                    &bytes,
+                )?;
             }
             verified.push(VerifiedTarget { bytes, custom });
         }
@@ -4530,6 +4554,25 @@ impl TrustStore {
         sync_dir(&self.directory)?;
         Ok(verified)
     }
+}
+
+async fn read_tuf_target(
+    repo: &tough::Repository,
+    name: &TargetName,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    let mut stream = repo
+        .read_target(name)
+        .await?
+        .ok_or_else(|| invalid("missing target"))?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.try_next().await? {
+        if bytes.len().saturating_add(chunk.len()) > limit {
+            return Err(invalid("target exceeds allocation limit"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 #[derive(Debug, Clone)]

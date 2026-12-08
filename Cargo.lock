@@ -2545,6 +2545,7 @@ dependencies = [
  "jiff",
  "libc",
  "lomi-platform",
+ "lomi-remote-crypto",
  "lomi-remote-protocol",
  "rusqlite",
  "serde",

@@ -1,7 +1,8 @@
 //! Host-only secret storage boundary. No enrollment, transport or local terminal effects.
 use zeroize::Zeroizing;
 
-pub const MAX_BUNDLE_BYTES: usize = 32 * 1024;
+// Host record holds composite (1984 B key, 3373 B signature) bundles as JSON integer arrays.
+pub const MAX_BUNDLE_BYTES: usize = 256 * 1024;
 
 /// One opaque host-secret bundle. No serialization or implicit string conversion.
 /// The caller must also protect and erase any original input or exposed copies.

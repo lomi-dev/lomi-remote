@@ -1031,8 +1031,7 @@ impl Engine {
                 };
                 let payload = hs.read_message(data).map_err(|_| HS)?;
                 let hello = Hello::decode(&payload).map_err(|_| HS)?;
-                let bundle: SignedBundle =
-                    serde_json::from_slice(&hello.device_bundle.0).map_err(|_| HS)?;
+                let bundle = SignedBundle::from_bytes(&hello.device_bundle.0).map_err(|_| HS)?;
                 hs.verify_device(&bundle).map_err(|_| HS)?;
                 // The relay attested a device id; the signed bundle must be that same device.
                 if bundle.bundle.subject_id != t.device.device_id {
