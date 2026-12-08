@@ -332,6 +332,9 @@ struct Core {
     stats: SessionStats,
     /// Raw output tap; present exactly for attended sessions.
     owner: Option<Arc<owner::OwnerShared>>,
+    /// Attended only: the size the owner's own view asked for (rows, cols). A remote
+    /// viewer may resize the PTY under its lease; when that lease ends, this size returns.
+    owner_size: Option<(u16, u16)>,
     /// The foreground process group when the agent signals last changed.
     #[cfg_attr(not(unix), allow(dead_code))]
     agent_group: Option<u32>,
@@ -477,6 +480,26 @@ impl Core {
         if self.lease.take().is_some() {
             self.lease_version = self.lease_version.saturating_add(1);
             self.control_changed(false);
+            self.restore_owner_size();
+        }
+    }
+    /// A remote viewer sized the PTY to its screen; give the owner's view its size back.
+    fn restore_owner_size(&mut self) {
+        let Some((rows, cols)) = self.owner_size else {
+            return;
+        };
+        if self.exited
+            || self.closing
+            || (self.model.rows(), self.model.cols()) == (rows.into(), cols.into())
+        {
+            return;
+        }
+        #[cfg(any(unix, windows))]
+        if self.pty.resize(rows, cols).is_err() {
+            return;
+        }
+        if self.model.resize(rows.into(), cols.into()).is_ok() {
+            let _ = self.state_changed();
         }
     }
     fn check_lease(
@@ -1044,6 +1067,7 @@ impl TerminalService {
                     stats
                 },
                 owner: self.attended.then(Default::default),
+                owner_size: self.attended.then_some((profile.rows, profile.cols)),
                 agent_group: None,
                 pty,
             }));
@@ -1736,6 +1760,7 @@ impl TerminalService {
         core.model
             .validate_size(rows.into(), cols.into())
             .map_err(|_| Error::InvalidArgument)?;
+        core.owner_size = Some((rows, cols));
         core.revoke();
         #[cfg(any(unix, windows))]
         core.pty

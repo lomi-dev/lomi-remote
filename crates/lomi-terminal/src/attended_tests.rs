@@ -242,3 +242,97 @@ fn a_sigchld_handler_does_not_block_new_terminals() {
     }
     assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
 }
+
+/// Spawns `cat` at 24x80, attaches a remote connection, claims control and resizes to 10x40.
+fn leased_and_resized(
+    service: &TerminalService,
+    n: u8,
+) -> (
+    TerminalSessionId,
+    SessionEpoch,
+    AuthenticatedConnection,
+    ControlLease,
+    Attachment,
+) {
+    let (id, epoch) = ids(n);
+    service.spawn(id, epoch, &sh("cat", 24, 80)).unwrap();
+    let connection =
+        AuthenticatedConnection::new(ConsumerAuthorizationId::from_bytes([n; 16]).unwrap());
+    let attachment = service.attach(id, epoch, &connection).unwrap();
+    attachment
+        .acknowledge(&connection, attachment.snapshot.through_seq)
+        .unwrap();
+    let lease = service.claim(id, epoch, &connection).unwrap();
+    service
+        .resize(id, epoch, &connection, &lease, 1, 10, 40, || true)
+        .unwrap();
+    // A geometry change sends a fresh snapshot; the lease survives only once it is acked.
+    let s = service.state(id, epoch).unwrap();
+    assert_eq!((s.rows, s.cols), (10, 40));
+    attachment.acknowledge(&connection, s.sequence).unwrap();
+    (id, epoch, connection, lease, attachment)
+}
+fn size(service: &TerminalService, id: TerminalSessionId, epoch: SessionEpoch) -> (usize, usize) {
+    let s = service.state(id, epoch).unwrap();
+    (s.rows, s.cols)
+}
+
+#[test]
+fn release_restores_the_owner_size_when_attended() {
+    let service = TerminalService::attended();
+    let (id, epoch, connection, lease, _attachment) = leased_and_resized(&service, 20);
+    service.release(id, epoch, &connection, &lease).unwrap();
+    assert_eq!(size(&service, id, epoch), (24, 80));
+    service.stop(id).unwrap();
+}
+
+#[test]
+fn lease_expiry_restores_the_owner_size_when_attended() {
+    let service = TerminalService::attended();
+    let (id, epoch, _connection, _lease, _attachment) = leased_and_resized(&service, 21);
+    // No clock injection exists; backdate the lease and let the pump's expiry check revoke it.
+    {
+        let session = service.session(id).unwrap();
+        let mut core = session.core.lock().unwrap();
+        core.lease.as_mut().unwrap().expires = Instant::now() - Duration::from_secs(1);
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while size(&service, id, epoch) != (24, 80) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(size(&service, id, epoch), (24, 80));
+    service.stop(id).unwrap();
+}
+
+#[test]
+fn release_keeps_the_remote_size_when_not_attended() {
+    // A host-mode service cannot spawn on macOS; clearing `owner_size` is what it looks like.
+    let service = TerminalService::attended();
+    let (id, epoch, connection, lease, _attachment) = leased_and_resized(&service, 22);
+    service.session(id).unwrap().core.lock().unwrap().owner_size = None;
+    service.release(id, epoch, &connection, &lease).unwrap();
+    assert_eq!(size(&service, id, epoch), (10, 40));
+    service.stop(id).unwrap();
+}
+
+#[test]
+fn owner_resize_revokes_a_remote_lease_and_wins_the_size() {
+    let service = TerminalService::attended();
+    let (id, epoch, connection, lease, attachment) = leased_and_resized(&service, 23);
+    service.owner_resize(id, epoch, 30, 100).unwrap();
+    assert_eq!(size(&service, id, epoch), (30, 100));
+    let denied = service.input(id, epoch, &connection, &lease, 1, 1, b"y", || true);
+    assert_eq!(denied.err(), Some(Error::ControlRequired));
+    // The owner's new size is what a later lease end restores to.
+    let seq = service.state(id, epoch).unwrap().sequence;
+    attachment.acknowledge(&connection, seq).unwrap();
+    let lease = service.claim(id, epoch, &connection).unwrap();
+    service
+        .resize(id, epoch, &connection, &lease, 2, 10, 40, || true)
+        .unwrap();
+    let seq = service.state(id, epoch).unwrap().sequence;
+    attachment.acknowledge(&connection, seq).unwrap();
+    service.release(id, epoch, &connection, &lease).unwrap();
+    assert_eq!(size(&service, id, epoch), (30, 100));
+    service.stop(id).unwrap();
+}
