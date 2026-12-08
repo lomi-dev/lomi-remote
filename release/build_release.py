@@ -630,6 +630,16 @@ def product_metadata(binary: Path, target: str) -> tuple[str, int]:
     return metadata["programVersion"], metadata["profileSchema"]
 
 
+PRODUCTION_KEY_SOURCE = Path(__file__).resolve().parents[1] / "crates" / "lomi-update-trust" / "src" / "release_manifest.rs"
+
+
+def require_production_key(source: Path = PRODUCTION_KEY_SOURCE) -> None:
+    """Refuse a non-test release while PRODUCTION_PUBLIC_KEY_HEX is not a full 3968-char lowercase hex key."""
+    found = re.search(r'const PRODUCTION_PUBLIC_KEY_HEX: &str = "([^"]*)";', source.read_text(encoding="utf-8"))
+    if found is None or re.fullmatch(r"[0-9a-f]{3968}", found.group(1)) is None:
+        fail("PRODUCTION_PUBLIC_KEY_HEX in release_manifest.rs is not a 3968-character lowercase hex key")
+
+
 def main() -> None:
     # Do not let the optional signing passphrase leak to rustup, Cargo, native
     # build scripts, or metadata commands. Only the OpenSSL signer receives it.
@@ -661,6 +671,8 @@ def main() -> None:
         help="opt in to local HTTPS testing with a private DER CA certificate",
     )
     args = parser.parse_args()
+    if args.local_test_ca is None:
+        require_production_key()
 
     platform = args.platform
     target = PLATFORMS[platform]

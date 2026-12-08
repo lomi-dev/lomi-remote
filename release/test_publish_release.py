@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 import sys
@@ -56,6 +57,10 @@ class PublisherFixture(unittest.TestCase):
         patch = mock.patch.dict(os.environ, {trust.HOST_KEY_ENV: (keys / "release-key.secret.hex").read_text().strip()})
         patch.start()
         self.addCleanup(patch.stop)
+        # main() refuses a placeholder production key; these tests use test keys.
+        gate = mock.patch.object(build_release, "require_production_key")
+        gate.start()
+        self.addCleanup(gate.stop)
         self.bundle = self.base / "bundles" / PLATFORM
         (self.bundle / "bundle" / "targets" / "linux" / "x86_64").mkdir(parents=True)
         self.archive_name = f"lomi-remote-{PLATFORM}-{VERSION}.zip"
@@ -631,6 +636,28 @@ class UploadTests(PublisherFixture):
         self.assertEqual(len(commands), 3)
         self.assertEqual(commands[2][:3], ["gh", "release", "view"])
         self.assertFalse(any(command[:3] == ["gh", "release", "edit"] for command in commands))
+
+
+class ProductionKeyGateTests(unittest.TestCase):
+    def check(self, value: str) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "release_manifest.rs"
+            source.write_text(f'const PRODUCTION_PUBLIC_KEY_HEX: &str = "{value}";\n')
+            build_release.require_production_key(source)
+
+    def test_refuses_placeholder_and_malformed_keys(self):
+        for value in ("", "0" * 3967, "0" * 3969, "A" * 3968, "g" * 3968):
+            with self.subTest(length=len(value)), self.assertRaises(SystemExit):
+                self.check(value)
+
+    def test_accepts_full_lowercase_hex_key(self):
+        self.check("ab" * 1984)
+
+    def test_repository_placeholder_is_refused(self):
+        source = build_release.PRODUCTION_KEY_SOURCE
+        if re.search(r'PRODUCTION_PUBLIC_KEY_HEX: &str = "";', source.read_text()):
+            with self.assertRaises(SystemExit):
+                build_release.require_production_key()
 
 
 if __name__ == "__main__":

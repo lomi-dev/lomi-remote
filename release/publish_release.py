@@ -348,6 +348,7 @@ def main() -> int:
     parser.add_argument("--draft", action="store_true")
     args = parser.parse_args()
     try:
+        build_release.require_production_key()
         if args.command == "upload":
             upload(args.tag, args.output, publish=not args.draft)
         elif args.command == "assemble":
