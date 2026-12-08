@@ -308,7 +308,7 @@ impl HandshakeState {
                 #[cfg(feature = "hfs")]
                 Token::Ekem1 => {
                     let kem = self.kem.as_mut().unwrap();
-                    let mut kem_output_buf = [0; MAXKEMSSLEN];
+                    let mut kem_output_buf = Zeroizing::new([0; MAXKEMSSLEN]);
                     let mut ciphertext_buf = [0; MAXKEMCTLEN];
 
                     if kem.ciphertext_len() > message.len() {
@@ -456,7 +456,7 @@ impl HandshakeState {
                     let mut ciphertext_buf = [0; MAXKEMCTLEN];
                     let ciphertext = &mut ciphertext_buf[..kem.ciphertext_len()];
                     self.symmetricstate.decrypt_and_mix_hash(&ptr[..read_len], ciphertext)?;
-                    let mut kem_output_buf = [0; MAXKEMSSLEN];
+                    let mut kem_output_buf = Zeroizing::new([0; MAXKEMSSLEN]);
                     let kem_output = &mut kem_output_buf[..kem.shared_secret_len()];
                     kem.decapsulate(ciphertext, kem_output)?;
                     self.symmetricstate.mix_key(&kem_output[..kem.shared_secret_len()]);

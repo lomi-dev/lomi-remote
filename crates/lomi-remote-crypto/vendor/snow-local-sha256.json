@@ -5,7 +5,7 @@
     "build.rs": "67c1ae504636fd1c367634efc9fc35a3eddd5b227d4ed7dc461a7f361c7c5fb9",
     "src/builder.rs": "5ba207d41fcffeb24727d6fac464dadeb6e17a8b894fe139a0d7b76066c66a4a",
     "src/cipherstate.rs": "808884608a9fcbca5e13174045feb0f85c0ccaf54b0b74123da49b136a01b0f5",
-    "src/handshakestate.rs": "f7b9d867735229038cb7cba6a231b9d050df2e4459c422e25574bce229d53880",
+    "src/handshakestate.rs": "0e35b74ef50fb4538721ffed15cffc0cf733b2b897968d23c0c71ccf3cbca1ab",
     "src/params/mod.rs": "7b373dd1bc5760ffb2097703fb648d74dbafa6e49c7a4a54d36f091e0878d3e7",
     "src/resolvers/default.rs": "25c127d273a830be4aa5471a34c547dc32ee0a28e1a27ec1fc87506a9a1c3211",
     "src/resolvers/ring.rs": "d435f1e60ebb012bc01eb63a61ab50c07d18578a5c266651c1227259d5081bd6",
@@ -22,5 +22,5 @@
   "removed": [
     "Cargo.lock"
   ],
-  "patchSha256": "907adf23d4654d6296254b81c0d2662abf102a6ea3cf46417f9ad39558132b98"
+  "patchSha256": "2bc13714d9eb9ad0cd83a682e640b4c2b3062124f1352df83ccb89638cde7f74"
 }

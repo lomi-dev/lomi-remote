@@ -33,3 +33,6 @@ Formatting and lint only (rustfmt of the integrated workspace, Rust 1.98 lints; 
   `src/params/mod.rs` (retired `match_on_vec_items` allow), `src/resolvers/ring.rs` (import order).
 
 Removed: `Cargo.lock` (the enclosing workspace owns the lockfile).
+
+The KEM shared-secret stack buffers in `handshakestate.rs` are `Zeroizing`, so the X-Wing secret
+is wiped after `mix_key` (PQ0 security review L1).

@@ -73,7 +73,8 @@ impl Kem for XWing {
         let fixed = self.fixed.is_some();
         #[cfg(not(test))]
         let fixed = false;
-        // On RNG failure no key is set: the peer cannot complete and `decapsulate` fails.
+        // On RNG failure no secret is set: message 1 carries a zero key and our `decapsulate`
+        // fails on message 2, so the handshake closes without deriving keys.
         if !fixed && rng.try_fill_bytes(&mut *seed).is_err() {
             return;
         }

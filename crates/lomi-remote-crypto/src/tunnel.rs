@@ -99,7 +99,7 @@ pub struct TunnelHandshake {
     /// Device: the commitment read from message 2.
     peer_commit: Option<[u8; SAS_LEN]>,
     /// Re-derived from the identity seeds so the handshake owns no borrow.
-    signer: sig::SigningKey,
+    signer: std::sync::Arc<sig::SigningKey>,
     /// Device side: the pinned Host's composite key, checked against `host_auth_sig`.
     host_key: Option<sig::PublicKey>,
     /// Host side: the device's `device_auth_sig` and the hash it signs, checked in `verify_device`.
@@ -176,11 +176,8 @@ fn build(
     if identity.disposed {
         return Err("identity disposed".into());
     }
-    let blob = identity.export_secret_seed_blob()?;
-    let signer = sig::SigningKey::from_seeds(
-        blob[1..33].try_into().map_err(|_| "seed length")?,
-        blob[33..65].try_into().map_err(|_| "seed length")?,
-    );
+    // Shared, not copied: one expanded key per identity, wiped when the last holder drops.
+    let signer = identity.signing.clone();
     #[allow(unused_mut)]
     let mut resolver = Resolver::default();
     #[cfg(test)]

@@ -24,7 +24,7 @@ fn prefixed(msg: &[u8]) -> Vec<u8> {
     m
 }
 
-/// Secret halves zeroize on drop (dalek `zeroize` feature, ml-dsa `ZeroizeOnDrop`).
+/// Secret halves zeroize on drop (dalek `zeroize` feature, ml-dsa `zeroize` feature).
 pub struct SigningKey {
     ed: EdSigningKey,
     ml: MlSigningKey<MlDsa65>,
@@ -122,6 +122,13 @@ pub fn verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secret_halves_zeroize_on_drop() {
+        fn assert_zod<T: zeroize::ZeroizeOnDrop>() {}
+        assert_zod::<MlSigningKey<MlDsa65>>();
+        assert_zod::<EdSigningKey>();
+    }
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len())

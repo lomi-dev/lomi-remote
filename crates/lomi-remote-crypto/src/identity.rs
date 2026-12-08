@@ -63,7 +63,7 @@ impl SignedBundle {
     }
 }
 pub struct Identity {
-    pub(crate) signing: sig::SigningKey,
+    pub(crate) signing: std::sync::Arc<sig::SigningKey>,
     seeds: Zeroizing<[u8; 96]>,
     pub(crate) disposed: bool,
     pub(crate) channel_secret: Zeroizing<[u8; 32]>,
@@ -112,7 +112,7 @@ impl Identity {
         };
         let signature = signing.sign(&bundle.canonical()?).to_vec();
         Ok(Self {
-            signing,
+            signing: std::sync::Arc::new(signing),
             seeds,
             disposed: false,
             channel_secret: channel_seed,
@@ -167,7 +167,7 @@ impl Identity {
         self.channel_secret.zeroize();
         self.seeds.zeroize();
         // Replacing drops the old signing key, which wipes itself.
-        self.signing = sig::SigningKey::from_seeds(&[0; 32], &[0; 32]);
+        self.signing = std::sync::Arc::new(sig::SigningKey::from_seeds(&[0; 32], &[0; 32]));
     }
     /// `0x02 | ed25519_seed | mldsa65_seed | channel_seed` (97 bytes).
     pub fn export_secret_seed_blob(&self) -> Result<Zeroizing<Vec<u8>>> {

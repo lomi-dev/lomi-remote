@@ -41,14 +41,14 @@ mod abi {
     }
     #[no_mangle]
     pub extern "C" fn lomi_alloc(n: usize) -> *mut u8 {
-        let mut v = vec![0u8; n.max(1)];
-        let p = v.as_mut_ptr();
-        std::mem::forget(v);
-        p
+        Box::into_raw(vec![0u8; n.max(1)].into_boxed_slice()).cast::<u8>()
     }
     #[no_mangle]
     pub unsafe extern "C" fn lomi_free(p: *mut u8, n: usize) {
-        drop(Vec::from_raw_parts(p, n.max(1), n.max(1)));
+        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+            p,
+            n.max(1),
+        )));
     }
     #[no_mangle]
     pub unsafe extern "C" fn lomi_composite_verify(
