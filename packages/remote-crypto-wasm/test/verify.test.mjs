@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { initSync, compositeVerify, verifySignedBundle, PUBLIC_KEY_LEN, SIGNATURE_LEN } from '../src/index.mjs';
+import {
+  initSync, compositeVerify, verifySignedBundle, PUBLIC_KEY_LEN, SIGNATURE_LEN, verifyHostKeyInitiation,
+  prepareHostEnrollmentChallenge, verifyHostEnrollmentProof, verifyHostRefreshProof, verifyRegisteredHostIdentity,
+} from '../src/index.mjs';
 
 const here = p => new URL(p, import.meta.url);
 const fx = JSON.parse(readFileSync(here('./fixtures.json'), 'utf8'));
@@ -69,4 +72,68 @@ test('contracts/pq-vectors.json: WASM agrees with every Rust-generated case', ()
   assert.equal(Buffer.from(info.identityKey).toString('hex'), v.bundle.identityKey);
   const r = v.deviceRegistration;
   assert.equal(compositeVerify(h(v.bundle.identityKey), h(r.message), h(r.signature)), true);
+});
+
+// Host enrollment/refresh (Rust-generated fixtures.host; Rust tests cover the same flow natively).
+const H = fx.host;
+const hb = k => Uint8Array.from(Buffer.from(H[k], 'hex'));
+const [hpin, hacct, now] = [hb('pinHex'), hb('accountHex'), BigInt(H.now)];
+// Flip one hex digit of the byte at `i` in a proof's signature (Ed25519 half: i < 64, ML-DSA after).
+const flipProof = (json, i) => {
+  const p = JSON.parse(json);
+  p.signature = p.signature.slice(0, 2 * i) + (p.signature[2 * i] === '0' ? '1' : '0') + p.signature.slice(2 * i + 1);
+  return JSON.stringify(p);
+};
+test('host key initiation returns the canonical commitment', () => {
+  assert.deepEqual(JSON.parse(verifyHostKeyInitiation(H.initJson)), JSON.parse(H.commitmentJson));
+  const bad = JSON.parse(H.initJson);
+  bad.keyCommitment = '00'.repeat(32);
+  assert.throws(() => verifyHostKeyInitiation(JSON.stringify(bad)), /commitment mismatch/);
+  assert.throws(() => verifyHostKeyInitiation(flipProof(H.initJson, 0)), Error);
+  assert.throws(() => verifyHostKeyInitiation('{}'), /invalid JSON input/);
+});
+test('prepareHostEnrollmentChallenge matches Rust', () => {
+  const r = JSON.parse(prepareHostEnrollmentChallenge(H.commitmentJson, hpin, hacct, H.contextJson));
+  assert.deepEqual(r.challenge, JSON.parse(H.challengeJson));
+  assert.equal(r.canonicalCbor, H.canonicalCbor);
+  assert.throws(() => prepareHostEnrollmentChallenge(H.commitmentJson, new Uint8Array(32), hacct, H.contextJson), Error);
+});
+test('enrollment proof verifies; every kind of tampering throws', () => {
+  const ok = (proof = H.enrollmentProofJson, ch = H.challengeJson, p = hpin, t = now) =>
+    verifyHostEnrollmentProof(proof, ch, H.commitmentJson, p, hacct, t);
+  assert.equal(ok(), undefined);
+  for (const i of [5, 100, SIGNATURE_LEN - 1]) assert.throws(() => ok(flipProof(H.enrollmentProofJson, i)), Error, `half ${i}`);
+  assert.throws(() => ok(H.enrollmentProofJson, H.challengeJson, hpin, now + 300n), /expiry/);
+  assert.throws(() => ok(H.enrollmentProofJson, H.challengeJson, new Uint8Array(32)), Error);
+  assert.throws(() => ok(H.enrollmentProofJson, H.challengeJson, hpin.slice(1)), /wrong byte array length/);
+  assert.throws(() => ok(H.enrollmentProofJson, H.challengeJson, hpin, -1n), /invalid time/);
+  assert.throws(() => ok(H.enrollmentProofJson, H.challengeJson, hpin, 1n << 64n), /invalid time/);
+  assert.throws(() => ok(H.enrollmentProofJson, H.challengeJson, hpin, 1), /invalid time/);
+  assert.throws(() => verifyHostEnrollmentProof(H.enrollmentProofJson, H.challengeJson, H.commitmentJson, hpin, hacct.slice(1), now));
+  assert.throws(() => ok(H.enrollmentProofJson, H.challengeJson.replace('"version":1', '"version":2')));
+});
+test('refresh proof verifies; tampering and cross-purpose proofs throw', () => {
+  const ok = (proof = H.refreshProofJson, ctx = H.refreshContextJson, acct = hacct) =>
+    verifyHostRefreshProof(proof, H.commitmentJson, hpin, acct, ctx);
+  assert.equal(ok(), undefined);
+  for (const i of [5, 100, SIGNATURE_LEN - 1]) assert.throws(() => ok(flipProof(H.refreshProofJson, i)), Error, `half ${i}`);
+  assert.throws(() => ok(H.enrollmentProofJson), Error);
+  assert.throws(() => ok(H.refreshProofJson, H.refreshContextJson.replace('https://auth', 'https://evil')), /mismatch/);
+  assert.throws(() => ok(H.refreshProofJson, H.refreshContextJson, new Uint8Array(16)), Error);
+});
+test('registered host identity returns the verified bundle and fingerprint', () => {
+  const r = JSON.parse(verifyRegisteredHostIdentity(H.identityProofJson, H.commitmentJson, hpin, hacct));
+  assert.equal(r.fingerprint.length, 32);
+  assert.deepEqual(r.identity.bundle.account_id, [...hacct]);
+  assert.equal(r.identity.bundle.identity_key.length, PUBLIC_KEY_LEN);
+  for (const i of [5, 100]) assert.throws(() => verifyRegisteredHostIdentity(flipProof(H.identityProofJson, i), H.commitmentJson, hpin, hacct));
+  assert.throws(() => verifyRegisteredHostIdentity(H.identityProofJson, H.commitmentJson, hpin, new Uint8Array(16)), Error);
+});
+test('host calls reject bad argument types, oversize and lone surrogates', () => {
+  assert.throws(() => verifyHostKeyInitiation(1), /invalid JSON input/);
+  assert.throws(() => verifyHostKeyInitiation('\ud800'), /invalid JSON input/);
+  assert.throws(() => verifyHostKeyInitiation(' '.repeat(128 * 1024 + 1)), /size limit/);
+  assert.throws(() => verifyRegisteredHostIdentity(H.identityProofJson, H.commitmentJson, [1], hacct), /wrong byte array length/);
+  for (let i = 0; i < 100; i++) verifyHostKeyInitiation(H.initJson);
+  for (let i = 0; i < 100; i++) assert.throws(() => verifyHostKeyInitiation('{}'));
 });

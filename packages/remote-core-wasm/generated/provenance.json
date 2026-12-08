@@ -35,11 +35,11 @@
     "crates/lomi-remote-crypto/src/host_refresh.rs": "f42235f2121cbdc5bfbdb3217d3af206e7444e534b4cffc642b8c579162ef18b",
     "crates/lomi-remote-crypto/src/identity.rs": "8ec8e20683a16a70f725aed2400b83e5a74af9b51b78e331b03e5648cc6f0065",
     "crates/lomi-remote-crypto/src/kem.rs": "4b2a75e8f333eab9331896785dda416f141a5225d91b704257dc6acabe739102",
-    "crates/lomi-remote-crypto/src/lib.rs": "4443f66c3dee0c7d78d5f3a1d87ca02058ae4a7af39a75335cc957c1f14a380b",
+    "crates/lomi-remote-crypto/src/lib.rs": "943f3ce8bd024c77b34ecff2f3c5b1b3878844a90f3dcaf3043de5287dcfece6",
     "crates/lomi-remote-crypto/src/pairing.rs": "382d7aafc7431c4ab9198dbbf7ca1b8926e405e6d8f7c541b98344a921e4ac03",
     "crates/lomi-remote-crypto/src/permissions.rs": "6088da9ddc57d087374572d61798b5b214e2fb0b6781fecf99b5685bf564f85e",
     "crates/lomi-remote-crypto/src/public_identity_wire.rs": "63d81095ba6d5d2981aa1d6ff53d622836abdc0fd9d23ca34c0c9cdae8bd75c3",
-    "crates/lomi-remote-crypto/src/server_wasm.rs": "d6878120047fde0d2b623ac15233982becc36e551f683f2ac609ad906fc585b3",
+    "crates/lomi-remote-crypto/src/server_wasm.rs": "7e4d3d7c0d69fedde13ccc5e78b7e8653251eba42e30ad203abe44ff318e6c53",
     "crates/lomi-remote-crypto/src/sig.rs": "4442eb10ee519bbc812690f0a654a96841c74630b4bd71554e9532b9e6855dd0",
     "crates/lomi-remote-crypto/src/tunnel.rs": "ac2158530715bfad9d0b2942b26be6a7ea87c9d35eeb3ba40649cb35526861a2",
     "crates/lomi-remote-crypto/src/tunnel/tests.rs": "5b8c840187418506453aef0a41fe4634f7e60224d07f130be029eb8650b9e001",
@@ -69,11 +69,11 @@
     "packages/remote-core-wasm/src/index.mjs": "41e1cc3d8fc64cf1b5a99e06f8105a9223ef40059a24ba1791e25ff6bf99322e",
     "rust-toolchain.toml": "c910997cb152c6dc8ed13b1fdf9fa28a4ed30d6776123e27dd6170e5c66067a0"
   },
-  "inputWasmSha256": "f32aa79504060ecd90f668dff6fc9b1cc5eded307bc0fbe9f624ada169b0b8f2",
+  "inputWasmSha256": "f8248072ad5a8629cb288c50d45ac054eabded8ebfc6073a50cf300f279c0941",
   "generatedSha256": {
     "remote_core.d.ts": "bd5880e58e02189622395d8f5fdf78958a7fb3d432981a6d3375c2beaf3fff36",
     "remote_core.js": "a7ea32abe537464efe9ef8e74085758fab41916d5e2fed58b7e51b70ca2da2a2",
-    "remote_core_bg.wasm": "a5600631145d8002080195ca8affc39a8538a1fe305acc839114c5d02ad84d94",
+    "remote_core_bg.wasm": "62b2c80d77bf506f4f063c9c3e18614b697e917a065ff2d35072a9d3e3771a9c",
     "remote_core_bg.wasm.d.ts": "af3b384f6d97e08d9a15dfeeb1622562139ebedf4bc8ad110f673fe08f14f222"
   },
   "scope": "Sans-I/O client core: relay link frames, link state machine, session request/response and the sealed directory. No sockets, clocks, randomness or key storage; the platform supplies time, seed, keys and nonces.",

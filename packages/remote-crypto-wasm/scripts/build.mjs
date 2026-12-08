@@ -52,7 +52,7 @@ try {
     sourceInputMode: 'live workspace guarded by equal pre-build and post-bindgen source digests',
     sourceSha256: sources, inputWasmSha256: sha(inputBytes), generatedSha256: { 'remote_crypto_bg.wasm': sha(wasm) },
     exports: WebAssembly.Module.exports(module).map(e => e.name).sort(),
-    scope: 'Server-side composite (Ed25519 + ML-DSA-65) signature and signed public bundle verification. No imports, no randomness, no I/O.',
+    scope: 'Server-side composite (Ed25519 + ML-DSA-65) signature and signed public bundle verification, plus Host enrollment/refresh proof verification. No imports, no randomness, no I/O.',
     provenanceSelfHash: false
   };
   const outputs = { 'remote_crypto_bg.wasm': wasm, 'provenance.json': Buffer.from(`${JSON.stringify(provenance, null, 2)}\n`) };

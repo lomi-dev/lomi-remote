@@ -22,11 +22,11 @@
     "crates/lomi-remote-crypto/src/host_refresh.rs": "f42235f2121cbdc5bfbdb3217d3af206e7444e534b4cffc642b8c579162ef18b",
     "crates/lomi-remote-crypto/src/identity.rs": "8ec8e20683a16a70f725aed2400b83e5a74af9b51b78e331b03e5648cc6f0065",
     "crates/lomi-remote-crypto/src/kem.rs": "4b2a75e8f333eab9331896785dda416f141a5225d91b704257dc6acabe739102",
-    "crates/lomi-remote-crypto/src/lib.rs": "4443f66c3dee0c7d78d5f3a1d87ca02058ae4a7af39a75335cc957c1f14a380b",
+    "crates/lomi-remote-crypto/src/lib.rs": "943f3ce8bd024c77b34ecff2f3c5b1b3878844a90f3dcaf3043de5287dcfece6",
     "crates/lomi-remote-crypto/src/pairing.rs": "382d7aafc7431c4ab9198dbbf7ca1b8926e405e6d8f7c541b98344a921e4ac03",
     "crates/lomi-remote-crypto/src/permissions.rs": "6088da9ddc57d087374572d61798b5b214e2fb0b6781fecf99b5685bf564f85e",
     "crates/lomi-remote-crypto/src/public_identity_wire.rs": "63d81095ba6d5d2981aa1d6ff53d622836abdc0fd9d23ca34c0c9cdae8bd75c3",
-    "crates/lomi-remote-crypto/src/server_wasm.rs": "d6878120047fde0d2b623ac15233982becc36e551f683f2ac609ad906fc585b3",
+    "crates/lomi-remote-crypto/src/server_wasm.rs": "7e4d3d7c0d69fedde13ccc5e78b7e8653251eba42e30ad203abe44ff318e6c53",
     "crates/lomi-remote-crypto/src/sig.rs": "4442eb10ee519bbc812690f0a654a96841c74630b4bd71554e9532b9e6855dd0",
     "crates/lomi-remote-crypto/src/tunnel.rs": "ac2158530715bfad9d0b2942b26be6a7ea87c9d35eeb3ba40649cb35526861a2",
     "crates/lomi-remote-crypto/src/tunnel/tests.rs": "5b8c840187418506453aef0a41fe4634f7e60224d07f130be029eb8650b9e001",
@@ -67,14 +67,14 @@
     "crates/lomi-remote-protocol/src/tunnel.rs": "b167b0db397e5d684d64a4701772ffb77fc81268341f3b02d6207cb48a4692c9",
     "crates/lomi-remote-protocol/src/usage.rs": "fbf3bae477692003b19609b53694bdd5ef59e9cbdce69f90aeec916f866c6b71",
     "packages/remote-crypto-wasm/package.json": "18603f64f1fabdea1eb170e7c96f552dcaa07a78c51025e73e758a785aca8c2e",
-    "packages/remote-crypto-wasm/scripts/build.mjs": "ef42cff9d10a80a053d40ab79987fe969aa167db32ba6b120ff37644cb8bad42",
-    "packages/remote-crypto-wasm/src/index.d.ts": "654d02649540021e466a65f5f80a4712f017e354c4726d5e085e7057dba159d8",
-    "packages/remote-crypto-wasm/src/index.mjs": "3cb64ab51200c613ab368798e99777d175ab97d2859051b314e3bb86c3802f2a",
+    "packages/remote-crypto-wasm/scripts/build.mjs": "2eb1ce9736fab17ab68d6b9026e6b4ba41b458f450275b02f4e943868e2dc700",
+    "packages/remote-crypto-wasm/src/index.d.ts": "f35337dc0126a877a80f13d1fea436d4a7e7b516443118cba789f5184ea30c33",
+    "packages/remote-crypto-wasm/src/index.mjs": "f767521c9c9d6f6f92a8e06b82e4f0623bf68f6079f78b711a7f1b6735d05681",
     "rust-toolchain.toml": "c910997cb152c6dc8ed13b1fdf9fa28a4ed30d6776123e27dd6170e5c66067a0"
   },
-  "inputWasmSha256": "b92d8f9da8bd26749ebb829c6a74387c33bf2b89219f15c990e69acf2c0502e1",
+  "inputWasmSha256": "2c6499ca7f4174ee1166a6baa835317353d503fd0d2c3b7f0ec8d188dd796c97",
   "generatedSha256": {
-    "remote_crypto_bg.wasm": "4c2a70365504eaddf450484631c5040da7eb58733f2a8030e72db34457175615"
+    "remote_crypto_bg.wasm": "b3754776984b1e485f3cc8fc16b4140b37e27a630298b98ad34416fcd602af9b"
   },
   "exports": [
     "__abort_handler",
@@ -82,9 +82,10 @@
     "lomi_alloc",
     "lomi_composite_verify",
     "lomi_free",
+    "lomi_host_op",
     "lomi_verify_signed_bundle",
     "memory"
   ],
-  "scope": "Server-side composite (Ed25519 + ML-DSA-65) signature and signed public bundle verification. No imports, no randomness, no I/O.",
+  "scope": "Server-side composite (Ed25519 + ML-DSA-65) signature and signed public bundle verification, plus Host enrollment/refresh proof verification. No imports, no randomness, no I/O.",
   "provenanceSelfHash": false
 }
