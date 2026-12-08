@@ -158,8 +158,8 @@ key generation use the Rust tool in `release/` (PQ1F), never a second implementa
 auth-app verifies through WASM built from `lomi-remote-crypto` with feature `server-wasm`
 (`packages/remote-crypto-wasm`, `node packages/remote-crypto-wasm/scripts/build.mjs [--check]`,
 provenance in `generated/provenance.json`). The module is a raw C ABI (`lomi_alloc`, `lomi_free`,
-`lomi_composite_verify`, `lomi_verify_signed_bundle`) with no imports: wasm-bindgen 0.2.126 is
-run only to link away the getrandom glue and the glue JS is discarded. Size about 95 KiB.
+`lomi_composite_verify`, `lomi_verify_signed_bundle`, `lomi_host_op`) with no imports: wasm-bindgen 0.2.126 is
+run only to link away the getrandom glue and the glue JS is discarded. Size about 0.2 MiB.
 
 ```ts
 initSync(wasmBytes: BufferSource): void            // synchronous; Bun/Node read generated/remote_crypto_bg.wasm
@@ -171,6 +171,28 @@ verifySignedBundle(canonical, sig): SignedBundleInfo // strict Rust CBOR decode 
 identityKey}`; `fingerprint` is SHA-256 of the canonical bytes, computed in Rust. TypeScript keeps
 the other canonical message builders (device registration, approvals) and checks them against the
 shared vectors in `contracts/pq-vectors.json`.
+
+Host enrollment and refresh (replaces the retired `@lomi/authority-crypto-wasm`; same names,
+argument order and JSON shapes, so auth-app only swaps the import and calls `initSync` instead of
+`initializeAuthorityCrypto`). All take trusted server state (stored commitment, pin, account, context)
+and use the Rust protocol DTOs; nothing is reimplemented in JS. Failures throw `Error(message)`.
+
+```ts
+verifyHostKeyInitiation(initJson): string                       // canonical SignedHostKeyCommitment JSON
+prepareHostEnrollmentChallenge(commitmentJson, pin32, account16, contextJson): string // {challenge, canonicalCbor(hex)}
+verifyHostEnrollmentProof(proofJson, expectedChallengeJson, commitmentJson, pin32, account16, now: bigint): void
+verifyHostRefreshProof(proofJson, commitmentJson, pin32, account16, trustedContextJson): void // also self-retirement
+verifyRegisteredHostIdentity(proofJson, commitmentJson, pin32, account16): string // {identity: SignedBundle, fingerprint}
+```
+
+ABI: `lomi_host_op(op, in_ptr, in_len, out_len_ptr) -> ptr`. The input is exactly the op's
+arguments as `u32le length || bytes` (each at most 128 KiB, no trailing bytes); the reply is
+`status (0 ok | 1 error) || UTF-8 payload` (JSON, or the error message), length written to
+`out_len_ptr`, freed with `lomi_free(ptr, len)`. Ops: 1 initiation, 2 prepare challenge,
+3 enrollment proof, 4 refresh proof, 5 registered identity. Malformed input yields an error reply,
+never a panic. Signed bundles in these JSON shapes keep Rust field names (`account_id`,
+`identity_key`, ...). Fixtures: `packages/remote-crypto-wasm/test/fixtures.json` (`host`), written by
+`LOMI_WRITE_FIXTURES=1 cargo test -p lomi-remote-crypto server_wasm`.
 
 Mobile: `node scripts/vendor-mobile-crypto.mjs [mobile-app path]` refreshes
 `modules/lomi-remote-{crypto,core}` (including the whole vendored `snow`), then
