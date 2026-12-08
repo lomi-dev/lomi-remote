@@ -57,3 +57,16 @@ test('repeated calls do not leak memory', () => {
   for (let i = 0; i < 20; i++) compositeVerify(pk, msg, sig);
   for (let i = 0; i < 200; i++) verifySignedBundle(b('bundleCanonical'), b('bundleSignature'));
 });
+
+test('contracts/pq-vectors.json: WASM agrees with every Rust-generated case', () => {
+  const v = JSON.parse(readFileSync(here('../../../contracts/pq-vectors.json'), 'utf8'));
+  const h = s => Uint8Array.from(Buffer.from(s, 'hex'));
+  for (const c of v.composite.cases) {
+    assert.equal(compositeVerify(h(c.publicKey), h(c.message), h(c.signature)), c.valid, c.name);
+  }
+  const info = verifySignedBundle(h(v.bundle.canonicalCbor), h(v.bundle.signature));
+  assert.equal(Buffer.from(info.fingerprint).toString('hex'), v.bundle.fingerprint);
+  assert.equal(Buffer.from(info.identityKey).toString('hex'), v.bundle.identityKey);
+  const r = v.deviceRegistration;
+  assert.equal(compositeVerify(h(v.bundle.identityKey), h(r.message), h(r.signature)), true);
+});
