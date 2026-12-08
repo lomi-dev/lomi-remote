@@ -88,7 +88,9 @@ pub(crate) fn verify_host_manifest(
     let mut matches = parsed.artifacts.iter().filter(|a| a.name == name);
     match (matches.next(), matches.next()) {
         (Some(a), None) if a.size == artifact.len() as u64 && a.sha256 == digest => Ok(()),
-        _ => Err(invalid("artifact does not match the signed release manifest")),
+        _ => Err(invalid(
+            "artifact does not match the signed release manifest",
+        )),
     }
 }
 
@@ -127,6 +129,19 @@ mod tests {
         assert!(verify_host_manifest(&other, &m, &sig, "0.5.0", name, &art).is_err());
     }
 
+    /// Cross-check with the release side: the manifest bytes come from release/trust.py
+    /// (`host_manifest`) and the signature from release/pq-sign, both with the
+    /// local-release-test key (0x07*32 || 0x08*32).
+    #[test]
+    fn verifies_manifest_signed_by_the_release_tool() {
+        let pk = SigningKey::from_seeds(&[7; 32], &[8; 32]).public_key();
+        let m = include_bytes!("testdata/lomiremote-release.json");
+        let sig = include_bytes!("testdata/lomiremote-release.json.pqsig");
+        let name = "linux/x86_64/lomiremote";
+        verify_host_manifest(&pk, m, sig, "0.5.0", name, b"binary").unwrap();
+        assert!(verify_host_manifest(&pk, m, sig, "0.5.0", name, b"binarz").is_err());
+    }
+
     #[test]
     fn rejects_unknown_fields_and_wrong_product() {
         let (sk, m, _, art) = fixture("0.5.0");
@@ -138,7 +153,10 @@ mod tests {
             .replace("\"version\"", "\"extra\":1,\"version\"")
             .into_bytes();
         assert!(verify_host_manifest(&pk, &extra, &sign(&extra), "0.5.0", name, &art).is_err());
-        let wrong = String::from_utf8(m).unwrap().replace("lomiremote\"", "other\"").into_bytes();
+        let wrong = String::from_utf8(m)
+            .unwrap()
+            .replace("lomiremote\"", "other\"")
+            .into_bytes();
         assert!(verify_host_manifest(&pk, &wrong, &sign(&wrong), "0.5.0", name, &art).is_err());
     }
 }

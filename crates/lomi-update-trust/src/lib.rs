@@ -32,11 +32,11 @@ use tough::{
 };
 use url::Url;
 
-mod release_manifest;
 #[cfg(unix)]
 mod activation;
 #[cfg(target_os = "macos")]
 mod macos_volume_recovery;
+mod release_manifest;
 #[cfg(target_os = "macos")]
 pub use macos_volume_recovery::{
     AdminVolumeBindingState, admin_legacy_volume_binding_repair_needed, admin_volume_binding_state,
@@ -4832,8 +4832,14 @@ mod clock_tolerance_tests {
         let now = Timestamp::from_second(1_800_000_000).unwrap();
         let ahead = |seconds: i64| Timestamp::from_second(now.as_second() + seconds).unwrap();
         assert!(!clock_behind_watermark(ahead(5), now));
-        assert!(!clock_behind_watermark(ahead(CLOCK_ROLLBACK_TOLERANCE_SECONDS), now));
-        assert!(clock_behind_watermark(ahead(CLOCK_ROLLBACK_TOLERANCE_SECONDS + 1), now));
+        assert!(!clock_behind_watermark(
+            ahead(CLOCK_ROLLBACK_TOLERANCE_SECONDS),
+            now
+        ));
+        assert!(clock_behind_watermark(
+            ahead(CLOCK_ROLLBACK_TOLERANCE_SECONDS + 1),
+            now
+        ));
     }
 }
 
