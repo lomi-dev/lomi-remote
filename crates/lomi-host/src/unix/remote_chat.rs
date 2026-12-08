@@ -1271,7 +1271,12 @@ impl Ctx {
             .lock()
             .map_err(|_| error(ErrorCode::ServiceUnavailable))?;
         let tabs = all.entry(ws.to_owned()).or_default();
+        let before = tabs.clone();
         edit(tabs)?;
+        if *tabs != before {
+            // The directory lists open tabs' chats, so it must rebuild.
+            self.router.lock().revision += 1;
+        }
         let result = ChatTabsResult {
             tabs: BoundedList(tabs.clone()),
         };
@@ -1943,6 +1948,28 @@ impl Chat {
                 blk(move || ctx.engine.with(|i| i.store.list_workspace(&ws))).await
             },
         )?
+    }
+    /// The threads a client should show as open: bound to an open chat tab of the workspace,
+    /// or running now (generating or waiting), in `local_threads` order.
+    pub(super) fn local_open_threads(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<ThreadSummary>, RemoteError> {
+        let mut threads = self.local_threads(workspace)?;
+        let open: HashSet<String> = self
+            .running()
+            .and_then(|h| {
+                let all = h.ctx.tabs.lock().ok()?;
+                Some(
+                    all.get(&String::from(workspace))?
+                        .iter()
+                        .filter_map(|t| t.thread_id.map(String::from))
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        threads.retain(|t| t.streaming || open.contains(&t.thread_id));
+        Ok(threads)
     }
     pub(super) fn local_stop(&self, thread_id: &str) -> Result<ThreadSummary, RemoteError> {
         let h = self.handle()?;
@@ -6120,6 +6147,61 @@ esac; done
         let left: Vec<_> = tabs(close(&b)).into_iter().map(|t| t.0).collect();
         assert_eq!(left, [a, c]);
         assert_eq!(tabs(close(&b)).len(), 2);
+    }
+
+    #[test]
+    fn open_threads_are_tab_bound_or_running_and_tab_edits_bump_the_revision() {
+        let fx = fx(&BUSY, ChatLevel::Full);
+        let open_ids = |fx: &Fx| -> Vec<String> {
+            fx.chat
+                .local_open_threads(fx.scope.workspace)
+                .unwrap()
+                .into_iter()
+                .map(|t| t.thread_id)
+                .collect()
+        };
+        let (idle, tabbed, busy) = (
+            fx.create("read-only").unwrap(),
+            fx.create("read-only").unwrap(),
+            fx.create("read-only").unwrap(),
+        );
+        let (idle, tabbed, busy) = (
+            String::from(idle.thread_id),
+            String::from(tabbed.thread_id),
+            busy,
+        );
+        // (a) idle and in no tab: not listed.
+        assert!(open_ids(&fx).is_empty());
+        // (b) bound to an open tab: listed.
+        let before = fx.chat.revision();
+        let tab = op();
+        fx.run(rpc(
+            "chat.tab.open",
+            json!({"operationId":op(),"tabId":tab,"threadId":tabbed}),
+        ))
+        .unwrap();
+        assert!(fx.chat.revision() > before);
+        assert_eq!(open_ids(&fx), std::slice::from_ref(&tabbed));
+        // A plain list changes nothing.
+        let same = fx.chat.revision();
+        fx.run(rpc("chat.tabs.list", json!({}))).unwrap();
+        assert_eq!(fx.chat.revision(), same);
+        // (c) streaming without a tab: listed.
+        fx.send_with(&busy, busy.revision.0, &op()).unwrap();
+        let busy_id = String::from(busy.thread_id);
+        assert!(open_ids(&fx).contains(&busy_id));
+        assert!(!open_ids(&fx).contains(&idle));
+        // (d) closing the tab drops the thread and bumps the revision.
+        let before = fx.chat.revision();
+        fx.run(rpc(
+            "chat.tab.close",
+            json!({"operationId":op(),"tabId":tab}),
+        ))
+        .unwrap();
+        assert!(fx.chat.revision() > before);
+        assert!(!open_ids(&fx).contains(&tabbed));
+        fx.run(rpc("chat.stop", json!({"threadId":busy_id})))
+            .unwrap();
     }
 
     #[test]

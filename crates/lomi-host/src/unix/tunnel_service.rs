@@ -2363,7 +2363,7 @@ fn build_directory(ctx: &Ctx, view: &View) -> Vec<DirectoryWorkspace> {
         {
             coordinator
                 .chat
-                .local_threads(id)
+                .local_open_threads(id)
                 .unwrap_or_default()
                 .iter()
                 .take(DIRECTORY_CHATS)

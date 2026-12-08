@@ -1001,6 +1001,18 @@ fn directory_lists_chat_sessions_and_follows_their_state_without_content() {
     );
     assert_eq!(created["type"], "result", "{created}");
     let thread = created["result"]["params"]["thread"].clone();
+    // An idle thread in no tab is not an open session.
+    std::thread::sleep(Duration::from_millis(200));
+    ctl.settle(Vec::new());
+    obs.settle(Vec::new());
+    assert!(chats(&obs).is_empty());
+    let tab = uuid::Uuid::new_v4().to_string();
+    tab_call(
+        &mut ctl,
+        &ws,
+        "chat.tab.open",
+        json!({"tabId": tab, "threadId": thread["threadId"]}),
+    );
     obs.wait("the new thread", |r| chats(r).len() == 1);
     let c = chats(&obs).remove(0);
     assert_eq!(c.title.as_str(), "plan");
@@ -1063,6 +1075,9 @@ fn directory_lists_chat_sessions_and_follows_their_state_without_content() {
             .is_some_and(|c| c.state == DirectoryChatState::Error)
     });
 
+    // Closing the tab drops the idle (failed) thread from the directory.
+    tab_call(&mut ctl, &ws, "chat.tab.close", json!({"tabId": tab}));
+    obs.wait("the closed tab's thread is gone", |r| chats(r).is_empty());
     let listed = list(&mut ctl, "list-2");
     let revision = listed["result"]["params"]["threads"][0]["revision"].clone();
     let deleted = ctl.request(
@@ -1083,7 +1098,13 @@ fn directory_lists_no_chats_without_the_chat_read_capability() {
     let mut fx = Fx::new(false);
     let mut ctl = fx.controller();
     let ws = fx.ws();
-    new_thread(&mut ctl, &ws);
+    let thread = new_thread(&mut ctl, &ws);
+    tab_call(
+        &mut ctl,
+        &ws,
+        "chat.tab.open",
+        json!({"tabId": uuid::Uuid::new_v4().to_string(), "threadId": thread["threadId"]}),
+    );
     let files_only =
         CapabilitySet::try_from(vec![Capability::WorkspaceRead, Capability::FilesRead]).unwrap();
     fx.set_pair_access(Some(PairAccess::custom(files_only).unwrap()));
@@ -1489,6 +1510,16 @@ fn new_thread(rig: &mut Rig, ws: &WorkspaceId) -> Value {
     );
     assert_eq!(created["type"], "result", "{created}");
     created["result"]["params"]["thread"].clone()
+}
+fn tab_call(rig: &mut Rig, ws: &WorkspaceId, method: &str, mut params: Value) {
+    params["operationId"] = json!(uuid::Uuid::new_v4().to_string());
+    let r = rig.request(
+        0,
+        "tab",
+        Some(ws),
+        json!({"method": method, "params": params}),
+    );
+    assert_eq!(r["type"], "result", "{r}");
 }
 impl Rig {
     /// Announces an upload under request `id`.
