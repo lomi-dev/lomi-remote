@@ -465,7 +465,11 @@ impl Pairing {
                 ..
             } => LocalError::Conflict,
             ApiError::Remote {
-                code: ErrorCode::PairCodeInvalid | ErrorCode::PairKindInvalid,
+                // Too many wrong codes burn the open code: report it as invalid, not offline.
+                code:
+                    ErrorCode::PairCodeInvalid
+                    | ErrorCode::PairKindInvalid
+                    | ErrorCode::ResourceExhausted,
                 ..
             } => LocalError::InvalidArgument,
             _ => LocalError::Unavailable,
@@ -1418,7 +1422,7 @@ mod tests {
             (ErrorCode::PairCodeInvalid, LocalError::InvalidArgument),
             (ErrorCode::PairKindInvalid, LocalError::InvalidArgument),
             (ErrorCode::PairExists, LocalError::Conflict),
-            (ErrorCode::ResourceExhausted, LocalError::Unavailable),
+            (ErrorCode::ResourceExhausted, LocalError::InvalidArgument),
         ] {
             *r.fake.redeem_error.lock().unwrap() = Some(ApiError::Remote {
                 code: error,
