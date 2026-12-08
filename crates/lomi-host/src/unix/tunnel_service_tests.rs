@@ -892,8 +892,9 @@ fn workspace_logo_rpc_serves_the_bytes_the_directory_announced() {
     use lomi_remote_protocol::rpc::{LogoBase64, LogoMime};
     use lomi_remote_protocol::tunnel::DirectoryLogo;
     use sha2::{Digest, Sha256};
+    const PNG: &[u8] = b"\x89PNG-favicon";
     let mut fx = Fx::new(false);
-    fs::write(fx.root.join("favicon.png"), b"favicon-bytes").unwrap();
+    fs::write(fx.root.join("favicon.png"), PNG).unwrap();
     let mut ctl = fx.controller();
     ctl.wait("directory snapshot", |r| !r.messages(2).is_empty());
     let announced = |ctl: &Rig| {
@@ -915,7 +916,7 @@ fn workspace_logo_rpc_serves_the_bytes_the_directory_announced() {
         panic!("favicon is announced");
     };
     assert_eq!(mime, LogoMime::Png);
-    assert_eq!(size.get(), 13);
+    assert_eq!(size.get(), PNG.len() as u64);
     let got = fetch(&mut ctl, "logo");
     let result = result_of(&got);
     assert_eq!(result["sha256"], json!(sha256.as_str()));
@@ -923,13 +924,16 @@ fn workspace_logo_rpc_serves_the_bytes_the_directory_announced() {
     let bytes = LogoBase64::try_from(result["data"].as_str().unwrap().to_owned())
         .unwrap()
         .decode();
-    assert_eq!(bytes, b"favicon-bytes");
+    assert_eq!(bytes, PNG);
     assert_eq!(format!("{:x}", Sha256::digest(&bytes)), sha256.as_str());
 
     // The picked image replaces it and the directory follows without a rebuild by hand.
     fx.coordinator
         .logos
-        .set(fx.ws(), Some((LogoMime::Webp, b"picked".to_vec())))
+        .set(
+            fx.ws(),
+            Some((LogoMime::Webp, b"RIFF\0\0\0\0WEBPx".to_vec())),
+        )
         .unwrap();
     ctl.wait("logo change", |r| {
         r.messages(2).iter().skip(2).any(|m| {

@@ -207,12 +207,16 @@ pub(super) fn remove_workspace(
     }
 
     match completion.finalize() {
-        Ok(record) => Ok(WorkspaceRemovalOutcome::Record(record)),
+        Ok(record) => {
+            coordinator.logos.forget(workspace_id);
+            Ok(WorkspaceRemovalOutcome::Record(record))
+        }
         Err(_) => {
             // Finalization is SQL-only and may complete after request expiry.
             // Confirm its post-state before choosing the response.
             if let Some(record) = completion.status().ok().flatten() {
                 if record.state == WorkspaceRemovalState::Complete {
+                    coordinator.logos.forget(workspace_id);
                     return Ok(WorkspaceRemovalOutcome::Record(record));
                 }
             }

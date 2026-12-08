@@ -392,6 +392,7 @@ impl Coordinator {
                 Some(self.workspace_lock(target.workspace_id)?)
             }
             LocalCall::WorkspaceRename(target) => Some(self.workspace_lock(target.workspace_id)?),
+            LocalCall::WorkspaceLogoSet(set) => Some(self.workspace_lock(set.target.workspace_id)?),
             LocalCall::WorkspaceRemovalStatus(target) => {
                 Some(self.workspace_lock(target.workspace_id)?)
             }
@@ -414,6 +415,10 @@ impl Coordinator {
         }
         if let LocalCall::WorkspaceRename(target) = &call {
             rpc::ensure_workspace_settled(self, target.workspace_id)
+                .map_err(|_| LocalError::Unavailable)?;
+        }
+        if let LocalCall::WorkspaceLogoSet(set) = &call {
+            rpc::ensure_workspace_settled(self, set.target.workspace_id)
                 .map_err(|_| LocalError::Unavailable)?;
         }
         match call {
@@ -620,7 +625,10 @@ impl Coordinator {
                 let image = set.image.map(|i| (i.mime, i.data.decode()));
                 self.logos
                     .set(set.target.workspace_id, image)
-                    .map_err(|_| LocalError::Unavailable)?;
+                    .map_err(|e| match e {
+                        "invalid logo image" => LocalError::InvalidArgument,
+                        _ => LocalError::Unavailable,
+                    })?;
                 Ok(LocalResult::Workspace(summary(&project)?))
             }
             LocalCall::MaintenancePrepare(_) => {

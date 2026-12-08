@@ -89,7 +89,7 @@ fn an_embedded_host_serves_ipc_and_leaves_the_desktop_sessions_running() {
     };
     let picked = lomi_remote_protocol::ipc::LocalWorkspaceLogoImage {
         mime: lomi_remote_protocol::rpc::LogoMime::Png,
-        data: lomi_remote_protocol::rpc::LogoBase64::encode(b"png").unwrap(),
+        data: lomi_remote_protocol::rpc::LogoBase64::encode(b"\x89PNG").unwrap(),
     };
     assert!(matches!(
         client.request(logo(Some(picked))).unwrap().result,
@@ -98,7 +98,7 @@ fn an_embedded_host_serves_ipc_and_leaves_the_desktop_sessions_running() {
     let stored = profile
         .join("workspace-logos")
         .join(format!("{}.png", String::from(workspace)));
-    assert_eq!(std::fs::read(&stored).unwrap(), b"png");
+    assert_eq!(std::fs::read(&stored).unwrap(), b"\x89PNG");
     assert!(client.request(logo(None)).unwrap().result.is_ok());
     assert!(!stored.exists());
     // The desktop's running terminal is recorded, not respawned; a dead one is refused.

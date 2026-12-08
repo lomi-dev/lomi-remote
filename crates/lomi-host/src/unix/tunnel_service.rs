@@ -2403,6 +2403,7 @@ fn build_directory(ctx: &Ctx, view: &View) -> Vec<DirectoryWorkspace> {
             tabs,
             terminals,
             chats,
+            // shortcut: sync fs work in the directory build (cached 60 s); move it off the build if slow filesystems show up.
             logo: coordinator
                 .as_ref()
                 .and_then(|c| c.logos.resolve(id, &project.local_root))

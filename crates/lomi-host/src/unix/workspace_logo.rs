@@ -30,7 +30,10 @@ pub(super) struct Image {
 }
 impl Image {
     fn new(mime: LogoMime, bytes: Vec<u8>) -> Option<Arc<Self>> {
-        if bytes.is_empty() || bytes.len() as u64 > WORKSPACE_LOGO_BYTES {
+        if bytes.is_empty()
+            || bytes.len() as u64 > WORKSPACE_LOGO_BYTES
+            || !matches_mime(mime, &bytes)
+        {
             return None;
         }
         let sha256 = format!("{:x}", Sha256::digest(&bytes));
@@ -122,15 +125,25 @@ impl Logos {
             if let Some(image) = &new {
                 use std::io::Write;
                 let path = self.file(id, image.mime).ok_or("logo storage")?;
-                let tmp = path.with_extension("tmp");
+                static TMP: AtomicU64 = AtomicU64::new(0);
+                let tmp = path.with_extension(format!(
+                    "{}.{}.tmp",
+                    std::process::id(),
+                    TMP.fetch_add(1, Ordering::Relaxed)
+                ));
                 let mut options = std::fs::OpenOptions::new();
                 options.write(true).create(true).truncate(true);
                 #[cfg(unix)]
                 std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
                 let mut file = options.open(&tmp).map_err(|_| "logo storage")?;
-                file.write_all(&image.bytes).map_err(|_| "logo storage")?;
-                file.sync_all().map_err(|_| "logo storage")?;
-                std::fs::rename(&tmp, &path).map_err(|_| "logo storage")?;
+                let written = file
+                    .write_all(&image.bytes)
+                    .and_then(|()| file.sync_all())
+                    .and_then(|()| std::fs::rename(&tmp, &path));
+                if written.is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err("logo storage");
+                }
             }
             for mime in MIMES {
                 if new.as_ref().is_none_or(|i| i.mime != mime)
@@ -145,12 +158,23 @@ impl Logos {
         Ok(())
     }
 
+    /// The workspace is gone: drop its picked image and cached results.
+    pub(super) fn forget(&self, id: WorkspaceId) {
+        for mime in MIMES {
+            if let Some(path) = self.file(id, mime) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        lock(&self.picked).remove(&id);
+        lock(&self.auto).remove(&id);
+    }
+
     fn picked(&self, id: WorkspaceId) -> Option<Arc<Image>> {
         if let Some(known) = lock(&self.picked).get(&id) {
             return known.clone();
         }
         let loaded = MIMES.into_iter().find_map(|mime| {
-            let bytes = read_capped(&self.file(id, mime)?)?;
+            let bytes = read_regular(&self.file(id, mime)?)?;
             Image::new(mime, bytes)
         });
         lock(&self.picked).insert(id, loaded.clone());
@@ -183,12 +207,31 @@ impl Logos {
     }
 }
 
-/// The file's bytes when it is a non-empty regular file of at most `WORKSPACE_LOGO_BYTES`.
-fn read_capped(path: &Path) -> Option<Vec<u8>> {
-    let file = std::fs::File::open(path).ok()?;
+/// The bytes of a non-empty regular file of at most `WORKSPACE_LOGO_BYTES`. A symlink, FIFO or
+/// device is refused before it is opened, and the opened file must be the one that was checked.
+fn read_regular(path: &Path) -> Option<Vec<u8>> {
+    let before = std::fs::symlink_metadata(path).ok()?;
+    if !before.is_file() {
+        return None;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    let file = options.open(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > WORKSPACE_LOGO_BYTES {
         return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (meta.dev(), meta.ino()) != (before.dev(), before.ino()) {
+            return None;
+        }
     }
     let mut bytes = Vec::new();
     file.take(WORKSPACE_LOGO_BYTES + 1)
@@ -197,18 +240,51 @@ fn read_capped(path: &Path) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= WORKSPACE_LOGO_BYTES).then_some(bytes)
 }
 
+/// Whether the bytes look like the claimed type (no decoding, only the signature).
+fn matches_mime(mime: LogoMime, b: &[u8]) -> bool {
+    match mime {
+        LogoMime::Png => b.starts_with(b"\x89PNG"),
+        LogoMime::Jpeg => b.starts_with(&[0xFF, 0xD8, 0xFF]),
+        LogoMime::Webp => b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP",
+        LogoMime::Icon => b.starts_with(&[0, 0, 1, 0]),
+        LogoMime::Svg => svg_start(b),
+    }
+}
+/// Text that starts (after a BOM, whitespace, an XML declaration, comments or a doctype) with `<svg`.
+fn svg_start(mut b: &[u8]) -> bool {
+    b = b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b);
+    loop {
+        b = b.trim_ascii_start();
+        let end: &[u8] = if b.starts_with(b"<?xml") {
+            b"?>"
+        } else if b.starts_with(b"<!--") {
+            b"-->"
+        } else if b.starts_with(b"<!DOCTYPE") {
+            b">"
+        } else {
+            return b.starts_with(b"<svg");
+        };
+        let Some(at) = b.windows(end.len()).position(|w| w == end) else {
+            return false;
+        };
+        b = &b[at + end.len()..];
+    }
+}
+
 fn favicon(root: &Path) -> Option<Arc<Image>> {
     let root = root.canonicalize().ok()?;
     for dir in FAVICON_DIRS {
+        // The directory may be a link; it must still resolve inside the workspace.
+        let Ok(parent) = root.join(dir).canonicalize() else {
+            continue;
+        };
+        if !parent.starts_with(&root) {
+            continue;
+        }
         for (name, mime) in FAVICON_NAMES {
-            let Ok(real) = root.join(dir).join(name).canonicalize() else {
-                continue;
-            };
-            // A symlink may point anywhere; only files inside the workspace count.
-            if !real.starts_with(&root) {
-                continue;
-            }
-            if let Some(image) = read_capped(&real).and_then(|b| Image::new(mime, b)) {
+            // The file itself is never a symlink (`read_regular`): a link could name any file.
+            if let Some(image) = read_regular(&parent.join(name)).and_then(|b| Image::new(mime, b))
+            {
                 return Some(image);
             }
         }
@@ -295,6 +371,14 @@ mod tests {
     use super::*;
     use std::fs;
 
+    const PNG: &[u8] = b"\x89PNG-data";
+    const WEBP: &[u8] = b"RIFF\0\0\0\0WEBPdata";
+    fn padded(head: &[u8], len: usize) -> Vec<u8> {
+        let mut v = head.to_vec();
+        v.resize(len, 0);
+        v
+    }
+
     fn id() -> WorkspaceId {
         WorkspaceId::try_from("11111111-1111-4111-8111-111111111111".to_owned()).unwrap()
     }
@@ -349,24 +433,25 @@ mod tests {
     fn favicon_is_found_in_known_dirs_and_capped() {
         let root = dir("favicon");
         fs::create_dir_all(root.join("public")).unwrap();
-        fs::write(root.join("public/favicon.png"), b"png").unwrap();
+        fs::write(root.join("public/favicon.png"), PNG).unwrap();
         let logo = Logos::default().resolve(id(), &root).unwrap();
         let Logo::Image(image) = logo else { panic!() };
         assert_eq!(
             (image.mime, image.bytes.as_slice()),
-            (LogoMime::Png, &b"png"[..])
+            (LogoMime::Png, &PNG[..])
         );
-        assert_eq!(image.sha256, format!("{:x}", Sha256::digest(b"png")));
+        assert_eq!(image.sha256, format!("{:x}", Sha256::digest(PNG)));
         // The root's own favicon wins over `public/`; too large files are skipped.
+        let ico = [0, 0, 1, 0];
         fs::write(
             root.join("favicon.ico"),
-            vec![0; WORKSPACE_LOGO_BYTES as usize + 1],
+            padded(&ico, WORKSPACE_LOGO_BYTES as usize + 1),
         )
         .unwrap();
         assert_eq!(favicon(&root).unwrap().mime, LogoMime::Png);
         fs::write(
             root.join("favicon.ico"),
-            vec![0; WORKSPACE_LOGO_BYTES as usize],
+            padded(&ico, WORKSPACE_LOGO_BYTES as usize),
         )
         .unwrap();
         assert_eq!(favicon(&root).unwrap().mime, LogoMime::Icon);
@@ -374,16 +459,66 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn favicon_symlink_leaving_the_root_is_ignored() {
+    fn any_symlink_favicon_is_ignored() {
         let outside = dir("outside");
-        fs::write(outside.join("secret.png"), b"secret").unwrap();
+        fs::write(outside.join("secret.png"), PNG).unwrap();
         let root = dir("escape");
         std::os::unix::fs::symlink(outside.join("secret.png"), root.join("favicon.png")).unwrap();
         assert!(favicon(&root).is_none());
-        // A link that stays inside is fine.
+        // Not even a link that stays inside the workspace (`favicon.png -> .env`).
         fs::write(root.join("real.svg"), b"<svg/>").unwrap();
         std::os::unix::fs::symlink(root.join("real.svg"), root.join("favicon.svg")).unwrap();
-        assert_eq!(favicon(&root).unwrap().mime, LogoMime::Svg);
+        assert!(favicon(&root).is_none());
+        // A directory that is a link out of the root is ignored; one that stays inside is read.
+        fs::write(outside.join("favicon.png"), PNG).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("public")).unwrap();
+        assert!(favicon(&root).is_none());
+        fs::create_dir(root.join("real-static")).unwrap();
+        fs::write(root.join("real-static/favicon.png"), PNG).unwrap();
+        std::os::unix::fs::symlink(root.join("real-static"), root.join("static")).unwrap();
+        assert!(favicon(&root).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_favicon_does_not_block() {
+        let root = dir("fifo");
+        let path = std::ffi::CString::new(root.join("favicon.png").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        assert!(favicon(&root).is_none());
+    }
+
+    #[test]
+    fn content_must_match_the_mime() {
+        let root = dir("mime");
+        fs::write(root.join("favicon.png"), b"<svg/>").unwrap();
+        assert!(favicon(&root).is_none());
+        fs::write(root.join("favicon.png"), PNG).unwrap();
+        assert!(favicon(&root).is_some());
+        let svg = |t: &str| svg_start(t.as_bytes());
+        assert!(svg(
+            "\u{feff} <?xml version=\"1.0\"?>\n<!-- c -->\n<svg xmlns=\"x\"/>"
+        ));
+        assert!(svg("<svg/>"));
+        assert!(!svg("<?xml version=\"1.0\"?><html/>"));
+        assert!(!svg("<?xml"));
+        assert!(!svg("not svg"));
+        let logos = Logos::default();
+        assert!(
+            logos
+                .set(id(), Some((LogoMime::Jpeg, PNG.to_vec())))
+                .is_err()
+        );
+        assert!(
+            logos
+                .set(id(), Some((LogoMime::Webp, b"RIFF\0\0\0\0WAVE".to_vec())))
+                .is_err()
+        );
+        assert!(
+            logos
+                .set(id(), Some((LogoMime::Icon, vec![0, 0, 1, 0, 1])))
+                .is_ok()
+        );
     }
 
     #[test]
@@ -399,24 +534,31 @@ mod tests {
         let logos = Logos::at(store.clone());
         assert!(matches!(logos.resolve(id(), &root), Some(Logo::Github(_))));
         logos
-            .set(id(), Some((LogoMime::Webp, b"img".to_vec())))
+            .set(id(), Some((LogoMime::Webp, WEBP.to_vec())))
             .unwrap();
         let image = logos.image(id(), &root).unwrap();
         assert_eq!(
             (image.mime, image.bytes.as_slice()),
-            (LogoMime::Webp, &b"img"[..])
+            (LogoMime::Webp, &WEBP[..])
         );
         // A new process reads it back from the profile.
         let again = Logos::at(store.clone());
         assert_eq!(again.image(id(), &root).unwrap().sha256, image.sha256);
         // Replacing with another type leaves one file; invalid images are refused.
         logos
-            .set(id(), Some((LogoMime::Png, b"p".to_vec())))
+            .set(id(), Some((LogoMime::Png, PNG.to_vec())))
             .unwrap();
         assert_eq!(fs::read_dir(&store).unwrap().count(), 1);
         assert!(logos.set(id(), Some((LogoMime::Png, Vec::new()))).is_err());
         let big = vec![0; WORKSPACE_LOGO_BYTES as usize + 1];
         assert!(logos.set(id(), Some((LogoMime::Png, big))).is_err());
+        // A removed workspace loses its stored image and cached results.
+        logos.forget(id());
+        assert_eq!(fs::read_dir(&store).unwrap().count(), 0);
+        assert!(matches!(logos.resolve(id(), &root), Some(Logo::Github(_))));
+        logos
+            .set(id(), Some((LogoMime::Png, PNG.to_vec())))
+            .unwrap();
         logos.set(id(), None).unwrap();
         assert!(matches!(logos.resolve(id(), &root), Some(Logo::Github(_))));
         assert_eq!(fs::read_dir(&store).unwrap().count(), 0);

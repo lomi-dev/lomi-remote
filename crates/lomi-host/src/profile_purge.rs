@@ -2,7 +2,8 @@
 //!
 //! This removes only the reviewed mutable Host state. It never removes the
 //! profile directory, Store identity, HostAuth signing identity, provider KEK,
-//! initialization receipt, TUF state, project roots, or unknown files.
+//! initialization receipt, TUF state, project roots, or unknown files. The
+//! picked workspace logos (`workspace-logos/`) are removed with the Store.
 
 use crate::git_credentials::HostGitCredentials;
 use lomi_host_auth::{Config as AuthConfig, HostAuth, Status as AuthStatus};
@@ -497,6 +498,13 @@ pub fn purge_host_profile(
         }
     };
     if phase.is_some_and(|record| record.phase == ProfilePurgePhase::StoreCleared) {
+        // Picked workspace logos belong to the cleared projects.
+        let logos = owner.profile().path().join("workspace-logos");
+        if std::fs::remove_dir_all(&logos).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
+        {
+            mark_uncertain(&mut store, &authority);
+            return Ok(ProfilePurgeOutcome::CleanupUncertain);
+        }
         if store.complete(&authority).is_err() {
             mark_uncertain(&mut store, &authority);
             return Ok(ProfilePurgeOutcome::CleanupUncertain);
