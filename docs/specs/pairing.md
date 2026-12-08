@@ -880,6 +880,25 @@ cargo run -p lomi-remote-protocol --bin generate-contracts -- --check
 npm --prefix packages/remote-contracts run check
 ```
 
+## Post-quantum (stage PQ)
+
+Normative: [pq-crypto.md](pq-crypto.md); shared vectors: `contracts/pq-vectors.json`.
+
+- Pairing itself does not change: the code, `lookup`, `hostProof` and `deviceProof` are
+  HMAC-SHA256 / HKDF-SHA256 over 32-byte fingerprints, and `pairing-vectors.json` is unchanged.
+- Fingerprints are still SHA-256 over the canonical bundle, 32 bytes (hex 64), so every
+  fingerprint field, pin and display in this document keeps its size. The bundle behind them
+  is larger: version 2, composite `identity_key` of 1984 bytes, no `mailbox_key`, about 2.1 KiB
+  of canonical CBOR.
+- Identity seed blob: 97 bytes, tag `0x02` (Ed25519 seed, ML-DSA-65 seed, channel seed). Old
+  blobs are rejected; a client with one deletes it and registers a fresh device.
+- Signatures (bundle self-signature, device registration, Host key commitment, enrollment,
+  refresh and retirement proofs) are composite Ed25519 + ML-DSA-65, 3373 bytes (6746 hex).
+- The tunnel handshake is `Noise_XXhfs_25519+XWing`, with composite signatures over the
+  handshake hash (`tunnel.md`). The Host bundle that `/remote/session` delivers is the larger
+  one, and is still accepted only if it hashes to the pinned fingerprint.
+- The contract hash changes with this stage (all three pins move together, section 13).
+
 ## Differences from the plan
 
 Plan files: `remote-pairing/02-architektura.md`, `05-decyzje.md`.

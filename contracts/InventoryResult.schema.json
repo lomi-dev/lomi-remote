@@ -67,14 +67,24 @@
       ],
       "type": "string"
     },
+    "CommitmentIdentityKey": {
+      "items": {
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "maxItems": 1984,
+      "minItems": 1984,
+      "type": "array"
+    },
     "CommitmentSignature": {
       "items": {
         "maximum": 255,
         "minimum": 0,
         "type": "integer"
       },
-      "maxItems": 64,
-      "minItems": 64,
+      "maxItems": 3373,
+      "minItems": 3373,
       "type": "array"
     },
     "ConsumerAuthorizationContext": {
@@ -185,31 +195,12 @@
           "type": "array"
         },
         "identityKey": {
-          "items": {
-            "format": "uint8",
-            "maximum": 255,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "maxItems": 32,
-          "minItems": 32,
-          "type": "array"
+          "$ref": "#/$defs/CommitmentIdentityKey"
         },
         "keyVersion": {
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
-        },
-        "mailboxKey": {
-          "items": {
-            "format": "uint8",
-            "maximum": 255,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "maxItems": 32,
-          "minItems": 32,
-          "type": "array"
         },
         "role": {
           "$ref": "#/$defs/CommitmentHostRole"
@@ -227,8 +218,7 @@
         "role",
         "keyVersion",
         "identityKey",
-        "channelKey",
-        "mailboxKey"
+        "channelKey"
       ],
       "type": "object"
     },
@@ -421,8 +411,8 @@
       "type": "string"
     },
     "SignatureHex": {
-      "maxLength": 128,
-      "minLength": 128,
+      "maxLength": 6746,
+      "minLength": 6746,
       "not": {
         "pattern": "[^0-9a-f]"
       },

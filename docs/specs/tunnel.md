@@ -7,8 +7,10 @@ Host engine `crates/lomi-host-http/src/uplink/tunnels.rs`, client `crates/lomi-r
 
 ## Handshake
 
-Pattern `Noise_XX_25519_ChaChaPoly_SHA256`; the device initiates, the Host responds. The Noise
-static key of each side is its identity channel key.
+Pattern `Noise_XXhfs_25519+XWing_ChaChaPoly_SHA256` (hybrid X25519 + ML-KEM-768, stage PQ, see
+[pq-crypto.md](pq-crypto.md) section 5); the device initiates, the Host responds. The Noise
+static key of each side is its identity channel key (X25519); each side also signs the
+handshake hash with its composite identity key (`host_auth_sig`, `device_auth_sig`, 3373 B each).
 
 Prologue (canonical CBOR, computed in Rust, `tunnel.rs:42-55` of the crypto crate), nine elements:
 
@@ -28,13 +30,13 @@ transport without it.
 | Step | From | Content |
 | --- | --- | --- |
 | 1 | device | relay: `CALL circuit.open` and `DATA` with message 1 in one write; direct: first frame ([direct-path.md](direct-path.md)) |
-| 2 | Host | message 2; payload = the 32-byte SAS commitment (written by the crypto layer, callers pass none) |
-| 3 | device | message 3 with payload `device_sas` (32 random bytes, added by the crypto layer) followed by `Hello`; the device may send frames at once |
+| 2 | Host | message 2; payload = the 32-byte SAS commitment and `host_auth_sig` (written by the crypto layer, callers pass none) |
+| 3 | device | message 3 with payload `device_sas` (32 random bytes, added by the crypto layer), `device_auth_sig` and `Hello`; the device may send frames at once |
 | 4 | Host | first transport message: a postcard `HostGreeting` |
 
-`Hello` (postcard, at most 4096 B in the handshake): `deviceName`, `deviceKind`
+`Hello` (postcard, at most 16384 B in the handshake): `deviceName`, `deviceKind`
 (`web|mobile|desktop`), `authEpoch`, `hostAccessEpoch`, `runtimeGeneration`, `resume`
-(at most 64 `{kind, cursor}`), `sendDirectory`, `deviceBundle` (at most 4096 B).
+(at most 64 `{kind, cursor}`), `sendDirectory`, `deviceBundle` (at most 12 KiB; a bundle is about 5.4 KB with its signature).
 
 `HostGreeting`: `Welcome {directory}`; `ApprovalPending {reveal, deadlineMs}` (`reveal` = the
 Host's 32-byte SAS secret; the device derives the 6-digit confirmation code from it, see
@@ -68,7 +70,7 @@ handshake message. `lomi-remote-crypto/src/tunnel.rs`:
    `commit = SHA-256(CBOR ["lomi-remote/tunnel-sas-commit", host_sas])` into message 2.
    The device refuses a message 2 whose payload is not exactly 32 bytes.
 2. The device draws `device_sas` and sends it in front of its `Hello` in message 3 (the
-   Host strips it; `Hello` keeps its 4096 B maximum).
+   Host strips it; `Hello` keeps its 16384 B maximum).
 3. `code = SHA-256(CBOR ["lomi-remote/tunnel-confirm-v2", h, device_sas, host_sas])`, first 8
    bytes as u64 mod 10^6, `{:06}`; `h` is the final handshake hash.
 4. Only after message 3 the Host reveals `host_sas` inside the encrypted

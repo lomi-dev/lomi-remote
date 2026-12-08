@@ -366,6 +366,7 @@ export type BoundedList8 = LocalChatAuditLine[];
  * @maxItems 8
  */
 export type BoundedList9 = string[];
+export type IdentityFingerprintHex = string;
 export type PairCheck = string;
 export type Capability =
   | (
@@ -394,7 +395,6 @@ export type PairMemberKind = ("desktop" | "mobile" | "web") | "host";
 export type DeviceDisplayName = string;
 export type PairSlot = number;
 export type PairId = string;
-export type IdentityFingerprintHex = string;
 export type RpcResponse =
   | {
       requestId: RequestId;
@@ -1196,7 +1196,12 @@ export interface LocalDirectStatus {
   port?: number | null;
 }
 export interface PairStatus {
+  host?: PairHostIdentity | null;
   pair?: PairView | null;
+}
+export interface PairHostIdentity {
+  fingerprint: IdentityFingerprintHex;
+  hostId: HostId;
 }
 export interface PairView {
   awaitingConfirm: boolean;

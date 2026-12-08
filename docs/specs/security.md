@@ -10,10 +10,10 @@ backwards compatibility).
 
 | Invariant | Enforced by |
 | --- | --- |
-| Content is end-to-end encrypted between device and Host | Noise XX tunnel inside opaque relay `DATA` ([tunnel.md](tunnel.md)); relay forwards bytes only |
+| Content is end-to-end encrypted between device and Host | Noise XXhfs tunnel (X25519 + ML-KEM-768 hybrid) inside opaque relay `DATA` ([tunnel.md](tunnel.md), [pq-crypto.md](pq-crypto.md)); relay forwards bytes only |
 | The server knows no names or content | Relay and API carry ids, epochs, fingerprints, sizes; names arrive in the directory stream; the push hook carries no text |
-| Host key pinned by the client | TOFU pin in the core; `tunnel.new` refuses without a matching pin; Noise static key check |
-| Device key pinned by the Host | Prologue binds attested device fingerprint and account; `verify_device` on the `hello` bundle; consent keyed by device key |
+| Host key pinned by the client | TOFU pin in the core; `tunnel.new` refuses without a matching pin; Noise static key check; the Host also signs the handshake hash with its composite identity key |
+| Device key pinned by the Host | Prologue binds attested device fingerprint and account; `verify_device` on the `hello` bundle and the device's composite signature over the handshake hash; consent keyed by device key |
 | Relay cannot swap identities | Both sides put fingerprints and account in the prologue; mismatch fails the handshake |
 | Relay handshake cannot be replayed on the direct path or on another circuit | `path` and `circuitId`, `nonce` in the prologue; direct first-frame nonce served once |
 | Revocation in about 5 s, refuse when unsure | Authorization feed, `authority.fresh` every 2 s, relay stops `DATA` after 5 s, Host closes after 8 s, device list reconciled at each uplink connect, 24 h server confirmation ([identity-consent.md](identity-consent.md)) |

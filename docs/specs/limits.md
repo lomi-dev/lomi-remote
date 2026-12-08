@@ -11,8 +11,8 @@ A limit not found in code is not listed.
 | Relay frame (any type, `DATA` included) | 65 535 B | `lomi-remote-core/src/frame.rs:16` |
 | `AUTH` frame | 4096 B | `lomi-remote-core/src/frame.rs:17` |
 | Noise ciphertext per transport message | 65 518 B (plaintext 65 502 B) | `lomi-remote-crypto/src/tunnel.rs:19-20` |
-| Handshake `hello` payload | 4096 B (protocol cap 8 KiB) | `lomi-remote-crypto/src/tunnel.rs:14`, `lomi-remote-protocol/src/tunnel.rs:33` |
-| Device bundle in `hello` | 4096 B | `lomi-remote-protocol/src/tunnel.rs:34` |
+| Handshake `hello` payload | 16384 B (protocol handshake payload cap 24 KiB) | `lomi-remote-crypto/src/tunnel.rs:14`, `lomi-remote-protocol/src/tunnel.rs:33` |
+| Device bundle in `hello` | 12 KiB (composite bundle about 5.4 KB) | `lomi-remote-protocol/src/tunnel.rs:34` |
 | Resume entries in `hello` | 64 | `lomi-remote-protocol/src/tunnel.rs:35` |
 | Rekey interval | every 2^20 messages per direction | `lomi-remote-crypto/src/tunnel.rs:22` |
 | Frame data | 16 KiB (header 8 B) | `lomi-remote-protocol/src/limits.rs:23`, `tunnel.rs:17-19` |
