@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -48,6 +49,13 @@ class PublisherFixture(unittest.TestCase):
         self.private.chmod(0o700)
         self.public = self.base / "public"
         self.config = trust.initialize(self.private, self.public)
+        # Test-only PQ release key, generated outside any repository (temp dir).
+        keys = self.base / "pq-keys"
+        subprocess.run([*trust.pq_sign_command(), "keygen", "--out-dir", str(keys)], check=True, capture_output=True)
+        self.pq_public = str(keys / "release-key.public.hex")
+        patch = mock.patch.dict(os.environ, {trust.HOST_KEY_ENV: (keys / "release-key.secret.hex").read_text().strip()})
+        patch.start()
+        self.addCleanup(patch.stop)
         self.bundle = self.base / "bundles" / PLATFORM
         (self.bundle / "bundle" / "targets" / "linux" / "x86_64").mkdir(parents=True)
         self.archive_name = f"lomi-remote-{PLATFORM}-{VERSION}.zip"
@@ -157,6 +165,30 @@ class PublisherFixture(unittest.TestCase):
 
 
 class AssembleTests(PublisherFixture):
+    def verify_pq(self, kind, file, public=None):
+        return subprocess.run([*trust.pq_sign_command(), "verify", "--kind", kind, "--public-key", public or self.pq_public, str(file)],
+                              capture_output=True)
+
+    def test_publishes_pq_signed_host_manifest_as_tuf_targets(self):
+        index = self.assemble()
+        manifest = self.output / trust.HOST_MANIFEST
+        self.assertEqual(trust.loads(manifest.read_bytes()), {
+            "product": "lomiremote", "version": VERSION,
+            "artifacts": [{"target": "x86_64-unknown-linux-gnu", "name": TARGET_NAME,
+                           "sha256": digest(self.target_bytes), "size": len(self.target_bytes)}]})
+        self.assertEqual((self.output / (trust.HOST_MANIFEST + ".pqsig")).stat().st_size, 3373)
+        self.assertEqual(self.verify_pq("host-manifest", manifest).returncode, 0)
+        self.assertNotEqual(self.verify_pq("desktop-artifact", manifest).returncode, 0)
+        raw = (self.output / index["files"]["metadata/targets.json"]["asset"]).read_bytes()
+        signed = trust.loads(raw)["signed"]["targets"]
+        for name in (trust.HOST_MANIFEST, trust.HOST_MANIFEST + ".pqsig"):
+            self.assertEqual(signed[name]["hashes"]["sha256"], digest((self.output / name).read_bytes()))
+
+    def test_missing_pq_key_blocks_release(self):
+        with mock.patch.dict(os.environ):
+            del os.environ[trust.HOST_KEY_ENV]
+            self.assert_rejected()
+
     def test_assembles_authenticated_linux_release_and_pinned_installers(self):
         index = self.assemble()
         root_document = trust.loads((self.public / self.config["root_file"]).read_bytes())
