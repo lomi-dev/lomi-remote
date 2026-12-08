@@ -199,7 +199,9 @@ pub(super) fn call_workspace(call: &RpcCall) -> Option<&WorkspaceId> {
     Some(match call {
         // Host-level calls (pairing.md, D6): no workspace of their own.
         WorkspaceRecent(_) | WorkspaceOpen(_) => return None,
-        WorkspaceGet(p) | WorkspaceCapabilities(p) | GitRepositories(p) => &p.context.workspace_id,
+        WorkspaceGet(p) | WorkspaceCapabilities(p) | WorkspaceLogo(p) | GitRepositories(p) => {
+            &p.context.workspace_id
+        }
         WorkspaceSubscribe(p) => &p.context.workspace_id,
         FilesList(p) => &p.context.workspace_id,
         FilesStat(p) => &p.context.workspace_id,

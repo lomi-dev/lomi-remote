@@ -25,6 +25,10 @@ export type RpcResult =
       params: WorkspaceCapabilitiesResult;
     }
   | {
+      method: "workspace.logo";
+      params: WorkspaceLogoResult;
+    }
+  | {
       method: "workspace.subscribe";
       params: WorkspaceSnapshotMetadata;
     }
@@ -330,6 +334,9 @@ export type HostProfileId = string;
  * @maxItems 32
  */
 export type BoundedList2 = HostProfile[];
+export type LogoBase64 = string;
+export type LogoMime = "image/png" | "image/jpeg" | "image/webp" | "image/svg+xml" | "image/x-icon";
+export type LogoSha256 = string;
 export type ChunkCount = number;
 export type EventCursor = string;
 export type SubscriptionId = string;
@@ -344,6 +351,7 @@ export type OperationId = string;
 export type Method =
   | "workspace.get"
   | "workspace.capabilities"
+  | "workspace.logo"
   | "workspace.subscribe"
   | "workspace.recent"
   | "workspace.open"
@@ -708,6 +716,11 @@ export interface WorkspaceCapabilitiesResult {
 export interface HostProfile {
   name: DisplayText;
   profileId: HostProfileId;
+}
+export interface WorkspaceLogoResult {
+  data: LogoBase64;
+  mime: LogoMime;
+  sha256: LogoSha256;
 }
 export interface WorkspaceSnapshotMetadata {
   chunkCount: ChunkCount;

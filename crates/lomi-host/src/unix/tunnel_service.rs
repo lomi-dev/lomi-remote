@@ -627,6 +627,7 @@ fn is_dispatched(call: &RpcCall) -> bool {
         call,
         WorkspaceGet(_)
             | WorkspaceCapabilities(_)
+            | WorkspaceLogo(_)
             | OperationStatus(_)
             | OperationCancel(_)
             | GitRepositories(_)
@@ -1139,6 +1140,8 @@ struct Dir {
     agent_rev: u64,
     /// `pairing::REVISION` read before the last build.
     pair_rev: u64,
+    /// `workspace_logo::REVISION` read before the last build.
+    logo_rev: u64,
     /// The access last sent in `access.changed`.
     access: Option<PairAccess>,
     built: Instant,
@@ -1884,6 +1887,7 @@ impl Hub {
         let chat_rev = self.chat_revision();
         let agent_rev = lomi_terminal::agent_revision();
         let pair_rev = pairing::REVISION.load(Ordering::Acquire);
+        let logo_rev = super::workspace_logo::REVISION.load(Ordering::Acquire);
         let (host, workspaces, access) = match self.ctx.view(true) {
             Ok(view) => (
                 view.host_name.clone(),
@@ -1899,6 +1903,7 @@ impl Hub {
             chat_rev,
             agent_rev,
             pair_rev,
+            logo_rev,
             access: None,
             built: Instant::now(),
         });
@@ -1949,6 +1954,7 @@ impl Hub {
         let chat_rev = self.chat_revision();
         let agent_rev = lomi_terminal::agent_revision();
         let pair_rev = pairing::REVISION.load(Ordering::Acquire);
+        let logo_rev = super::workspace_logo::REVISION.load(Ordering::Acquire);
         // Chat threads and terminal agent signals change without the Host's revision moving:
         // they rebuild at the next tick (coalesced), and the timer is the fallback.
         if dir.built.elapsed() < DIRECTORY_EVERY
@@ -1956,6 +1962,7 @@ impl Hub {
             && chat_rev == dir.chat_rev
             && agent_rev == dir.agent_rev
             && pair_rev == dir.pair_rev
+            && logo_rev == dir.logo_rev
         {
             return;
         }
@@ -1972,6 +1979,7 @@ impl Hub {
         dir.chat_rev = chat_rev;
         dir.agent_rev = agent_rev;
         dir.pair_rev = pair_rev;
+        dir.logo_rev = logo_rev;
         for ws in &now {
             if dir.last.iter().all(|old| old != ws) {
                 dir.seq += 1;
@@ -2395,6 +2403,10 @@ fn build_directory(ctx: &Ctx, view: &View) -> Vec<DirectoryWorkspace> {
             tabs,
             terminals,
             chats,
+            logo: coordinator
+                .as_ref()
+                .and_then(|c| c.logos.resolve(id, &project.local_root))
+                .and_then(|logo| logo.directory()),
         });
     }
     out

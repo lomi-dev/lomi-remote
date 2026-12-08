@@ -49,7 +49,7 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use lomi_remote_crypto::pairing::{self, Fingerprint, PairCheck, PairCode, PairKey};
 use lomi_remote_protocol::tunnel::{
-    DirectoryChange, DirectoryChat, DirectoryMessage, DirectoryTerminal,
+    DirectoryChange, DirectoryChat, DirectoryLogo, DirectoryMessage, DirectoryTerminal,
 };
 use lomi_remote_protocol::{PairAccess, PairCreatedEvent, PairSlot};
 use serde_json::{Map, Value};
@@ -138,6 +138,8 @@ pub struct Workspace {
     pub chats: Vec<DirectoryChat>,
     /// Terminals from the same stream (metadata only), in the Host's order.
     pub terminals: Vec<DirectoryTerminal>,
+    /// From the same stream; `None` until the Host says (the platform shows its default icon).
+    pub logo: Option<DirectoryLogo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,6 +329,7 @@ fn to_host(e: HostEntry) -> Result<Host, Error> {
                 name: w.name,
                 chats: Vec::new(),
                 terminals: Vec::new(),
+                logo: None,
             })
         })
         .collect::<Result<_, _>>()?;
@@ -680,6 +683,7 @@ impl Directory {
                         w.name = w.name.take().or_else(|| o.name.clone());
                         w.chats = o.chats.clone();
                         w.terminals = o.terminals.clone();
+                        w.logo = o.logo.clone();
                     }
                 }
             }
@@ -738,27 +742,30 @@ impl Directory {
             changed |= host.direct != direct;
             host.direct = direct;
         }
-        let mut set =
-            |w: &mut Workspace, chats: Vec<DirectoryChat>, terminals: Vec<DirectoryTerminal>| {
-                // Live agent state stays in the tunnel view; the stored list keeps metadata.
-                let terminals: Vec<_> = terminals
-                    .into_iter()
-                    .map(|t| DirectoryTerminal { agent: None, ..t })
-                    .collect();
-                changed |= w.chats != chats || w.terminals != terminals;
-                w.chats = chats;
-                w.terminals = terminals;
-            };
+        let mut set = |w: &mut Workspace,
+                       chats: Vec<DirectoryChat>,
+                       terminals: Vec<DirectoryTerminal>,
+                       logo: Option<DirectoryLogo>| {
+            // Live agent state stays in the tunnel view; the stored list keeps metadata.
+            let terminals: Vec<_> = terminals
+                .into_iter()
+                .map(|t| DirectoryTerminal { agent: None, ..t })
+                .collect();
+            changed |= w.chats != chats || w.terminals != terminals || w.logo != logo;
+            w.chats = chats;
+            w.terminals = terminals;
+            w.logo = logo;
+        };
         match message {
             DirectoryMessage::Snapshot(s) => {
                 for w in &mut host.workspaces {
-                    let (chats, terminals) = s
+                    let (chats, terminals, logo) = s
                         .workspaces
                         .iter()
                         .find(|n| String::from(n.id) == w.id && String::from(n.epoch) == w.epoch)
-                        .map(|n| (n.chats.clone(), n.terminals.clone()))
+                        .map(|n| (n.chats.clone(), n.terminals.clone(), n.logo.clone()))
                         .unwrap_or_default();
-                    set(w, chats, terminals);
+                    set(w, chats, terminals, logo);
                 }
             }
             DirectoryMessage::Change(c) => {
@@ -767,7 +774,7 @@ impl Directory {
                         if let Some(w) = host.workspaces.iter_mut().find(|w| {
                             String::from(n.id) == w.id && String::from(n.epoch) == w.epoch
                         }) {
-                            set(w, n.chats, n.terminals);
+                            set(w, n.chats, n.terminals, n.logo);
                         }
                     }
                     DirectoryChange::Removed(id) => {
@@ -776,7 +783,7 @@ impl Directory {
                             .iter_mut()
                             .find(|w| String::from(id) == w.id)
                         {
-                            set(w, Vec::new(), Vec::new());
+                            set(w, Vec::new(), Vec::new(), None);
                         }
                     }
                 }
@@ -1046,6 +1053,12 @@ impl Directory {
                         serde_json::to_value(&w.chats).unwrap_or_default(),
                     );
                 }
+                if let Some(logo) = &w.logo {
+                    o.insert(
+                        "logo".into(),
+                        serde_json::to_value(logo).unwrap_or_default(),
+                    );
+                }
                 if !w.terminals.is_empty() {
                     o.insert(
                         "terminals".into(),
@@ -1149,6 +1162,13 @@ impl Directory {
                                 None => Vec::new(),
                                 Some(c) => serde_json::from_value(c.clone())
                                     .map_err(|_| Error::Malformed)?,
+                            },
+                            logo: match w.get("logo") {
+                                None => None,
+                                Some(c) => Some(
+                                    serde_json::from_value(c.clone())
+                                        .map_err(|_| Error::Malformed)?,
+                                ),
                             },
                         })
                     })

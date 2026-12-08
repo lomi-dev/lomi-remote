@@ -65,3 +65,25 @@ fn a_workspace_carries_its_chat_sessions() {
     assert_eq!(status, 0);
     assert_eq!(value["change"]["change"]["workspace"]["chats"], chats);
 }
+
+#[test]
+fn a_workspace_carries_its_logo() {
+    let context = json!({"runtimeId": WS, "runtimeGeneration": "2", "hostAccessEpoch": "3",
+        "grantRevision": "4"});
+    let sha = "ab".repeat(32);
+    for logo in [
+        json!({"image": {"sha256": sha, "mime": "image/png", "size": 12}}),
+        json!({"github": {"owner": "acme"}}),
+    ] {
+        let workspace = json!({"id": WS, "epoch": WS, "context": context, "name": "app",
+            "capabilities": lomi_remote_protocol::CapabilitySet::control_with_workspace_tools(),
+            "tabs": [], "terminals": [], "chats": [], "logo": logo});
+        let message = DirectoryMessage::Change(DirectoryUpdate {
+            seq: 1,
+            change: DirectoryChange::Workspace(serde_json::from_value(workspace).unwrap()),
+        });
+        let (status, value) = decode(&message.encode().unwrap());
+        assert_eq!(status, 0);
+        assert_eq!(value["change"]["change"]["workspace"]["logo"], logo);
+    }
+}

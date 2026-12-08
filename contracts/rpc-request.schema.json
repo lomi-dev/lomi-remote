@@ -1765,6 +1765,23 @@
           "additionalProperties": false,
           "properties": {
             "method": {
+              "const": "workspace.logo",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/WorkspaceReadParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
               "const": "workspace.subscribe",
               "type": "string"
             },

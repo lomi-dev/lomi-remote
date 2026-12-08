@@ -643,7 +643,8 @@ fn host_directory(epoch: &str, chats: Value, terminals: Value, change: bool) -> 
     let ws: lomi_remote_protocol::tunnel::DirectoryWorkspace = serde_json::from_value(
         serde_json::json!({"id": EP2, "epoch": epoch, "context": ctx, "name": "app",
             "capabilities": lomi_remote_protocol::CapabilitySet::control_with_workspace_tools(),
-            "tabs": [], "terminals": terminals, "chats": chats}),
+            "tabs": [], "terminals": terminals, "chats": chats,
+            "logo": {"github": {"owner": "acme"}}}),
     )
     .unwrap();
     let m = if change {
@@ -702,6 +703,7 @@ fn host_chat_sessions_are_cached_sealed_and_follow_the_workspace_epoch() {
     assert_eq!(h.workspaces[0].chats.len(), 1);
     assert_eq!(h.workspaces[0].chats[0].title.as_str(), "plan");
     assert_eq!(h.workspaces[0].terminals[0].title.as_str(), "sh");
+    assert!(h.workspaces[0].logo.is_some());
     // sealed and reopened, the list renders from memory
     let k = key(1, 9);
     let again = Directory::open(&d.seal(&k, N).unwrap(), ACC, DEV, &[k], 0).unwrap();

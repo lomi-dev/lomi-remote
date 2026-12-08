@@ -138,6 +138,10 @@ export type LocalCall =
       params: LocalWorkspaceRename;
     }
   | {
+      method: "workspace.logo.set";
+      params: LocalWorkspaceLogoSet;
+    }
+  | {
       method: "profiles";
       params: {};
     }
@@ -327,6 +331,8 @@ export type LocalHostName = string;
  */
 export type LocalStartMode = "manual" | "login" | "boot";
 export type LocalProjectName = string;
+export type LogoBase64 = string;
+export type LogoMime = "image/png" | "image/jpeg" | "image/webp" | "image/svg+xml" | "image/x-icon";
 /**
  * @maxItems 256
  */
@@ -400,6 +406,10 @@ export type RpcCall =
     }
   | {
       method: "workspace.capabilities";
+      params: WorkspaceReadParams;
+    }
+  | {
+      method: "workspace.logo";
       params: WorkspaceReadParams;
     }
   | {
@@ -858,6 +868,18 @@ export interface LocalWorkspaceRename {
   operatorIntent: Confirmed;
   workspaceId: WorkspaceId;
 }
+export interface LocalWorkspaceLogoSet {
+  image?: LocalWorkspaceLogoImage | null;
+  target: LocalWorkspaceTarget;
+}
+export interface LocalWorkspaceLogoImage {
+  data: LogoBase64;
+  mime: LogoMime;
+}
+export interface LocalWorkspaceTarget {
+  operatorIntent: Confirmed;
+  workspaceId: WorkspaceId;
+}
 export interface LocalWorkspaceAdd {
   name: LocalProjectName;
   operatorIntent: Confirmed;
@@ -886,10 +908,6 @@ export interface LocalShellProfileRegister {
 export interface LocalShellEnvironment {
   name: LocalShellEnvironmentName;
   value: LocalProcessArgument;
-}
-export interface LocalWorkspaceTarget {
-  operatorIntent: Confirmed;
-  workspaceId: WorkspaceId;
 }
 export interface LocalWorkspaceConsentAuthorized {
   expectedAuthorizationGeneration: DecimalU64;

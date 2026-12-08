@@ -10,6 +10,10 @@ export type RpcCall =
       params: WorkspaceReadParams;
     }
   | {
+      method: "workspace.logo";
+      params: WorkspaceReadParams;
+    }
+  | {
       method: "workspace.subscribe";
       params: WorkspaceSubscribeParams;
     }

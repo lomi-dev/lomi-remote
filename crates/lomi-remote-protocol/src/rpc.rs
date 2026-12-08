@@ -487,6 +487,87 @@ impl WorkspaceState {
 }
 
 dto!(TerminalPane {pane_id:PaneId,session:Option<TerminalContext>,state:PaneState});
+macro_rules! checked_string {
+    ($name:ident, $max:expr, $pattern:literal, $ok:expr) => {
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(String);
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+        impl TryFrom<String> for $name {
+            type Error = &'static str;
+            fn try_from(s: String) -> Result<Self, Self::Error> {
+                let ok: fn(&str) -> bool = $ok;
+                if s.len() <= $max && ok(&s) { Ok(Self(s)) } else { Err("invalid logo field") }
+            }
+        }
+        impl From<$name> for String {
+            fn from(s: $name) -> Self {
+                s.0
+            }
+        }
+        impl JsonSchema for $name {
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                stringify!($name).into()
+            }
+            fn json_schema(_: &mut SchemaGenerator) -> Schema {
+                json_schema!({"type":"string","maxLength":$max,"pattern":$pattern})
+            }
+        }
+    };
+}
+checked_string!(LogoSha256, 64, "^[0-9a-f]{64}$", |s| s.len() == 64
+    && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+// GitHub account or organisation name.
+checked_string!(GithubOwner, 39, "^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", |s| {
+    let b = s.as_bytes();
+    !b.is_empty() && b[0] != b'-' && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+});
+// Standard padded base64 of at most `WORKSPACE_LOGO_BYTES` bytes.
+checked_string!(
+    LogoBase64,
+    (WORKSPACE_LOGO_BYTES as usize).div_ceil(3) * 4,
+    "^[A-Za-z0-9+/]+={0,2}$",
+    |s| {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .decode(s)
+            .is_ok_and(|bytes| !bytes.is_empty() && bytes.len() <= WORKSPACE_LOGO_BYTES as usize)
+    }
+);
+impl LogoBase64 {
+    pub fn encode(bytes: &[u8]) -> Result<Self, &'static str> {
+        use base64::Engine;
+        Self::try_from(base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+    pub fn decode(&self) -> Vec<u8> {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .decode(&self.0)
+            .unwrap_or_default()
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum LogoMime {
+    #[serde(rename = "image/png")]
+    Png,
+    #[serde(rename = "image/jpeg")]
+    Jpeg,
+    #[serde(rename = "image/webp")]
+    Webp,
+    #[serde(rename = "image/svg+xml")]
+    Svg,
+    #[serde(rename = "image/x-icon")]
+    Icon,
+}
+dto!(WorkspaceLogoResult {
+    sha256: LogoSha256,
+    mime: LogoMime,
+    data: LogoBase64
+});
 dto!(WorkspaceCapabilitiesResult {capabilities:CapabilitySet,profiles:BoundedList<HostProfile,32>});
 dto!(HostProfile {
     profile_id: HostProfileId,
@@ -743,6 +824,8 @@ pub enum RpcCall {
     WorkspaceGet(WorkspaceReadParams),
     #[serde(rename = "workspace.capabilities")]
     WorkspaceCapabilities(WorkspaceReadParams),
+    #[serde(rename = "workspace.logo")]
+    WorkspaceLogo(WorkspaceReadParams),
     #[serde(rename = "workspace.subscribe")]
     WorkspaceSubscribe(WorkspaceSubscribeParams),
     #[serde(rename = "workspace.recent")]
@@ -877,6 +960,8 @@ pub enum RpcResult {
     WorkspaceGet(WorkspaceState),
     #[serde(rename = "workspace.capabilities")]
     WorkspaceCapabilities(WorkspaceCapabilitiesResult),
+    #[serde(rename = "workspace.logo")]
+    WorkspaceLogo(WorkspaceLogoResult),
     #[serde(rename = "workspace.subscribe")]
     WorkspaceSubscribe(WorkspaceSnapshotMetadata),
     #[serde(rename = "workspace.recent")]
@@ -1043,6 +1128,7 @@ impl RpcCall {
         match self {
             Self::WorkspaceGet(_) => Method::WorkspaceGet,
             Self::WorkspaceCapabilities(_) => Method::WorkspaceCapabilities,
+            Self::WorkspaceLogo(_) => Method::WorkspaceLogo,
             Self::WorkspaceSubscribe(_) => Method::WorkspaceSubscribe,
             Self::WorkspaceRecent(_) => Method::WorkspaceRecent,
             Self::WorkspaceOpen(_) => Method::WorkspaceOpen,
@@ -1174,6 +1260,7 @@ impl RpcResult {
         match self {
             Self::WorkspaceGet(_) => Method::WorkspaceGet,
             Self::WorkspaceCapabilities(_) => Method::WorkspaceCapabilities,
+            Self::WorkspaceLogo(_) => Method::WorkspaceLogo,
             Self::WorkspaceSubscribe(_) => Method::WorkspaceSubscribe,
             Self::WorkspaceRecent(_) => Method::WorkspaceRecent,
             Self::WorkspaceOpen(_) => Method::WorkspaceOpen,

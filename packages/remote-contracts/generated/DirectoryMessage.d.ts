@@ -47,6 +47,27 @@ export type DecimalU64 = string;
 export type RuntimeId = string;
 export type WorkspaceEpoch = string;
 export type WorkspaceId = string;
+/**
+ * The logo of a workspace. An `Image` is fetched with `workspace.logo` (and cached by `sha256`);
+ * a `Github` owner's avatar is loaded by the client. No logo: the client's default icon.
+ */
+export type DirectoryLogo =
+  | {
+      image: {
+        mime: LogoMime;
+        sha256: LogoSha256;
+        size: LogoBytes;
+      };
+    }
+  | {
+      github: {
+        owner: GithubOwner;
+      };
+    };
+export type LogoMime = "image/png" | "image/jpeg" | "image/webp" | "image/svg+xml" | "image/x-icon";
+export type LogoSha256 = string;
+export type LogoBytes = number;
+export type GithubOwner = string;
 export type DirectoryLayout =
   | {
       Pane: PaneId;
@@ -146,6 +167,7 @@ export interface DirectoryWorkspace {
   context: DirectoryContext;
   epoch: WorkspaceEpoch;
   id: WorkspaceId;
+  logo?: DirectoryLogo | null;
   name: DisplayText;
   tabs: DirectoryTab[];
   terminals: DirectoryTerminal[];

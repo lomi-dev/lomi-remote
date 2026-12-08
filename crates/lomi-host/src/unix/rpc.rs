@@ -760,6 +760,23 @@ fn execute(
         RpcCall::WorkspaceGet(params) => Ok(RpcResult::WorkspaceGet(
             project(coordinator, &params.context, operation)?.state,
         )),
+        RpcCall::WorkspaceLogo(params) => {
+            let project = project(coordinator, &params.context, operation)?;
+            let image = coordinator
+                .logos
+                .image(params.context.workspace_id, &project.local_root)
+                .ok_or_else(|| fault(ErrorCode::ResourceNotFound))?;
+            Ok(RpcResult::WorkspaceLogo(WorkspaceLogoResult {
+                sha256: image
+                    .sha256
+                    .clone()
+                    .try_into()
+                    .map_err(|_| fault(ErrorCode::ServiceUnavailable))?,
+                mime: image.mime,
+                data: LogoBase64::encode(&image.bytes)
+                    .map_err(|_| fault(ErrorCode::ServiceUnavailable))?,
+            }))
+        }
         RpcCall::WorkspaceSubscribe(params) => {
             connection
                 .streams

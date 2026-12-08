@@ -1291,7 +1291,14 @@ fn snapshot(d: &Directory) -> Value {
                 "accessEpoch": h.access_epoch.to_string(),
                 "runtimeGeneration": h.runtime_generation.to_string(),
                 "workspaces": h.workspaces.iter()
-                    .map(|w| json!({ "id": w.id, "name": w.name, "epoch": w.epoch, "chats": w.chats, "terminals": w.terminals }))
+                    .map(|w| {
+                        let mut v = json!({ "id": w.id, "name": w.name, "epoch": w.epoch, "chats": w.chats, "terminals": w.terminals });
+                        // Absent until the Host says (a logo-less workspace shows the default icon).
+                        if let Some(logo) = &w.logo {
+                            v["logo"] = json!(logo);
+                        }
+                        v
+                    })
                     .collect::<Vec<_>>(),
             });
             if let Some(a) = &h.access {

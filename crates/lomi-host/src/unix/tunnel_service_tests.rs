@@ -885,6 +885,76 @@ fn directory_is_the_first_message_lists_only_shared_workspaces_and_follows_chang
     );
 }
 
+/// The directory announces the workspace logo (favicon, then the image the desktop picked) and
+/// `workspace.logo` serves exactly the bytes whose hash it announced.
+#[test]
+fn workspace_logo_rpc_serves_the_bytes_the_directory_announced() {
+    use lomi_remote_protocol::rpc::{LogoBase64, LogoMime};
+    use lomi_remote_protocol::tunnel::DirectoryLogo;
+    use sha2::{Digest, Sha256};
+    let mut fx = Fx::new(false);
+    fs::write(fx.root.join("favicon.png"), b"favicon-bytes").unwrap();
+    let mut ctl = fx.controller();
+    ctl.wait("directory snapshot", |r| !r.messages(2).is_empty());
+    let announced = |ctl: &Rig| {
+        let DirectoryMessage::Snapshot(s) = DirectoryMessage::decode(&ctl.messages(2)[0]).unwrap()
+        else {
+            panic!("first directory message is not a snapshot");
+        };
+        s.workspaces[0].logo.clone()
+    };
+    let fetch = |ctl: &mut Rig, id: &str| {
+        ctl.request(
+            0,
+            id,
+            None,
+            json!({"method": "workspace.logo", "params": {"context": ctx_of(&fx)}}),
+        )
+    };
+    let Some(DirectoryLogo::Image { sha256, mime, size }) = announced(&ctl) else {
+        panic!("favicon is announced");
+    };
+    assert_eq!(mime, LogoMime::Png);
+    assert_eq!(size.get(), 13);
+    let got = fetch(&mut ctl, "logo");
+    let result = result_of(&got);
+    assert_eq!(result["sha256"], json!(sha256.as_str()));
+    assert_eq!(result["mime"], "image/png");
+    let bytes = LogoBase64::try_from(result["data"].as_str().unwrap().to_owned())
+        .unwrap()
+        .decode();
+    assert_eq!(bytes, b"favicon-bytes");
+    assert_eq!(format!("{:x}", Sha256::digest(&bytes)), sha256.as_str());
+
+    // The picked image replaces it and the directory follows without a rebuild by hand.
+    fx.coordinator
+        .logos
+        .set(fx.ws(), Some((LogoMime::Webp, b"picked".to_vec())))
+        .unwrap();
+    ctl.wait("logo change", |r| {
+        r.messages(2).iter().skip(2).any(|m| {
+            matches!(DirectoryMessage::decode(m), Ok(DirectoryMessage::Change(c))
+                if matches!(&c.change, DirectoryChange::Workspace(w)
+                    if matches!(&w.logo, Some(DirectoryLogo::Image { mime: LogoMime::Webp, .. }))))
+        })
+    });
+    let got = fetch(&mut ctl, "logo2");
+    assert_eq!(result_of(&got)["mime"], "image/webp");
+}
+
+#[test]
+fn workspace_logo_rpc_without_an_image_is_not_found() {
+    let mut fx = Fx::new(false);
+    let mut ctl = fx.controller();
+    let got = ctl.request(
+        0,
+        "logo",
+        None,
+        json!({"method": "workspace.logo", "params": {"context": ctx_of(&fx)}}),
+    );
+    assert_eq!(error_code(&got), "RESOURCE_NOT_FOUND", "{got}");
+}
+
 /// The directory lists chat threads next to terminals for a device that only reads, follows
 /// create, run state and delete, and never carries a prompt.
 #[test]

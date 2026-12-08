@@ -922,6 +922,16 @@ dto!(LocalWorkspaceRename {
     name: LocalProjectName,
     operator_intent: Confirmed
 });
+// The image the owner picked for a workspace (decoded at most `WORKSPACE_LOGO_BYTES`).
+dto!(LocalWorkspaceLogoImage {
+    mime: crate::rpc::LogoMime,
+    data: crate::rpc::LogoBase64
+});
+// `image: None` returns the workspace to the automatic logo.
+dto!(LocalWorkspaceLogoSet {
+    target: LocalWorkspaceTarget,
+    image: Option<LocalWorkspaceLogoImage>
+});
 dto!(LocalWorkspaceConsentAuthorized {
     workspace_id: WorkspaceId,
     expected_host_id: HostId,
@@ -1337,6 +1347,8 @@ pub enum LocalCall {
     WorkspacePublication(LocalWorkspaceRead),
     #[serde(rename = "workspace.rename")]
     WorkspaceRename(LocalWorkspaceRename),
+    #[serde(rename = "workspace.logo.set")]
+    WorkspaceLogoSet(LocalWorkspaceLogoSet),
     #[serde(rename = "profiles")]
     Profiles {},
     #[serde(rename = "localWorkspaceAdd")]

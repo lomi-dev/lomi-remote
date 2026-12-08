@@ -59,6 +59,8 @@ pub(crate) fn matches(
             if publication.host_id == host_id && publication.workspace_id == read.workspace_id),
         C::WorkspaceRename(rename) => matches!(result, R::Workspace(workspace)
             if workspace.workspace_id == rename.workspace_id && workspace.name == rename.name),
+        C::WorkspaceLogoSet(set) => matches!(result, R::Workspace(workspace)
+            if workspace.workspace_id == set.target.workspace_id),
         C::WorkspaceBindingsRead(read) => match result {
             R::WorkspaceBindings(snapshot) => {
                 let requested: BTreeSet<_> = read.import_ids.0.iter().copied().collect();

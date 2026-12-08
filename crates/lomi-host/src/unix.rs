@@ -90,6 +90,7 @@ mod rpc;
 mod tunnel_authz;
 mod tunnel_devices;
 mod tunnel_service;
+mod workspace_logo;
 mod workspace_recent;
 mod workspace_removal;
 // Root integrates every writer before activating this common owner graph.
@@ -241,6 +242,7 @@ struct Coordinator {
     /// Sessions an embedding desktop hands over, by the `terminal.create` operation that records
     /// them (see [`EmbeddedHost::adopt`]).
     adoptions: Adoptions,
+    logos: workspace_logo::Logos,
 }
 type Adoptions = Arc<
     Mutex<
@@ -293,6 +295,7 @@ impl Coordinator {
             #[cfg(target_os = "macos")]
             native_evidence: Mutex::new(None),
             adoptions: Adoptions::default(),
+            logos: workspace_logo::Logos::default(),
         })
     }
     fn pairing(&self) -> Option<pairing::Pairing> {
@@ -607,6 +610,17 @@ impl Coordinator {
                 .map_err(owner_error)?;
                 let project =
                     rpc::owner_call(operation, || turn.try_commit()).map_err(owner_error)?;
+                Ok(LocalResult::Workspace(summary(&project)?))
+            }
+            LocalCall::WorkspaceLogoSet(set) => {
+                let project = rpc::owner_call(operation, || {
+                    self.owner.workspace(operation, set.target.workspace_id)
+                })
+                .map_err(owner_error)?;
+                let image = set.image.map(|i| (i.mime, i.data.decode()));
+                self.logos
+                    .set(set.target.workspace_id, image)
+                    .map_err(|_| LocalError::Unavailable)?;
                 Ok(LocalResult::Workspace(summary(&project)?))
             }
             LocalCall::MaintenancePrepare(_) => {
@@ -2312,6 +2326,7 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
     let mut coordinator = Coordinator::with_terminals(store, stopping.clone(), terminals)
         .map_err(|_| HostError::Storage)?;
     coordinator.profile = Some(profile.to_path_buf());
+    coordinator.logos = workspace_logo::Logos::at(profile.join("workspace-logos"));
     coordinator.embedded = embedded.is_some();
     if let Some(e) = &embedded {
         coordinator.adoptions = e.adoptions.clone();

@@ -988,6 +988,20 @@ pub struct DirectoryContext {
     pub host_access_epoch: DecimalU64,
     pub grant_revision: DecimalU64,
 }
+/// The logo of a workspace. An `Image` is fetched with `workspace.logo` (and cached by `sha256`);
+/// a `Github` owner's avatar is loaded by the client. No logo: the client's default icon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum DirectoryLogo {
+    Image {
+        sha256: crate::rpc::LogoSha256,
+        mime: crate::rpc::LogoMime,
+        size: crate::LogoBytes,
+    },
+    Github {
+        owner: crate::rpc::GithubOwner,
+    },
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectoryWorkspace {
@@ -1002,6 +1016,7 @@ pub struct DirectoryWorkspace {
     pub tabs: Vec<DirectoryTab>,
     pub terminals: Vec<DirectoryTerminal>,
     pub chats: Vec<DirectoryChat>,
+    pub logo: Option<DirectoryLogo>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1681,6 +1696,36 @@ mod tests {
     }
 
     #[test]
+    fn workspace_logo_rpc_shapes() {
+        use crate::rpc::{LogoBase64, WorkspaceLogoResult};
+        let u = "11111111-1111-4111-8111-111111111111";
+        let call = format!(
+            r#"{{"method":"workspace.logo","params":{{"context":{{"workspaceId":"{u}","workspaceEpoch":"{u}","runtimeId":"{u}","runtimeGeneration":"1","hostAccessEpoch":"1","grantRevision":"1"}}}}}}"#
+        );
+        let call: RpcCall = serde_json::from_str(&call).unwrap();
+        assert_eq!(call.method(), crate::Method::WorkspaceLogo);
+        assert_eq!(
+            crate::required_capabilities("workspace.logo"),
+            crate::required_capabilities("workspace.get")
+        );
+        let data = LogoBase64::encode(b"<svg/>").unwrap();
+        let result = format!(
+            r#"{{"method":"workspace.logo","params":{{"sha256":"{}","mime":"image/svg+xml","data":"{}"}}}}"#,
+            "ab".repeat(32),
+            data.as_str()
+        );
+        let result: RpcResult = serde_json::from_str(&result).unwrap();
+        assert_eq!(result.method(), crate::Method::WorkspaceLogo);
+        assert!(
+            matches!(&result, RpcResult::WorkspaceLogo(WorkspaceLogoResult { data, .. }) if data.decode() == b"<svg/>")
+        );
+        assert!(LogoBase64::try_from("!!!".to_string()).is_err());
+        assert!(LogoBase64::encode(&[]).is_err());
+        assert!(LogoBase64::encode(&vec![0; crate::WORKSPACE_LOGO_BYTES as usize]).is_ok());
+        assert!(LogoBase64::encode(&vec![0; crate::WORKSPACE_LOGO_BYTES as usize + 1]).is_err());
+    }
+
+    #[test]
     fn transfer_response_names_the_stream_and_rejects_other_fields() {
         let token = format!("r{}", "ab".repeat(32));
         let text = format!(
@@ -1738,6 +1783,11 @@ mod tests {
                 }),
             }],
             chats: Vec::new(),
+            logo: Some(DirectoryLogo::Image {
+                sha256: crate::rpc::LogoSha256::try_from("ab".repeat(32)).unwrap(),
+                mime: crate::rpc::LogoMime::Svg,
+                size: crate::LogoBytes::new(1234).unwrap(),
+            }),
         };
         let json = serde_json::to_value(&ws.terminals[0]).unwrap();
         assert_eq!(json["agent"]["cli"], "codex");
@@ -1784,6 +1834,48 @@ mod tests {
             extra.push(0);
             assert!(DirectoryMessage::decode(&extra).is_err());
         }
+    }
+
+    #[test]
+    fn directory_logo_is_validated_and_has_a_stable_json_shape() {
+        use crate::rpc::{GithubOwner, LogoMime, LogoSha256};
+        let sha = "ab".repeat(32);
+        let image = format!(r#"{{"image":{{"sha256":"{sha}","mime":"image/x-icon","size":10}}}}"#);
+        let logo: DirectoryLogo = serde_json::from_str(&image).unwrap();
+        assert_eq!(serde_json::to_string(&logo).unwrap(), image);
+        assert!(matches!(
+            logo,
+            DirectoryLogo::Image {
+                mime: LogoMime::Icon,
+                ..
+            }
+        ));
+        let github: DirectoryLogo = serde_json::from_str(r#"{"github":{"owner":"a-b"}}"#).unwrap();
+        assert_eq!(
+            github,
+            DirectoryLogo::Github {
+                owner: "a-b".to_string().try_into().unwrap()
+            }
+        );
+        for bad in [
+            format!(
+                r#"{{"image":{{"sha256":"{}","mime":"image/png","size":10}}}}"#,
+                sha.to_uppercase()
+            ),
+            format!(r#"{{"image":{{"sha256":"{sha}","mime":"image/gif","size":10}}}}"#),
+            format!(r#"{{"image":{{"sha256":"{sha}","mime":"image/png","size":0}}}}"#),
+            format!(r#"{{"image":{{"sha256":"{sha}","mime":"image/png","size":131073}}}}"#),
+            r#"{"github":{"owner":"-x"}}"#.to_string(),
+            format!(r#"{{"github":{{"owner":"{}"}}}}"#, "a".repeat(40)),
+            r#"{"github":{"owner":"a/b"}}"#.to_string(),
+        ] {
+            assert!(
+                serde_json::from_str::<DirectoryLogo>(&bad).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(LogoSha256::try_from("ab".to_string()).is_err());
+        assert!(GithubOwner::try_from("a".repeat(39)).is_ok());
     }
 
     /// P6.2: the Host's addresses go to devices inside the tunnel and nowhere else. What the Host

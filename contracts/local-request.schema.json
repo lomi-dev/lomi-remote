@@ -2401,6 +2401,23 @@
           "additionalProperties": false,
           "properties": {
             "method": {
+              "const": "workspace.logo.set",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/LocalWorkspaceLogoSet"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
               "const": "profiles",
               "type": "string"
             },
@@ -3882,6 +3899,44 @@
       ],
       "type": "object"
     },
+    "LocalWorkspaceLogoImage": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/LogoBase64"
+        },
+        "mime": {
+          "$ref": "#/$defs/LogoMime"
+        }
+      },
+      "required": [
+        "mime",
+        "data"
+      ],
+      "type": "object"
+    },
+    "LocalWorkspaceLogoSet": {
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalWorkspaceLogoImage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target": {
+          "$ref": "#/$defs/LocalWorkspaceTarget"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "type": "object"
+    },
     "LocalWorkspaceRead": {
       "additionalProperties": false,
       "properties": {
@@ -3933,6 +3988,21 @@
         "operatorIntent"
       ],
       "type": "object"
+    },
+    "LogoBase64": {
+      "maxLength": 174764,
+      "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+      "type": "string"
+    },
+    "LogoMime": {
+      "enum": [
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/svg+xml",
+        "image/x-icon"
+      ],
+      "type": "string"
     },
     "MovePlacement": {
       "oneOf": [
@@ -4246,6 +4316,23 @@
           "properties": {
             "method": {
               "const": "workspace.capabilities",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/WorkspaceReadParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "workspace.logo",
               "type": "string"
             },
             "params": {

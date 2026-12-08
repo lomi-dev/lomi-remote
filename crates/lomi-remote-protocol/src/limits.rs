@@ -16,6 +16,8 @@ pub const SUBSCRIBER_QUEUE_BYTES: u64 = 1024 * 1024;
 pub const RECEIPT_RETENTION_SECONDS: u64 = 24 * 60 * 60;
 pub const REPLAY_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_FRAMES_PER_CHANNEL: u64 = 1_000_000;
+/// One workspace logo image (decoded bytes).
+pub const WORKSPACE_LOGO_BYTES: u64 = 128 * 1024;
 pub const PLATFORM_QUALIFIED: bool = false;
 /// One logical message (a request, a response or a stream message).
 pub const MAX_MESSAGE_LEN: usize = 1_048_576;
@@ -50,6 +52,7 @@ bounded!(ReassemblyBytes, 0, REASSEMBLY_BYTES);
 bounded!(SnapshotBytes, 0, SNAPSHOT_BYTES);
 bounded!(InputBytes, 0, INPUT_BYTES);
 bounded!(FilePreviewBytes, 0, FILE_PREVIEW_BYTES);
+bounded!(LogoBytes, 1, WORKSPACE_LOGO_BYTES);
 bounded!(ListPageSize, 1, LIST_PAGE_ENTRIES);
 bounded!(JournalEventCount, 0, JOURNAL_EVENTS);
 bounded!(SubscriberQueueBytes, 0, SUBSCRIBER_QUEUE_BYTES);

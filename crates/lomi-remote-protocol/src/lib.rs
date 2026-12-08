@@ -271,6 +271,7 @@ macro_rules! methods {
 methods! {
     WorkspaceGet => "workspace.get",
     WorkspaceCapabilities => "workspace.capabilities",
+    WorkspaceLogo => "workspace.logo",
     WorkspaceSubscribe => "workspace.subscribe",
     WorkspaceRecent => "workspace.recent",
     WorkspaceOpen => "workspace.open",
@@ -355,6 +356,7 @@ impl Method {
             // The Host's quota for the workspace's CLIs: shown on every device of the workspace.
             Method::WorkspaceGet
             | Method::WorkspaceCapabilities
+            | Method::WorkspaceLogo
             | Method::WorkspaceSubscribe
             | Method::CliUsage => &[WorkspaceRead],
             Method::WorkspaceRecent | Method::WorkspaceOpen => &[WorkspaceRead, WorkspaceOpen],

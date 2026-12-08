@@ -358,6 +358,59 @@
         }
       ]
     },
+    "DirectoryLogo": {
+      "description": "The logo of a workspace. An `Image` is fetched with `workspace.logo` (and cached by `sha256`);\na `Github` owner's avatar is loaded by the client. No logo: the client's default icon.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "image": {
+              "properties": {
+                "mime": {
+                  "$ref": "#/$defs/LogoMime"
+                },
+                "sha256": {
+                  "$ref": "#/$defs/LogoSha256"
+                },
+                "size": {
+                  "$ref": "#/$defs/LogoBytes"
+                }
+              },
+              "required": [
+                "sha256",
+                "mime",
+                "size"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "image"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "github": {
+              "properties": {
+                "owner": {
+                  "$ref": "#/$defs/GithubOwner"
+                }
+              },
+              "required": [
+                "owner"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "github"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "DirectoryTab": {
       "properties": {
         "layout": {
@@ -452,6 +505,16 @@
         "id": {
           "$ref": "#/$defs/WorkspaceId"
         },
+        "logo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectoryLogo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "name": {
           "$ref": "#/$defs/DisplayText"
         },
@@ -488,6 +551,31 @@
       },
       "type": "string",
       "x-lomi-maxUtf8Bytes": 4096
+    },
+    "GithubOwner": {
+      "maxLength": 39,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}$",
+      "type": "string"
+    },
+    "LogoBytes": {
+      "maximum": 131072,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "LogoMime": {
+      "enum": [
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/svg+xml",
+        "image/x-icon"
+      ],
+      "type": "string"
+    },
+    "LogoSha256": {
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
     },
     "PaneId": {
       "maxLength": 36,

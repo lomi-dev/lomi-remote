@@ -77,6 +77,30 @@ fn an_embedded_host_serves_ipc_and_leaves_the_desktop_sessions_running() {
         Ok(LocalResult::Workspace(w)) => w.workspace_id,
         other => panic!("{other:?}"),
     };
+    // The desktop's picked logo is stored in the profile; `None` returns to automatic.
+    let logo = |image| {
+        LocalCall::WorkspaceLogoSet(lomi_remote_protocol::ipc::LocalWorkspaceLogoSet {
+            target: lomi_remote_protocol::ipc::LocalWorkspaceTarget {
+                workspace_id: workspace,
+                operator_intent: Confirmed::Confirmed,
+            },
+            image,
+        })
+    };
+    let picked = lomi_remote_protocol::ipc::LocalWorkspaceLogoImage {
+        mime: lomi_remote_protocol::rpc::LogoMime::Png,
+        data: lomi_remote_protocol::rpc::LogoBase64::encode(b"png").unwrap(),
+    };
+    assert!(matches!(
+        client.request(logo(Some(picked))).unwrap().result,
+        Ok(LocalResult::Workspace(w)) if w.workspace_id == workspace
+    ));
+    let stored = profile
+        .join("workspace-logos")
+        .join(format!("{}.png", String::from(workspace)));
+    assert_eq!(std::fs::read(&stored).unwrap(), b"png");
+    assert!(client.request(logo(None)).unwrap().result.is_ok());
+    assert!(!stored.exists());
     // The desktop's running terminal is recorded, not respawned; a dead one is refused.
     assert!(create(&mut client, &host, workspace, Some((id, epoch)), None).is_ok());
     let dead = TerminalSessionId::from_bytes([5; 16]).unwrap();

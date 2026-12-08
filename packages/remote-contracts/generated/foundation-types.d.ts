@@ -13,6 +13,7 @@ export type HostId = string;
 export type Method =
   | "workspace.get"
   | "workspace.capabilities"
+  | "workspace.logo"
   | "workspace.subscribe"
   | "workspace.recent"
   | "workspace.open"

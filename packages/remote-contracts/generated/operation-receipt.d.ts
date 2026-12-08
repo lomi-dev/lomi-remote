@@ -25,6 +25,7 @@ export type OperationId = string;
 export type Method =
   | "workspace.get"
   | "workspace.capabilities"
+  | "workspace.logo"
   | "workspace.subscribe"
   | "workspace.recent"
   | "workspace.open"
