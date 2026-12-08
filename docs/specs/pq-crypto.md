@@ -130,11 +130,26 @@ generated at test time; production public keys are supplied by the owner.
 
 ## 7. Server verification (D16)
 
-auth-app verifies composite signatures through WASM built from `lomi-remote-crypto`
-(`packages/remote-crypto-wasm`, raw C ABI, no JS glue beyond a loader): `compositeVerify(pk, msg,
-sig) -> boolean` and `bundleFingerprint(canonical) -> Uint8Array(32)` after Rust-side canonical
-decoding. Canonical message construction stays in TypeScript and is checked against the shared
-vectors in `contracts/pq-vectors.json`.
+auth-app verifies through WASM built from `lomi-remote-crypto` with feature `server-wasm`
+(`packages/remote-crypto-wasm`, `node packages/remote-crypto-wasm/scripts/build.mjs [--check]`,
+provenance in `generated/provenance.json`). The module is a raw C ABI (`lomi_alloc`, `lomi_free`,
+`lomi_composite_verify`, `lomi_verify_signed_bundle`) with no imports: wasm-bindgen 0.2.126 is
+run only to link away the getrandom glue and the glue JS is discarded. Size about 95 KiB.
+
+```ts
+initSync(wasmBytes: BufferSource): void            // synchronous; Bun/Node read generated/remote_crypto_bg.wasm
+compositeVerify(pk, msg, sig): boolean             // exact lengths, both halves, never throws on bad lengths
+verifySignedBundle(canonical, sig): SignedBundleInfo // strict Rust CBOR decode + self-signature; throws
+```
+
+`SignedBundleInfo` = `{version, accountId, subjectId, role, keyVersion, channelKey, fingerprint,
+identityKey}`; `fingerprint` is SHA-256 of the canonical bytes, computed in Rust. TypeScript keeps
+the other canonical message builders (device registration, approvals) and checks them against the
+shared vectors in `contracts/pq-vectors.json`.
+
+Mobile: `node scripts/vendor-mobile-crypto.mjs [mobile-app path]` refreshes
+`modules/lomi-remote-{crypto,core}` (including the whole vendored `snow`), then
+`python3 scripts/check-crypto.py --write` in mobile-app records the hashes.
 
 ## 8. Size limits (DoS)
 

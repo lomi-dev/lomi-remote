@@ -49,3 +49,5 @@ pub const LIVE_PRODUCTION_QUALIFIED: bool = true;
 
 mod public_identity_wire;
 pub use public_identity_wire::verify_registered_host_identity;
+mod server_wasm;
+pub use server_wasm::{composite_verify, verify_signed_bundle, BUNDLE_INFO_LEN};
