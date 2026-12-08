@@ -178,6 +178,7 @@ def assemble(bundles: Path, output: Path, tag: str, revision: str, key_dir: Path
         build_release.require_origin(artifact_origin)
         require(artifact_origin.startswith(default_artifact_origin), "local artifacts must stay under their versioned release origin")
     files, targets, entries, seen = {}, {}, [], set()
+    host_artifacts: list[dict] = []
 
     def copy(source: Path, logical: str, asset: str | None = None) -> dict:
         record = asset_record(source, asset)
@@ -233,6 +234,7 @@ def assemble(bundles: Path, output: Path, tag: str, revision: str, key_dir: Path
             record = copy(source, "targets/" + name, "target-" + platform_name + "-" + name.rsplit("/", 1)[-1])
             require(record["size"] <= 256 * 1024 * 1024 and record["sha256"] == manifest["files"].get("targets/" + name), "TUF executable hash differs from its build manifest")
             targets[name] = {"length": record["size"], "hashes": {"sha256": record["sha256"]}, "custom": policies}
+            host_artifacts.append({"target": build_release.PLATFORMS[platform_name], "name": name, "sha256": record["sha256"], "size": record["size"]})
         catalog_entry = {"platform": platform_name, "archive": entry["archive"]}
         if system == "linux":
             bootstrap = entry["linuxBootstrap"]
@@ -258,6 +260,12 @@ def assemble(bundles: Path, output: Path, tag: str, revision: str, key_dir: Path
         files[name] = asset_record(output / name)
     for source in sorted((public_dir / "metadata").glob("*.root.json")):
         copy(source, "metadata/" + source.name, "tuf-" + source.name)
+    # Hybrid PQ release manifest (spec section 6), signed as exact bytes and published as TUF targets.
+    with tempfile.TemporaryDirectory(prefix="lomi-pq-manifest-") as scratch:
+        manifest_path, signature_path = trust.write_host_manifest(Path(scratch), tag[1:], host_artifacts)
+        for source in (manifest_path, signature_path):
+            record = copy(source, source.name)
+            targets[source.name] = {"length": record["size"], "hashes": {"sha256": record["sha256"]}}
     version = int(time.time())
     save_chain(output, files, metadata_chain(targets, root, key_dir, version))
     return write_index(output, files, sorted(seen), tag, config, key_dir)

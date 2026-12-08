@@ -1,0 +1,19 @@
+[package]
+name = "lomi-pq-sign"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone project: not a member of the lomi-remote workspace (its Cargo.lock is
+# copied from the workspace so every dependency version stays pinned to it).
+[workspace]
+
+[dependencies]
+lomi-remote-crypto = { path = "../../crates/lomi-remote-crypto" }
+sha2 = "=0.10.9"
+minicbor = { version = "=0.26.5", features = ["std"] }
+getrandom = "=0.4.3"
+zeroize = "=1.8.2"
+
+[dev-dependencies]
+tempfile = "3"

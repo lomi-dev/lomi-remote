@@ -263,6 +263,38 @@ def verify_metadata(document: dict, root_signed: dict, role: str, openssl=None) 
     _require(_expiry(expires) > datetime.now(timezone.utc), "metadata has expired")
     return signed
 
+HOST_KEY_ENV = "LOMI_RELEASE_PQ_HOST_KEY"
+HOST_MANIFEST = "lomiremote-release.json"
+
+def pq_sign_command() -> list[str]:
+    """Command for the Rust signing tool (release/pq-sign); LOMI_PQ_SIGN overrides it with a binary path."""
+    override = os.environ.get("LOMI_PQ_SIGN")
+    if override:
+        return [override]
+    manifest = Path(__file__).with_name("pq-sign") / "Cargo.toml"
+    return ["cargo", "run", "--locked", "--quiet", "--manifest-path", str(manifest), "--"]
+
+def pq_sign(kind: str, path: Path, key_env: str) -> Path:
+    """Write <path>.pqsig (composite Ed25519+ML-DSA-65, spec section 6); the secret stays in the environment."""
+    _require(bool(os.environ.get(key_env)), f"PQ release signing key is missing: {key_env}")
+    result = subprocess.run([*pq_sign_command(), "sign", "--kind", kind, "--key-env", key_env, str(path)],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
+    _require(result.returncode == 0, "PQ release signing failed: " + result.stderr.strip()[-300:])
+    return Path(str(path) + ".pqsig")
+
+def host_manifest(version: str, artifacts: list[dict]) -> bytes:
+    """Exact bytes of lomiremote-release.json; each artifact is {target, name, sha256, size}."""
+    for item in artifacts:
+        _require(set(item) == {"target", "name", "sha256", "size"} and re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) is not None
+                 and type(item["size"]) is int and item["size"] > 0, "release manifest artifact is malformed")
+    return canonical({"product": "lomiremote", "version": version,
+                      "artifacts": sorted(artifacts, key=lambda item: item["name"])})
+
+def write_host_manifest(directory: Path, version: str, artifacts: list[dict]) -> tuple[Path, Path]:
+    path = Path(directory) / HOST_MANIFEST
+    _write_new(path, host_manifest(version, artifacts))
+    return path, pq_sign("host-manifest", path, HOST_KEY_ENV)
+
 def _write_new(path: Path, data: bytes, mode: int = 0o644) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if hasattr(os, "O_NOFOLLOW"):
