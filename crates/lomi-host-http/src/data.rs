@@ -321,7 +321,7 @@ impl DataTransport {
             }
         };
         diagnostics::response_received();
-        data_response_with(response, RESPONSE_LIMIT, pair_failure)
+        data_response_with(response, RESPONSE_LIMIT, pair_failure, decode_pair_data)
     }
     fn data_get<R: DeserializeOwned>(
         &self,
@@ -399,12 +399,13 @@ fn data_response<R: DeserializeOwned>(
     response: ureq::http::Response<ureq::Body>,
     limit: usize,
 ) -> Result<R> {
-    data_response_with(response, limit, data_failure)
+    data_response_with(response, limit, data_failure, decode_data)
 }
 fn data_response_with<R: DeserializeOwned>(
     mut response: ureq::http::Response<ureq::Body>,
     limit: usize,
     failure: fn(u16, &[u8]) -> Error,
+    decode: fn(&[u8]) -> Result<R>,
 ) -> Result<R> {
     let status = response.status().as_u16();
     if (300..400).contains(&status) {
@@ -418,7 +419,15 @@ fn data_response_with<R: DeserializeOwned>(
     if status != 200 {
         return Err(failure(status, &bytes));
     }
-    decode_data(&bytes)
+    decode(&bytes)
+}
+/// Pair answers carry user-chosen device names (any Unicode, sent with JSON escapes) and no
+/// secrets, so unlike [`decode_data`] they may contain escapes and non-ASCII text.
+pub(super) fn decode_pair_data<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(Error::InvalidResponse);
+    }
+    serde_json::from_slice(bytes).map_err(|_| Error::InvalidResponse)
 }
 pub(super) fn decode_data<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     // Canonical DTO map visitors reject positional DTO arrays while bounded list
@@ -487,6 +496,19 @@ pub(super) fn pair_failure(status: u16, bytes: &[u8]) -> Error {
 mod loopback_origin_tests {
     use super::{pair_failure, validate_remote_origin};
     use crate::{Error, ErrorCode};
+
+    #[test]
+    fn pair_answers_accept_unicode_device_names() {
+        #[derive(serde::Deserialize)]
+        struct Named {
+            name: String,
+        }
+        let body = br#"{"name":"Przegl\u0105darka \u00b7 Chrome"}"#;
+        let named: Named = super::decode_pair_data(body).unwrap();
+        assert_eq!(named.name, "Przegl\u{105}darka \u{b7} Chrome");
+        assert!(super::decode_data::<Named>(body).is_err());
+        assert!(super::decode_pair_data::<Named>(b"[1]").is_err());
+    }
 
     #[test]
     fn pair_failures_keep_the_code_and_check_the_status() {
