@@ -127,9 +127,31 @@ M = CBOR ["lomi-release", kind ("host-manifest" | "desktop-artifact"), SHA-256(f
 signature file: <file>.pqsig = 3373 raw bytes
 ```
 
-`lomi-update-trust` (Host) and the desktop updater verify it with the compiled-in release public
-key before TUF / minisign, and refuse to install when it is missing or invalid. Tests use keys
-generated at test time; production public keys are supplied by the owner.
+Exact encoding of `M` (definite-length CBOR): `0x83`, text `"lomi-release"` (`0x6c` + 12
+bytes), text `kind` (`0x6d "host-manifest"` or `0x70 "desktop-artifact"`), bytes `0x58 0x20` +
+32-byte digest. Keys: secret = 64 bytes `ed25519_seed ‖ mldsa65_seed` (lowercase hex, 128 chars,
+in a GitHub environment secret); public = composite public key, 1984 bytes (hex, 3968 chars,
+compiled into the verifier). One key pair per product: `lomiremote` and `lomi-desktop`.
+
+**Host.** Each Host release publishes `lomiremote-release.json` (UTF-8 JSON, signed as exact
+bytes) and `lomiremote-release.json.pqsig` (kind `host-manifest`), both also as TUF targets:
+
+```json
+{"product":"lomiremote","version":"0.5.0",
+ "artifacts":[{"target":"aarch64-apple-darwin","name":"lomiremote-…","sha256":"<64 hex>","size":123}]}
+```
+
+`lomi-update-trust` verifies the `.pqsig` over the manifest, then that the manifest's `product`
+and `version` equal the update being installed and that the downloaded artifact's name, size and
+SHA-256 match its entry; only then does TUF verification proceed. Unknown fields are rejected.
+
+**Desktop.** Each updater artifact (the file the Tauri updater downloads) has `<artifact>.pqsig`
+(kind `desktop-artifact`) next to it, fetched from `<artifact URL>.pqsig`. The updater verifies it
+in Rust before installing, in addition to minisign.
+
+Both verifiers refuse to install when the signature is missing or invalid. Tests use keys
+generated at test time; production public keys are supplied by the owner (D17). Signing and test
+key generation use the Rust tool in `release/` (PQ1F), never a second implementation.
 
 ## 7. Server verification (D16)
 
