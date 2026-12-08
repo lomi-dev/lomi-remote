@@ -1191,9 +1191,9 @@ struct Ctx {
     /// Level floor per workspace, set synchronously by `enforce` before any kill
     /// snapshot, so a send racing a disable or lowering cannot outlive it.
     floors: Arc<Mutex<HashMap<String, (ChatLevel, u64)>>>,
-    /// Chat tabs open per workspace, in order.
-    // shortcut: chat tabs are in memory and lost on Host restart; the desktop owner re-opens its tabs on resume. Persist in the chat store if a standalone Host needs them.
+    /// Chat tabs open per workspace, in order. Mirrored to `tabs_path` after every edit.
     tabs: Arc<Mutex<HashMap<String, Vec<ChatTab>>>>,
+    tabs_path: Arc<PathBuf>,
     /// Test override for the global authorization lock.
     #[cfg(test)]
     lock_override: Arc<std::sync::atomic::AtomicBool>,
@@ -1272,9 +1272,18 @@ impl Ctx {
             .map_err(|_| error(ErrorCode::ServiceUnavailable))?;
         let tabs = all.entry(ws.to_owned()).or_default();
         edit(tabs)?;
-        Ok(ChatTabsResult {
+        let result = ChatTabsResult {
             tabs: BoundedList(tabs.clone()),
-        })
+        };
+        self.save_tabs(&all);
+        Ok(result)
+    }
+
+    /// Best-effort: a failed write only loses tabs on the next restart.
+    fn save_tabs(&self, all: &HashMap<String, Vec<ChatTab>>) {
+        if let Ok(data) = serde_json::to_vec(all) {
+            let _ = lomi_chat::storage::atomic(&self.tabs_path, &data);
+        }
     }
 
     fn deny(&self, grant: &Grant, workspace: &str, op: &str, why: &str) -> RemoteError {
@@ -1581,6 +1590,8 @@ fn serve(
             Ok(dir)
         })
         .map_err(|m| map_failure(&m))?;
+    let tabs_path = dir.join("chat-tabs.json");
+    let engine_for_tabs = engine.clone();
     let ctx = Ctx {
         engine,
         router,
@@ -1594,7 +1605,8 @@ fn serve(
         resolve,
         probe,
         floors: Arc::default(),
-        tabs: Arc::default(),
+        tabs: Arc::new(Mutex::new(load_tabs(&engine_for_tabs, &tabs_path))),
+        tabs_path: Arc::new(tabs_path),
         #[cfg(test)]
         lock_override: Arc::default(),
         refresh: Arc::default(),
@@ -2179,6 +2191,7 @@ async fn delete_thread(
                         t.thread_id = None;
                     }
                 }
+                ctx.save_tabs(&all);
             }
             ctx.router.thread_deleted(Some(ws), &id);
             Ok(())
@@ -2274,6 +2287,23 @@ async fn finish_upload(
     let dto = to_attachment(&stored).ok_or_else(|| error(ErrorCode::ServiceUnavailable))?;
     ctx.audit(grant, &ws, meta("ok", Some(&stored.mime)));
     Ok(dto)
+}
+
+/// Tabs saved by an earlier run; a tab whose thread was deleted meanwhile is dropped.
+fn load_tabs(engine: &Engine, path: &std::path::Path) -> HashMap<String, Vec<ChatTab>> {
+    let mut all: HashMap<String, Vec<ChatTab>> = std::fs::read(path)
+        .ok()
+        .and_then(|d| serde_json::from_slice(&d).ok())
+        .unwrap_or_default();
+    for tabs in all.values_mut() {
+        tabs.truncate(32);
+        tabs.retain(|t| {
+            t.thread_id
+                .as_ref()
+                .is_none_or(|id| engine.with(|i| i.store.thread(&String::from(*id))).is_ok())
+        });
+    }
+    all
 }
 
 fn push_tab(
@@ -6090,6 +6120,34 @@ esac; done
         let left: Vec<_> = tabs(close(&b)).into_iter().map(|t| t.0).collect();
         assert_eq!(left, [a, c]);
         assert_eq!(tabs(close(&b)).len(), 2);
+    }
+
+    #[test]
+    fn chat_tabs_survive_a_restart_and_drop_deleted_threads() {
+        let fx = fx("", ChatLevel::Edit);
+        let thread = fx.create("read-only").unwrap();
+        let id = String::from(thread.thread_id);
+        let ids: Vec<String> = (0..3).map(|_| op()).collect();
+        let gone = "0b3e8a1c2d4f4a6b9c7d1e2f3a4b5c6d";
+        for (tab, th) in ids.iter().zip([None, Some(id.as_str()), Some(gone)]) {
+            fx.run(rpc(
+                "chat.tab.open",
+                json!({"operationId":op(),"tabId":tab,"threadId":th}),
+            ))
+            .unwrap();
+        }
+        // Restart: release the running service, then start a new one over the same directory.
+        let old = fx.chat.handle.lock().unwrap().take().unwrap();
+        let start = Instant::now();
+        // Dropping the last reference closes the job channel and ends the service.
+        let dead = old.dead.clone();
+        drop(old);
+        while !dead.load(std::sync::atomic::Ordering::Acquire) {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let listed = tabs(fx.run(rpc("chat.tabs.list", json!({}))));
+        assert_eq!(listed, [(ids[0].clone(), None), (ids[1].clone(), Some(id))]);
     }
 
     #[test]
