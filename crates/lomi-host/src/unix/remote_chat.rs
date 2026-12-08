@@ -1159,6 +1159,12 @@ struct Providers {
 
 // ---- service context ------------------------------------------------------------------
 
+/// Claude Code's own account token, so the model list is the account's (as on desktop), not the three aliases.
+/// Blocking: may ask the macOS keychain; `cli::models` calls it off the async workers.
+fn claude_access_token() -> Option<zeroize::Zeroizing<String>> {
+    lomi_cli_usage::claude_access_token(&lomi_chat::home())
+}
+
 #[cfg(test)]
 type TestHook = Arc<dyn Fn() + Send + Sync>;
 /// Reads the API key of a provider instance from the Host's secret storage. The key never
@@ -1394,7 +1400,7 @@ impl Ctx {
                 continue;
             }
             let (models, logged_in) = if ctx.probe {
-                let models = cli::models(&p.cli, || None).await;
+                let models = cli::models(&p.cli, claude_access_token).await;
                 (models, cli::status(&p.cli).await.signed_in)
             } else {
                 (Vec::new(), None)
