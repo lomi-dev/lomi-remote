@@ -141,6 +141,10 @@ name = "general"
 path = "tests/general.rs"
 
 [[test]]
+name = "xxhfs"
+path = "tests/xxhfs.rs"
+
+[[test]]
 name = "vectors"
 path = "tests/vectors.rs"
 
