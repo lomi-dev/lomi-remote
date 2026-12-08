@@ -902,7 +902,7 @@ fn device_create(a: &mut Object) -> R {
     if seeds.chunks(32).any(|s| s.iter().all(|b| *b == 0)) {
         return Err(fail("badArgs"));
     }
-    let mut blob = Zeroizing::new(vec![1u8]);
+    let mut blob = Zeroizing::new(vec![2u8]);
     blob.extend_from_slice(&*seeds);
     let id = device_identity(a, &blob)?;
     let mut out = Vec::new();
@@ -916,8 +916,8 @@ fn device_bundle(a: &Object, payload: &[u8]) -> R {
     device_info(&device_identity(a, payload)?)
 }
 
-/// `device.signRegistration {accountId, deviceId, challenge}` + seed blob: `{signature}` (hex 64
-/// bytes) over the registration message for `POST /remote/devices` step 2.
+/// `device.signRegistration {accountId, deviceId, challenge}` + seed blob: `{signature}` (hex 6746
+/// chars, composite 3373 bytes) over the registration message for `POST /remote/devices` step 2.
 fn device_sign_registration(a: &Object, payload: &[u8]) -> R {
     let id = device_identity(a, payload)?;
     let sig = id

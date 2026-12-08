@@ -56,8 +56,8 @@ Where the code at `792a84d` (and, for the relay, `auth-app` `13ff7d3`) differs f
     SAS (audit H3-1): SHA-256 over CBOR `["lomi-remote/tunnel-confirm-v2", h, device_sas,
     host_sas]`, first 8 bytes mod 10^6; the Host commits in message 2 and reveals after message
     3 (`tunnel.md`). A transcript-hash-only code could be ground by the last writer.
-14. **`Hello`** also carries `deviceBundle` (at most 4096 B), verified by the Host before
-    transport. `hello` payload cap is 4096 B in crypto, 8 KiB in the protocol crate.
+14. **`Hello`** also carries `deviceBundle` (at most 12 KiB), verified by the Host before
+    transport. `hello` payload cap is 16384 B in crypto, 24 KiB handshake payload in the protocol crate (stage PQ).
 15. **Reassembly cap.** `MAX_REASSEMBLY` 4 MiB per tunnel is not in the plan limits table.
 16. **Directory shape** (plan 03 section 7): code has `host.direct` (not top-level
     `directEndpoints`), a per-workspace `context` including `grantRevision`, tabs with layout, and

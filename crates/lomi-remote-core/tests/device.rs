@@ -1,6 +1,5 @@
 //! `device.*` bridge operations: create, re-derive, registration signature.
 
-use ed25519_dalek::{Signature, VerifyingKey};
 use lomi_remote_core::bridge;
 use lomi_remote_crypto::{SignedBundle, device_registration_message};
 use serde_json::{Value, json};
@@ -42,7 +41,7 @@ fn create(random: &str) -> (Value, Vec<u8>) {
 fn create_then_rederive_the_same_bundle_and_sign_the_registration() {
     let random = "5a".repeat(100); // more than needed: the first 96 bytes count
     let (info, seeds) = create(&random);
-    assert_eq!(seeds[0], 1);
+    assert_eq!(seeds[0], 2);
     assert_eq!(seeds[1..], [0x5a; 96]);
 
     let again = call(
@@ -60,7 +59,7 @@ fn create_then_rederive_the_same_bundle_and_sign_the_registration() {
     assert_eq!(bundle.bundle.subject_id, unhex::<16>(DEV));
     bundle.verify(&fp).unwrap();
 
-    // The check auth-app makes: Ed25519 over the CBOR registration message.
+    // The check auth-app makes: composite signature over the CBOR registration message.
     let challenge = [9u8; 32];
     let sig = call(
         "device.signRegistration",
@@ -69,14 +68,13 @@ fn create_then_rederive_the_same_bundle_and_sign_the_registration() {
     )
     .unwrap();
     let sig: Value = serde_json::from_slice(&sig).unwrap();
-    let sig = Signature::from_bytes(&unhex::<64>(sig["signature"].as_str().unwrap()));
-    VerifyingKey::from_bytes(&bundle.bundle.identity_key)
-        .unwrap()
-        .verify_strict(
-            &device_registration_message(&challenge, &unhex(ACC), &fp),
-            &sig,
-        )
-        .unwrap();
+    let sig = unhex::<3373>(sig["signature"].as_str().unwrap());
+    lomi_remote_crypto::sig::verify(
+        &bundle.bundle.identity_key,
+        &device_registration_message(&challenge, &unhex(ACC), &fp),
+        &sig,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -104,7 +102,7 @@ fn bad_input_is_rejected() {
     }
     let ids = json!({"accountId": ACC, "deviceId": DEV});
     assert_eq!(
-        call("device.bundle", ids.clone(), &[1; 96]).unwrap_err()["code"],
+        call("device.bundle", ids.clone(), &[2; 96]).unwrap_err()["code"],
         "badIdentity"
     );
     let (_, seeds) = create(&"03".repeat(96));
@@ -112,4 +110,70 @@ fn bad_input_is_rejected() {
         call("device.signRegistration", ids, &seeds).unwrap_err()["code"],
         "badArgs"
     );
+}
+
+fn hex(b: &[u8]) -> String {
+    lomi_remote_core::tunnel::hex(b)
+}
+
+/// The `device-identity` scenario of `core-scenarios.json`, produced by this core
+/// (`LOMI_WRITE_DEVICE_SCENARIO=1` regenerates it): the same bytes in every compilation.
+#[test]
+fn shared_device_scenario_is_current() {
+    let random = hex(&(0..96u8).collect::<Vec<_>>());
+    let ids = json!({"accountId": ACC, "deviceId": DEV});
+    let with = |k: &str, v: &str| {
+        let mut a = ids.clone();
+        a[k] = json!(v);
+        a
+    };
+    let run = |op: &str, args: &Value, payload: &[u8]| call(op, args.clone(), payload);
+    let create_args = with("random", &random);
+    let created = run("device.create", &create_args, &[]).unwrap();
+    let (_, seeds) = create(&random);
+    let blob = format!("hex:{}", hex(&seeds));
+    let ok = |op: &str, args: Value, out: Vec<u8>| json!({"op": op, "args": args, "payload": blob, "expect": {"hex": hex(&out)}});
+    let reg = with("challenge", &"09".repeat(32));
+    let bad_reg = with("challenge", "09");
+    let zeros = with("random", &"00".repeat(96));
+    let mut steps = vec![
+        json!({"op": "device.create", "args": create_args, "expect": {"hex": hex(&created)}}),
+        ok(
+            "device.bundle",
+            ids.clone(),
+            run("device.bundle", &ids, &seeds).unwrap(),
+        ),
+        ok(
+            "device.signRegistration",
+            reg.clone(),
+            run("device.signRegistration", &reg, &seeds).unwrap(),
+        ),
+    ];
+    steps.push(
+        json!({"op": "device.signRegistration", "args": bad_reg, "payload": blob,
+        "expect": {"error": {"code": "badArgs"}}}),
+    );
+    steps.push(
+        json!({"op": "device.create", "args": zeros, "expect": {"error": {"code": "badArgs"}}}),
+    );
+    let want = json!({"name": "device-identity", "steps": steps});
+
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test-vectors/core-scenarios.json");
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let list = file["scenarios"].as_array_mut().unwrap();
+    let at = list
+        .iter()
+        .position(|s| s["name"] == "device-identity")
+        .unwrap();
+    if std::env::var_os("LOMI_WRITE_DEVICE_SCENARIO").is_some() {
+        list[at] = want;
+        std::fs::write(
+            &path,
+            format!("{}\n", serde_json::to_string_pretty(&file).unwrap()),
+        )
+        .unwrap();
+    } else {
+        assert_eq!(list[at], want, "regenerate: LOMI_WRITE_DEVICE_SCENARIO=1");
+    }
 }

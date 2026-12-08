@@ -326,6 +326,8 @@ export type LocalHostEvent =
       data: LocalWorkspaceOpenRequest;
       event: "workspace.open";
     };
+export type IdentityFingerprintHex = string;
+export type HostId = string;
 export type PairCheck = string;
 /**
  * Permission preset of one access direction. `Custom` is an explicit capability set.
@@ -335,7 +337,6 @@ export type PairMemberKind = ("desktop" | "mobile" | "web") | "host";
 export type DeviceDisplayName = string;
 export type PairSlot = number;
 export type PairId = string;
-export type IdentityFingerprintHex = string;
 export type LocalProjectName = string;
 export type RecentWorkspaceId = string;
 export type LocalRootPath = string;
@@ -523,7 +524,12 @@ export interface FileWatchAck {
   throughSeq: DecimalU64;
 }
 export interface PairStatus {
+  host?: PairHostIdentity | null;
   pair?: PairView | null;
+}
+export interface PairHostIdentity {
+  fingerprint: IdentityFingerprintHex;
+  hostId: HostId;
 }
 export interface PairView {
   awaitingConfirm: boolean;
