@@ -5,6 +5,8 @@ edition = "2021"
 publish = false
 [features]
 server-wasm = []
+# Deterministic `start_with`/`respond_with` for vectors and tests; never in a product build.
+test-vectors = []
 [lib]
 crate-type = ["rlib", "cdylib"]
 [dependencies]

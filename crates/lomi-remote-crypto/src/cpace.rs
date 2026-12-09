@@ -37,7 +37,8 @@ fn prepend_len(out: &mut Vec<u8>, data: &[u8]) {
 }
 
 fn lv_cat(parts: &[&[u8]]) -> Zeroizing<Vec<u8>> {
-    let mut out = Zeroizing::new(Vec::new());
+    // Sized up front: a reallocation would free an unwiped copy of the password or K.
+    let mut out = Zeroizing::new(Vec::with_capacity(parts.iter().map(|p| p.len() + 10).sum()));
     for part in parts {
         prepend_len(&mut out, part);
     }
@@ -53,8 +54,10 @@ pub fn generator_string(prs: &[u8], ci: &[u8], sid: &[u8]) -> Zeroizing<Vec<u8>>
 
 /// The password-dependent generator `g`.
 pub fn generator(prs: &[u8], ci: &[u8], sid: &[u8]) -> RistrettoPoint {
-    let hash = Sha512::digest(&generator_string(prs, ci, sid)[..]);
-    RistrettoPoint::from_uniform_bytes(&hash.into())
+    let hash = Zeroizing::new(<[u8; 64]>::from(Sha512::digest(
+        &generator_string(prs, ci, sid)[..],
+    )));
+    RistrettoPoint::from_uniform_bytes(&hash)
 }
 
 /// A scalar from 64 random bytes, reduced mod the group order.
@@ -89,9 +92,8 @@ pub fn isk(
     yb: &[u8],
     adb: &[u8],
 ) -> Zeroizing<[u8; 64]> {
-    let mut input = lv_cat(&[DSI_ISK, sid, k]);
-    input.extend_from_slice(&lv_cat(&[ya, ada]));
-    input.extend_from_slice(&lv_cat(&[yb, adb]));
+    // lv_cat(DSI_ISK, sid, K) ‖ lv_cat(Ya, ADa) ‖ lv_cat(Yb, ADb) is one lv_cat of all seven.
+    let input = lv_cat(&[DSI_ISK, sid, k, ya, ada, yb, adb]);
     Zeroizing::new(Sha512::digest(&input[..]).into())
 }
 

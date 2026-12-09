@@ -158,6 +158,7 @@ fn vectors() -> Value {
             );
             let viewer =
                 ViewerExchange::start_with(&pair_code, &account, sid, &viewer_scalar).unwrap();
+            let ya = *viewer.ya();
             let host = respond_with(
                 &pair_code,
                 &account,
@@ -191,8 +192,8 @@ fn vectors() -> Value {
             let g = cpace::generator(code.as_bytes(), &ci, &sid);
             let scalar = cpace::scalar_from_wide(&viewer_scalar);
             let k = cpace::scalar_mult_vfy(&scalar, &host.yb).unwrap();
-            let isk = cpace::isk(&sid, &k, viewer.ya(), b"", &host.yb, b"");
-            assert_eq!(cpace::message(&scalar, &g), *viewer.ya());
+            let isk = cpace::isk(&sid, &k, &ya, b"", &host.yb, b"");
+            assert_eq!(cpace::message(&scalar, &g), ya);
             json!({
                 "name": c.name,
                 "sharerKind": c.sharer,
@@ -209,7 +210,7 @@ fn vectors() -> Value {
                 "sharerDeviceFingerprint": sharer_device_fp.map(|f| hex(&f)),
                 "deviceFingerprint": hex(&device_fp),
                 "viewerHostFingerprint": viewer_host_fp.map(|f| hex(&f)),
-                "ya": hex(viewer.ya()),
+                "ya": hex(&ya),
                 "yb": hex(&host.yb),
                 "isk": hex(&isk[..]),
                 "hostConfirm": hex(&host.host_confirm),

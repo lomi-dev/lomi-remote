@@ -26,7 +26,7 @@ use curve25519_dalek::scalar::Scalar;
 pub use lomi_remote_protocol::{PairCode, PAIR_CODE_ALPHABET, PAIR_CODE_LEN};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// A SHA-256 key fingerprint (`identity.rs` `fingerprint()`); [`NONE`] when the key is absent.
 pub type Fingerprint = [u8; 32];
@@ -179,24 +179,33 @@ impl ViewerExchange {
     /// Fresh `sid` and scalar from the OS CSPRNG. `account_id` is the 16 raw UUID bytes.
     pub fn start(code: &PairCode, account_id: &[u8; 16]) -> Result<Self> {
         let wide = Zeroizing::new(random::<64>()?);
-        Self::start_with(code, account_id, random::<SID_LEN>()?, &wide)
+        Ok(Self::new(code, account_id, random::<SID_LEN>()?, &wide))
+    }
+
+    fn new(
+        code: &PairCode,
+        account_id: &[u8; 16],
+        sid: [u8; SID_LEN],
+        scalar64: &[u8; 64],
+    ) -> Self {
+        let scalar = cpace::scalar_from_wide(scalar64);
+        let g = cpace::generator(code.as_str().as_bytes(), &channel_id(account_id), &sid);
+        Self {
+            sid,
+            ya: cpace::message(&scalar, &g),
+            scalar,
+        }
     }
 
     /// [`start`](Self::start) with given `sid` and scalar bytes, for vectors only.
-    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-vectors"))]
     pub fn start_with(
         code: &PairCode,
         account_id: &[u8; 16],
         sid: [u8; SID_LEN],
         scalar64: &[u8; 64],
     ) -> Result<Self> {
-        let scalar = cpace::scalar_from_wide(scalar64);
-        let g = cpace::generator(code.as_str().as_bytes(), &channel_id(account_id), &sid);
-        Ok(Self {
-            sid,
-            ya: cpace::message(&scalar, &g),
-            scalar,
-        })
+        Ok(Self::new(code, account_id, sid, scalar64))
     }
 
     pub fn sid(&self) -> &[u8; SID_LEN] {
@@ -210,9 +219,10 @@ impl ViewerExchange {
     /// On `pair.created`: checks `Yb`, derives `ISK`, verifies `host_confirm` in constant time and
     /// returns the `deviceConfirm` to send. Any failure is [`CODE_MISMATCH`]. Fingerprints:
     /// `host_fp` and `sharer_device_fp` as delivered, `device_fp` and `viewer_host_fp` are own.
+    /// Consumes the exchange: one `pair.created` per exchange is one guess, never more.
     #[allow(clippy::too_many_arguments)]
     pub fn finish(
-        &self,
+        self,
         yb: &[u8],
         host_confirm: &[u8],
         host_fp: &Fingerprint,
@@ -249,6 +259,14 @@ pub struct HostResponse {
     pub expected_device_confirm: [u8; 32],
 }
 
+impl Drop for HostResponse {
+    fn drop(&mut self) {
+        self.yb.zeroize();
+        self.host_confirm.zeroize();
+        self.expected_device_confirm.zeroize();
+    }
+}
+
 impl std::fmt::Debug for HostResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("HostResponse([REDACTED])")
@@ -271,7 +289,7 @@ pub fn respond(
     pair_id: &[u8; 16],
 ) -> Result<HostResponse> {
     let wide = Zeroizing::new(random::<64>()?);
-    respond_with(
+    respond_inner(
         code,
         account_id,
         sid,
@@ -286,9 +304,36 @@ pub fn respond(
 }
 
 /// [`respond`] with given scalar bytes, for vectors only.
-#[doc(hidden)]
+#[cfg(any(test, feature = "test-vectors"))]
 #[allow(clippy::too_many_arguments)]
 pub fn respond_with(
+    code: &PairCode,
+    account_id: &[u8; 16],
+    sid: &[u8],
+    ya: &[u8],
+    host_fp: &Fingerprint,
+    sharer_device_fp: &Fingerprint,
+    device_fp: &Fingerprint,
+    viewer_host_fp: &Fingerprint,
+    pair_id: &[u8; 16],
+    scalar64: &[u8; 64],
+) -> Result<HostResponse> {
+    respond_inner(
+        code,
+        account_id,
+        sid,
+        ya,
+        host_fp,
+        sharer_device_fp,
+        device_fp,
+        viewer_host_fp,
+        pair_id,
+        scalar64,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn respond_inner(
     code: &PairCode,
     account_id: &[u8; 16],
     sid: &[u8],
@@ -396,14 +441,25 @@ mod tests {
     }
 
     struct Run {
-        viewer: ViewerExchange,
+        code: PairCode,
+        sid: [u8; SID_LEN],
+        wide: [u8; 64],
         host: HostResponse,
+    }
+
+    impl Run {
+        /// The same viewer exchange again (`finish` consumes it).
+        fn viewer(&self) -> ViewerExchange {
+            ViewerExchange::start_with(&self.code, &ACCOUNT, self.sid, &self.wide).unwrap()
+        }
     }
 
     /// One exchange of the viewer with `view_code` and a Host typed `host_code`; the Host uses
     /// the fingerprints 1..4 (host, sharer device, device, viewer host) and `PAIR_ID`.
     fn run(view_code: &str, host_code: &str) -> Run {
-        let viewer = ViewerExchange::start(&parse_code(view_code).unwrap(), &ACCOUNT).unwrap();
+        let code = parse_code(view_code).unwrap();
+        let (sid, wide) = (random::<SID_LEN>().unwrap(), random::<64>().unwrap());
+        let viewer = ViewerExchange::start_with(&code, &ACCOUNT, sid, &wide).unwrap();
         let host = respond(
             &parse_code(host_code).unwrap(),
             &ACCOUNT,
@@ -416,11 +472,16 @@ mod tests {
             &PAIR_ID,
         )
         .unwrap();
-        Run { viewer, host }
+        Run {
+            code,
+            sid,
+            wide,
+            host,
+        }
     }
 
     fn finish(r: &Run, vfp: [Fingerprint; 4], pair_id: &[u8; 16]) -> Result<[u8; 32]> {
-        r.viewer.finish(
+        r.viewer().finish(
             &r.host.yb,
             &r.host.host_confirm,
             &vfp[0],
@@ -479,9 +540,9 @@ mod tests {
         let code = parse_code("K7Q4M2XD").unwrap();
         let other = ViewerExchange::start(&code, &ACCOUNT).unwrap();
         for (sid, ya, account) in [
-            (&other.sid()[..], &r.viewer.ya()[..], ACCOUNT),
-            (&r.viewer.sid()[..], &other.ya()[..], ACCOUNT),
-            (&r.viewer.sid()[..], &r.viewer.ya()[..], [8; 16]),
+            (&other.sid()[..], &r.viewer().ya()[..], ACCOUNT),
+            (&r.viewer().sid()[..], &other.ya()[..], ACCOUNT),
+            (&r.viewer().sid()[..], &r.viewer().ya()[..], [8; 16]),
         ] {
             let h = respond(
                 &code,
@@ -495,7 +556,7 @@ mod tests {
                 &PAIR_ID,
             );
             if let Ok(h) = h {
-                let out = r.viewer.finish(
+                let out = r.viewer().finish(
                     &h.yb,
                     &h.host_confirm,
                     &fp(1),
@@ -513,13 +574,13 @@ mod tests {
     fn viewer_rejects_swapped_or_malformed_points() {
         let r = run("K7Q4M2XD", "K7Q4M2XD");
         let f = |yb: &[u8], hc: &[u8]| {
-            r.viewer
+            r.viewer()
                 .finish(yb, hc, &fp(1), &fp(2), &fp(3), &fp(4), &PAIR_ID)
         };
         let hc = &r.host.host_confirm;
         // Ya in place of Yb, identity, undecodable, wrong lengths.
         for yb in [
-            &r.viewer.ya()[..],
+            &r.viewer().ya()[..],
             &[0u8; 32],
             &[0xff; 32],
             &r.host.yb[..31],
@@ -578,7 +639,7 @@ mod tests {
     #[test]
     fn secrets_are_redacted_in_debug() {
         let r = run("K7Q4M2XD", "K7Q4M2XD");
-        assert_eq!(format!("{:?}", r.viewer), "ViewerExchange([REDACTED])");
+        assert_eq!(format!("{:?}", r.viewer()), "ViewerExchange([REDACTED])");
         assert_eq!(format!("{:?}", r.host), "HostResponse([REDACTED])");
     }
 

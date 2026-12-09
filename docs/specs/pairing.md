@@ -296,7 +296,10 @@ when the viewer verifies `hostConfirm`. One code allows **3 exchanges** (D22):
    code." The server also refuses a 4th exchange.
 
 A malicious server therefore gets at most 3 online guesses per code
-(probability 3·2^-40). The limit of 10 new codes per hour per account stays.
+(probability 3·2^-40) against the viewer, which enforces the limit itself
+(`ViewerExchange::finish` consumes the exchange). Against the sharer's Host each
+guess costs one typing of the code by its owner; repeated "The code did not
+match" with a code typed correctly is a sign of an attack. The limit of 10 new codes per hour per account stays.
 
 ## 6. Presets and capabilities
 
