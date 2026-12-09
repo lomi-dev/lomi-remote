@@ -2,7 +2,30 @@
 
 use crate::types::*;
 
-pub(crate) use lomi_fs_policy::{is_hfs_dotgit, is_private_staging_name};
+pub(crate) use lomi_fs_policy::{is_denied_name, is_hfs_dotgit, is_private_staging_name};
+
+thread_local! {
+    static HIDE_SECRETS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with secret/hidden names (`lomi_fs_policy::is_denied_name`) treated as absent by the
+/// `FileRoot` calls it makes on this thread. The flag belongs to the call, not to the shared
+/// root, so callers with different access can use the same `FileRoot` at the same time.
+pub fn hiding_secrets<R>(hide: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            HIDE_SECRETS.with(|h| h.set(self.0));
+        }
+    }
+    let _restore = Restore(HIDE_SECRETS.with(|h| h.replace(hide)));
+    f()
+}
+
+/// True when the current call hides `name` (see [`hiding_secrets`]).
+pub(crate) fn hidden_name(name: &[u8]) -> bool {
+    HIDE_SECRETS.with(std::cell::Cell::get) && is_denied_name(name)
+}
 
 pub(crate) fn mint() -> EntryRef {
     EntryRef::from_bytes(*uuid::Uuid::new_v4().as_bytes())

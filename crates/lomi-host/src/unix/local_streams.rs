@@ -258,6 +258,7 @@ struct Watch {
     context: WorkspaceContext,
     id: SubscriptionId,
     hint: u64,
+    hide: bool,
 }
 
 #[derive(Default)]
@@ -286,6 +287,7 @@ impl Streams {
         coordinator: &Coordinator,
         params: &FilesWatchParams,
         operation: &Operation<'_>,
+        hide: bool,
     ) -> Result<RpcResult, RemoteError> {
         self.watch = None;
         let hint = coordinator.owner.projection_hint().unwrap_or(0);
@@ -308,7 +310,7 @@ impl Streams {
             &project.local_root,
         )?;
         let (inner, result) =
-            RemoteWatch::open(files, params, self.watch_generation, Instant::now())?;
+            RemoteWatch::open(files, params, self.watch_generation, Instant::now(), hide)?;
         operation
             .check()
             .map_err(|_| fault(ErrorCode::DeadlineExceeded))?;
@@ -317,6 +319,7 @@ impl Streams {
             context: params.context.clone(),
             id: result.subscription_id.clone(),
             hint,
+            hide,
         });
         Ok(RpcResult::FilesWatch(result))
     }
@@ -373,7 +376,7 @@ impl Streams {
         }
         watch
             .inner
-            .poll(Instant::now())
+            .poll(Instant::now(), watch.hide)
             .map(LocalStreamEvent::Files)
     }
 

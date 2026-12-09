@@ -3203,3 +3203,92 @@ fn cli_usage_serves_a_read_level_device_without_credentials() {
     assert_eq!(reports[0]["status"], "unsupported");
     assert_eq!(reports[0]["windows"], json!([]));
 }
+
+#[test]
+fn secret_files_exist_only_for_a_full_viewer_and_follow_access_changes() {
+    let mut fx = Fx::new(false);
+    fs::write(fx.root.join(".env"), b"TOKEN=1").unwrap();
+    fs::create_dir(fx.root.join(".git")).unwrap();
+    fs::write(fx.root.join(".git").join("config"), b"url = x").unwrap();
+    let mut rig = fx.controller();
+    let env = entry_named(&mut rig, &fx, ".env");
+    let git = entry_named(&mut rig, &fx, ".git");
+    let ctx = ctx_of(&fx);
+    let list = |rig: &mut Rig, parent: &Value| {
+        rig.request(
+            0,
+            &op_id(),
+            None,
+            json!({"method": "files.list", "params": {
+                "context": ctx, "parentEntryId": parent, "cursor": null, "limit": 50}}),
+        )
+    };
+    let stat = rig.request(
+        0,
+        "stat",
+        None,
+        json!({"method": "files.stat", "params": {
+            "context": ctx, "entryId": root_id(&fx), "fileRevision": null}}),
+    );
+    let revision = result_of(&stat)["fileRevision"].clone();
+    let create = |name: &str| {
+        json!({"method": "files.create", "params": {
+            "mutation": {"operationId": op_id(), "context": ctx},
+            "parentEntryId": root_id(&fx), "parentRevision": revision,
+            "name": name, "destination": "absent"}})
+    };
+    let names = |answer: &Value| -> Vec<String> {
+        result_of(answer)["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["displayName"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // full: nothing is hidden
+    let seen = names(&list(&mut rig, &json!(root_id(&fx))));
+    assert!(seen.contains(&".env".to_owned()) && seen.contains(&".git".to_owned()));
+    let read = rig.request(0, &op_id(), None, read_call(&fx, &env, 64));
+    assert_eq!(rig.payload(&read), b"TOKEN=1");
+    assert_eq!(list(&mut rig, &git["entryId"])["type"], "result");
+
+    // work and view (the one pair access moves under the open tunnel): the entries are gone,
+    // by id too, and a secret name cannot be made
+    for preset in [AccessPreset::Work, AccessPreset::View] {
+        fx.set_access(Some(preset));
+        let seen = names(&list(&mut rig, &json!(root_id(&fx))));
+        assert!(seen.contains(&"hello.txt".to_owned()), "{preset:?}");
+        assert!(!seen.contains(&".env".to_owned()), "{preset:?}");
+        assert!(!seen.contains(&".git".to_owned()), "{preset:?}");
+        let read = rig.request(0, &op_id(), None, read_call(&fx, &env, 64));
+        assert_eq!(error_code(&read), "RESOURCE_NOT_FOUND", "{preset:?} {read}");
+        let inside = list(&mut rig, &git["entryId"]);
+        assert_eq!(
+            error_code(&inside),
+            "RESOURCE_NOT_FOUND",
+            "{preset:?} {inside}"
+        );
+        let stat = rig.request(
+            0,
+            &op_id(),
+            None,
+            json!({"method": "files.stat", "params": {
+                "context": ctx, "entryId": env["entryId"], "fileRevision": null}}),
+        );
+        assert_eq!(error_code(&stat), "RESOURCE_NOT_FOUND", "{preset:?} {stat}");
+    }
+    fx.set_access(Some(AccessPreset::Work));
+    let made = rig.request(0, &op_id(), None, create(".env.local"));
+    assert_eq!(error_code(&made), "PROTECTED_PATH", "{made}");
+    assert!(!fx.root.join(".env.local").exists());
+    assert_eq!(
+        rig.request(0, &op_id(), None, create("made.txt"))["type"],
+        "result"
+    );
+
+    // back at full the same ids read again
+    fx.set_access(Some(AccessPreset::Full));
+    let read = rig.request(0, &op_id(), None, read_call(&fx, &env, 64));
+    assert_eq!(rig.payload(&read), b"TOKEN=1");
+}

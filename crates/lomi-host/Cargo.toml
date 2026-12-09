@@ -17,6 +17,7 @@ lomi-terminal = { path = "../lomi-terminal" }
 lomi-remote-protocol = { path = "../lomi-remote-protocol" }
 lomi-remote-crypto = { path = "../lomi-remote-crypto" }
 lomi-files = { path = "../lomi-files" }
+lomi-fs-policy = { path = "../lomi-fs-policy" }
 lomi-native-files = { path = "../lomi-native-files" }
 lomi-native-project-files = { path = "../lomi-native-project-files" }
 lomi-native-git = { path = "../lomi-native-git" }

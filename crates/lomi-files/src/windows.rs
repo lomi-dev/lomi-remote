@@ -14,7 +14,7 @@
 //! per-entry generation, bumped by every mutation made through this engine,
 //! is therefore part of every revision token.
 
-use crate::common::{classify, is_private_staging_name, mint};
+use crate::common::{classify, hidden_name, is_private_staging_name, mint};
 use crate::types::*;
 use crate::{
     GitFilePrecondition, GitFinalTarget, GitPublication, GitPublishOutcome, GitPullFile,
@@ -2004,6 +2004,9 @@ impl FileRoot {
     /// Descendants are reopened relative to the pinned root without following
     /// reparse points; the resulting handle is validated against its identity.
     pub fn watch_directory(&self, entry: EntryRef) -> Result<DirectoryWatch> {
+        if self.entry_has_hidden_name(entry)? {
+            return Err(Error::NotFound);
+        }
         let (directory, info) = self.open_dir(entry)?;
         let handle = self.open_dir_for_watch(entry, info.ident)?;
         let watch = DirectoryWatch {
@@ -2209,11 +2212,16 @@ impl FileRoot {
         Ok(chain)
     }
 
+    /// True when the chain passes through a name the current call hides.
+    fn entry_has_hidden_name(&self, entry: EntryRef) -> Result<bool> {
+        Ok(self.chain(entry)?.iter().any(|(name, _)| hidden_name(name)))
+    }
+
     fn entry_has_private_staging_name(&self, entry: EntryRef) -> Result<bool> {
         Ok(self
             .chain(entry)?
             .iter()
-            .any(|(name, _)| is_private_staging_name(name)))
+            .any(|(name, _)| is_private_staging_name(name) || hidden_name(name)))
     }
 
     fn node(&self, entry: EntryRef) -> Result<(Option<EntryRef>, Vec<u8>, Ident)> {
@@ -2399,7 +2407,9 @@ impl FileRoot {
         let mut names: Vec<Vec<u8>> = read_dir_names(dir.as_raw_handle())?
             .into_iter()
             .filter(|n| {
-                !is_private_staging_name(n) && std::str::from_utf8(n).is_ok_and(valid_component)
+                !is_private_staging_name(n)
+                    && !hidden_name(n)
+                    && std::str::from_utf8(n).is_ok_and(valid_component)
             })
             .collect();
         names.sort();
@@ -4636,7 +4646,7 @@ impl FileRoot {
             };
             names.sort();
             for name in names {
-                if !std::str::from_utf8(&name).is_ok_and(valid_component) {
+                if !std::str::from_utf8(&name).is_ok_and(valid_component) || hidden_name(&name) {
                     continue;
                 }
                 if is_private_staging_name(&name) {
@@ -4706,6 +4716,9 @@ impl FileRoot {
         parent: EntryRef,
         parent_revision: &str,
     ) -> Result<(OwnedHandle, Info)> {
+        if self.entry_has_hidden_name(parent)? {
+            return Err(Error::NotFound);
+        }
         if self.entry_has_private_staging_name(parent)? {
             return Err(Error::Protected);
         }
@@ -4718,7 +4731,7 @@ impl FileRoot {
     }
 
     fn validate_new_name(name: &[u8]) -> Result<Vec<u16>> {
-        if is_git_name(name) || is_private_staging_name(name) {
+        if is_git_name(name) || is_private_staging_name(name) || hidden_name(name) {
             return Err(Error::Protected);
         }
         component(name)
@@ -4873,6 +4886,9 @@ impl FileRoot {
         if entry == self.root_entry {
             return Err(Error::Protected);
         }
+        if self.entry_has_hidden_name(entry)? {
+            return Err(Error::NotFound);
+        }
         let (node_parent, name, recorded) = self.node(entry)?;
         if node_parent != Some(parent) {
             return Err(Error::Changed);
@@ -4953,6 +4969,9 @@ impl FileRoot {
         let target = Self::validate_new_name(name)?;
         if entry == self.root_entry {
             return Err(Error::Protected);
+        }
+        if self.entry_has_hidden_name(entry)? {
+            return Err(Error::NotFound);
         }
         let (node_parent, old_name, recorded) = self.node(entry)?;
         if node_parent != Some(source_parent) {

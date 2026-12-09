@@ -52,6 +52,8 @@ pub(super) struct ConnectionState {
     schedule: VecDeque<String>,
     /// What a tunnel device may do in its workspace; `None` for the local owner connection.
     rights: Option<CapabilitySet>,
+    /// A tunnel device whose access is not `full` sees no secret or hidden file names.
+    hide_secrets: bool,
     /// `host.events`: pairing changes and open requests for this owner connection.
     host_events: Option<std::sync::mpsc::Receiver<lomi_remote_protocol::LocalHostEvent>>,
 }
@@ -227,6 +229,7 @@ impl ConnectionState {
             leases: HashMap::new(),
             schedule: VecDeque::new(),
             rights: None,
+            hide_secrets: false,
             host_events: None,
         })
     }
@@ -236,9 +239,11 @@ impl ConnectionState {
         coordinator: Arc<Coordinator>,
         actor: ConsumerAuthorizationId,
         rights: CapabilitySet,
+        hide_secrets: bool,
     ) -> Self {
         Self {
             rights: Some(rights),
+            hide_secrets,
             host_events: None,
             coordinator,
             connection: AuthenticatedConnection::new(actor),
@@ -810,14 +815,14 @@ fn execute(
                 context.workspace_epoch,
                 &project.local_root,
             )?;
-            let result = super::remote_files::execute_read(&files, &call)?;
+            let result = super::remote_files::execute_read(&files, &call, connection.hide_secrets)?;
             before_deadline(operation)?;
             Ok(result)
         }
         RpcCall::FilesWatch(params) => {
             connection
                 .streams
-                .watch_files(coordinator, &params, operation)
+                .watch_files(coordinator, &params, operation, connection.hide_secrets)
         }
         call @ (RpcCall::GitRepositories(_)
         | RpcCall::GitStatus(_)
@@ -833,9 +838,13 @@ fn execute(
                 _ => unreachable!("closed Git read branch"),
             };
             let project = project(coordinator, context, operation)?;
-            coordinator
-                .git_reads
-                .read_local(context.clone(), project.local_root, call, operation)
+            coordinator.git_reads.read_local(
+                context.clone(),
+                project.local_root,
+                call,
+                operation,
+                connection.hide_secrets,
+            )
         }
         RpcCall::TerminalAttach(params) => connection
             .attach(params.terminal, operation)
@@ -1087,7 +1096,9 @@ fn execute(
                 | RpcCall::FilesRemove(_)
         ) =>
         {
-            mutate_files(coordinator, connection, call, operation)
+            lomi_files::hiding_secrets(connection.hide_secrets, || {
+                mutate_files(coordinator, connection, call, operation)
+            })
         }
         call if matches!(
             call,

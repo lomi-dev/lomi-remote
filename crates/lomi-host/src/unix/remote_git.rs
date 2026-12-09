@@ -102,6 +102,7 @@ impl Reads {
         path: PathBuf,
         call: RpcCall,
         deadline: Instant,
+        hide_secrets: bool,
     ) -> Result<Read, RemoteError> {
         if read_context(&call) != Some(&context) {
             return Err(fault(ErrorCode::InvalidArgument));
@@ -109,7 +110,12 @@ impl Reads {
         let roots = self.roots.clone();
         self.spawn(deadline, move |control| {
             let service = roots.get(&context, &path)?;
-            execute(&service, call, &control)
+            let result = execute(&service, call, &control)?;
+            Ok(if hide_secrets {
+                hide_denied(result)
+            } else {
+                result
+            })
         })
     }
 
@@ -122,8 +128,9 @@ impl Reads {
         path: PathBuf,
         call: RpcCall,
         operation: &super::owner_domain::Operation<'_>,
+        hide_secrets: bool,
     ) -> Result<RpcResult, RemoteError> {
-        let mut read = self.start(context, path, call, operation.deadline())?;
+        let mut read = self.start(context, path, call, operation.deadline(), hide_secrets)?;
         loop {
             operation
                 .check()
@@ -258,6 +265,36 @@ fn execute(
     .map_err(map_error)
 }
 
+fn denied(display_name: &str) -> bool {
+    display_name
+        .split('/')
+        .any(|part| lomi_fs_policy::is_denied_name(part.as_bytes()))
+}
+
+/// Drops status/diff/show files with a secret path component. The DTOs carry only the
+/// current path (renames are not tracked), so there is no old path to check. `truncated`
+/// and cursors are kept as the Git service produced them: they carry no per-file data.
+fn hide_denied(result: RpcResult) -> RpcResult {
+    fn diff(d: &mut lomi_remote_protocol::rpc::GitDiffResult) {
+        d.files.0.retain(|f| !denied(f.display_name.as_str()));
+    }
+    match result {
+        RpcResult::GitStatus(mut s) => {
+            s.entries.0.retain(|e| !denied(e.display_name.as_str()));
+            RpcResult::GitStatus(s)
+        }
+        RpcResult::GitDiff(mut d) => {
+            diff(&mut d);
+            RpcResult::GitDiff(d)
+        }
+        RpcResult::GitShow(mut s) => {
+            diff(&mut s.diff);
+            RpcResult::GitShow(s)
+        }
+        other => other,
+    }
+}
+
 fn fault(code: ErrorCode) -> RemoteError {
     RemoteError::new(code, false, Effect::None, ErrorDetails::empty(), None)
         .expect("static Git error")
@@ -294,4 +331,80 @@ fn map_error(error: GitServiceError) -> RemoteError {
         GitServiceError::ExecutorUnavailable => ErrorCode::UnsupportedCapability,
         GitServiceError::ExecutorFailed => ErrorCode::HostBusy,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn file(path: &str) -> serde_json::Value {
+        json!({"entryId": lomi_remote_protocol::EntryId::from_bytes([1; 16]).unwrap(),
+            "displayName": path, "binary": false, "truncated": false,
+            "hunks": [{"oldStart": "1", "newStart": "1",
+                "lines": [{"kind": "added", "text": "SECRET=1"}]}]})
+    }
+
+    fn entry(path: &str) -> serde_json::Value {
+        json!({"entryId": lomi_remote_protocol::EntryId::from_bytes([1; 16]).unwrap(),
+            "pathId": "abc", "displayName": path, "index": "unchanged",
+            "worktree": "untracked", "fileRevision": "r"})
+    }
+
+    const PATHS: [&str; 6] = [
+        ".env",
+        "a/.ssh/config",
+        "server.pem",
+        "env.txt",
+        "src/main.rs",
+        "a/b.txt",
+    ];
+
+    fn names(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(|p| (*p).to_owned()).collect()
+    }
+
+    #[test]
+    fn hide_denied_drops_secret_paths_from_status_diff_and_show() {
+        let diff = json!({"stateToken": "t", "nextCursor": null, "truncated": false,
+            "files": PATHS.iter().map(|p| file(p)).collect::<Vec<_>>()});
+        let status = json!({"stateToken": "t", "head": "h", "index": "i", "nextCursor": null,
+            "truncated": false, "entries": PATHS.iter().map(|p| entry(p)).collect::<Vec<_>>()});
+        let show = json!({"commit": {"objectId": "abc", "subject": "s", "author": "a",
+            "timestampSeconds": "1"}, "diff": diff});
+        let kept = names(&["env.txt", "src/main.rs", "a/b.txt"]);
+
+        let RpcResult::GitStatus(s) = hide_denied(RpcResult::GitStatus(
+            serde_json::from_value(status).unwrap(),
+        )) else {
+            panic!()
+        };
+        assert_eq!(
+            s.entries
+                .0
+                .iter()
+                .map(|e| e.display_name.as_str().to_owned())
+                .collect::<Vec<_>>(),
+            kept
+        );
+        let RpcResult::GitDiff(d) =
+            hide_denied(RpcResult::GitDiff(serde_json::from_value(diff).unwrap()))
+        else {
+            panic!()
+        };
+        assert_eq!(
+            d.files
+                .0
+                .iter()
+                .map(|f| f.display_name.as_str().to_owned())
+                .collect::<Vec<_>>(),
+            kept
+        );
+        let RpcResult::GitShow(w) =
+            hide_denied(RpcResult::GitShow(serde_json::from_value(show).unwrap()))
+        else {
+            panic!()
+        };
+        assert_eq!(w.diff.files.0.len(), 3);
+    }
 }
