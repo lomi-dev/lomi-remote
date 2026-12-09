@@ -4,8 +4,8 @@
 //! the access. Unknown and unshared workspaces are indistinguishable.
 use lomi_host_store::{PairState, ProjectRecord};
 use lomi_remote_protocol::{
-    Capability, CapabilitySet, ChatPermissions, ErrorCode, Method, MethodRights, PairAccess,
-    RpcCall, WorkspaceId, ipc::ChatLevel, tunnel::OpenParams,
+    AccessPreset, Capability, CapabilitySet, ChatPermissions, ErrorCode, Method, MethodRights,
+    PairAccess, RpcCall, WorkspaceId, ipc::ChatLevel, tunnel::OpenParams,
 };
 use std::collections::BTreeSet;
 
@@ -49,6 +49,13 @@ impl DeviceAccess {
         self.access
             .as_ref()
             .map_or(ChatLevel::Off, PairAccess::chat_level)
+    }
+    /// Only a `full` viewer sees secret and hidden files (`.git`, `.env*`, keys); every other
+    /// access, and none at all, does not. Evaluated per call, so a downgrade applies at once.
+    pub(super) fn hides_secrets(&self) -> bool {
+        self.access
+            .as_ref()
+            .is_none_or(|access| access.kind() != AccessPreset::Full)
     }
     /// What this device may do in `workspace`.
     pub(super) fn capabilities(&self, workspace: &WorkspaceId) -> Option<CapabilitySet> {
@@ -298,6 +305,26 @@ mod tests {
         } else {
             Target::message(a, m)
         }
+    }
+
+    /// Secrets are hidden from every access but `full`, including a custom set that holds all
+    /// the capabilities of `full`, and from a device without access.
+    #[test]
+    fn only_full_sees_secret_files() {
+        for preset in PRESETS {
+            assert_eq!(
+                device(Some(preset)).hides_secrets(),
+                preset != AccessPreset::Full,
+                "{preset:?}"
+            );
+        }
+        assert!(device(None).hides_secrets());
+        let all = AccessPreset::Full.capabilities().unwrap();
+        let custom = DeviceAccess::new(
+            Some(PairAccess::custom(all).unwrap()),
+            BTreeSet::from([ws(A)]),
+        );
+        assert!(custom.hides_secrets());
     }
 
     /// Every preset against every catalog method: allowed exactly when the manifest's

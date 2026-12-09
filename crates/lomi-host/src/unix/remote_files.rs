@@ -216,16 +216,18 @@ fn revision(token: &Option<FileRevision>) -> Option<&str> {
 pub(super) fn read_file(
     files: &FileRoot,
     p: &FilesReadParams,
+    hide_secrets: bool,
 ) -> Result<(FilesReadResult, Vec<u8>), RemoteError> {
     let root = files.root_entry();
-    let read = files
-        .read(
+    let read = engine::hiding_secrets(hide_secrets, || {
+        files.read(
             entry(&p.entry_id),
             revision(&p.file_revision),
             p.offset.0,
             u32::from(p.max_bytes) as usize,
         )
-        .map_err(map_error)?;
+    })
+    .map_err(map_error)?;
     Ok((
         FilesReadResult {
             metadata: metadata(&read.meta, root)?,
@@ -251,33 +253,39 @@ pub(super) fn read_file(
 }
 
 /// Runs one read-only Explorer call (except `files.read`) against the pinned root.
-pub(super) fn execute_read(files: &FileRoot, call: &RpcCall) -> Result<RpcResult, RemoteError> {
-    let root = files.root_entry();
-    match call {
-        RpcCall::FilesList(p) => files
-            .list(
-                entry(&p.parent_entry_id),
-                cursor(&p.cursor)?.as_deref(),
-                u32::from(p.limit) as usize,
-            )
-            .map_err(map_error)
-            .and_then(|found| page(found, root))
-            .map(RpcResult::FilesList),
-        RpcCall::FilesSearchNames(p) => files
-            .search_names(
-                entry(&p.parent_entry_id),
-                p.query.as_str(),
-                cursor(&p.cursor)?.as_deref(),
-                u32::from(p.limit) as usize,
-            )
-            .map_err(map_error)
-            .and_then(|found| page(found, root))
-            .map(RpcResult::FilesSearchNames),
-        RpcCall::FilesStat(p) => files
-            .stat(entry(&p.entry_id), revision(&p.file_revision))
-            .map_err(map_error)
-            .and_then(|m| metadata(&m, root))
-            .map(RpcResult::FilesStat),
-        _ => Err(fault(ErrorCode::UnsupportedCapability)),
-    }
+pub(super) fn execute_read(
+    files: &FileRoot,
+    call: &RpcCall,
+    hide_secrets: bool,
+) -> Result<RpcResult, RemoteError> {
+    engine::hiding_secrets(hide_secrets, || {
+        let root = files.root_entry();
+        match call {
+            RpcCall::FilesList(p) => files
+                .list(
+                    entry(&p.parent_entry_id),
+                    cursor(&p.cursor)?.as_deref(),
+                    u32::from(p.limit) as usize,
+                )
+                .map_err(map_error)
+                .and_then(|found| page(found, root))
+                .map(RpcResult::FilesList),
+            RpcCall::FilesSearchNames(p) => files
+                .search_names(
+                    entry(&p.parent_entry_id),
+                    p.query.as_str(),
+                    cursor(&p.cursor)?.as_deref(),
+                    u32::from(p.limit) as usize,
+                )
+                .map_err(map_error)
+                .and_then(|found| page(found, root))
+                .map(RpcResult::FilesSearchNames),
+            RpcCall::FilesStat(p) => files
+                .stat(entry(&p.entry_id), revision(&p.file_revision))
+                .map_err(map_error)
+                .and_then(|m| metadata(&m, root))
+                .map(RpcResult::FilesStat),
+            _ => Err(fault(ErrorCode::UnsupportedCapability)),
+        }
+    })
 }

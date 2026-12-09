@@ -117,13 +117,55 @@ pub fn is_hfs_dotgit(name: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(name) else {
         return false;
     };
-    let ignorable = |c: char| {
-        matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
-    };
+    let ignorable = |c: char| matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}');
     text.chars()
         .filter(|c| !ignorable(*c))
         .map(|c| c.to_ascii_lowercase())
         .eq(".git".chars())
+}
+
+/// True for names that hold secrets or tool credentials (`.git`, `.env*`, `.ssh`, key and
+/// certificate files, ...) and the private staging names. The comparison uses a full Unicode case
+/// fold because APFS/NTFS open `.\u{17f}sh` as `.ssh`, and also matches the HFS+ spellings of
+/// `.git`. A name that is not UTF-8 is matched through its lossy form (invalid bytes become
+/// U+FFFD), so it is denied exactly when its readable part matches.
+pub fn is_denied_name(name: &[u8]) -> bool {
+    if is_private_staging_name(name) || is_hfs_dotgit(name) {
+        return true;
+    }
+    let lower: String = String::from_utf8_lossy(name)
+        .chars()
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect();
+    lower.starts_with(".env")
+        || matches!(
+            lower.as_str(),
+            ".git"
+                | ".ssh"
+                | ".aws"
+                | ".azure"
+                | ".gnupg"
+                | ".codex"
+                | ".docker"
+                | ".kube"
+                // Desktop Agent control trust bits (YOLO, auto-start); see X2-5.
+                | "agent-control-preferences.json"
+                | ".netrc"
+                | ".npmrc"
+                | ".pypirc"
+                | ".pgpass"
+                | ".git-credentials"
+                | "credentials"
+                | "credentials.json"
+                | "id_rsa"
+                | "id_dsa"
+                | "id_ecdsa"
+                | "id_ed25519"
+        )
+        || [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"]
+            .iter()
+            .any(|suffix| lower.ends_with(suffix))
 }
 
 fn strip_ascii_case_insensitive_prefix<'a>(value: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
@@ -184,5 +226,38 @@ mod tests {
         assert!(!is_hfs_dotgit(b"git"));
         assert!(!is_hfs_dotgit(b".gi\xffit"));
         assert!(!is_hfs_dotgit(".g\u{e9}it".as_bytes()));
+    }
+
+    #[test]
+    fn denied_names_cover_secrets_and_spellings() {
+        let denied = |path: &str| path.split('/').any(|n| is_denied_name(n.as_bytes()));
+        for path in [
+            ".git",
+            ".GIT",
+            ".g\u{200c}it",
+            ".env",
+            ".env.local",
+            "server.pem",
+            "a/.ssh/config",
+            ".\u{17f}sh",
+            "server.\u{212a}ey",
+            "Agent-Control-Preferences.json",
+            ".lomi-native-7",
+        ] {
+            assert!(denied(path), "{path}");
+        }
+        for path in [
+            ".github",
+            ".gitignore",
+            "environment.ts",
+            "keyboard.rs",
+            "src/main.rs",
+            ".g\u{130}t",
+        ] {
+            assert!(!denied(path), "{path}");
+        }
+        // Not UTF-8: matched through the lossy form.
+        assert!(is_denied_name(b".env\xff"));
+        assert!(!is_denied_name(b"notes\xff"));
     }
 }

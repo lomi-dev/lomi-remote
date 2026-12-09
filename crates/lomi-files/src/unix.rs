@@ -2,7 +2,7 @@
 // portable implementation.
 #![allow(clippy::unnecessary_cast)]
 
-use crate::common::{classify, is_hfs_dotgit, is_private_staging_name, mint};
+use crate::common::{classify, hidden_name, is_hfs_dotgit, is_private_staging_name, mint};
 use crate::types::*;
 use crate::{
     GitFilePrecondition, GitFinalTarget, GitPublication, GitPublishOutcome, GitPullFile,
@@ -1564,6 +1564,9 @@ impl FileRoot {
     /// owns the inotify instance and pinned directory descriptor.
     #[cfg(target_os = "linux")]
     pub fn watch_directory(&self, entry: EntryRef) -> Result<DirectoryWatch> {
+        if self.entry_has_hidden_name(entry)? {
+            return Err(Error::NotFound);
+        }
         let (directory, st) = self.open_dir(entry)?;
         let identity = ident_fd(directory.as_raw_fd(), &st)?;
         let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
@@ -1655,6 +1658,9 @@ impl FileRoot {
     /// kqueue never has to resolve workspace paths after registration.
     #[cfg(target_os = "macos")]
     pub fn watch_directory(&self, entry: EntryRef) -> Result<DirectoryWatch> {
+        if self.entry_has_hidden_name(entry)? {
+            return Err(Error::NotFound);
+        }
         let (directory, st) = self.open_dir(entry)?;
         let identity = ident_fd(directory.as_raw_fd(), &st)?;
         let queue = unsafe { libc::kqueue() };
@@ -2109,11 +2115,16 @@ impl FileRoot {
         Ok(chain)
     }
 
+    /// True when the chain passes through a name the current call hides.
+    fn entry_has_hidden_name(&self, entry: EntryRef) -> Result<bool> {
+        Ok(self.chain(entry)?.iter().any(|(name, _)| hidden_name(name)))
+    }
+
     fn entry_has_private_staging_name(&self, entry: EntryRef) -> Result<bool> {
         Ok(self
             .chain(entry)?
             .iter()
-            .any(|(name, _)| is_private_staging_name(name)))
+            .any(|(name, _)| is_private_staging_name(name) || hidden_name(name)))
     }
 
     fn node(&self, entry: EntryRef) -> Result<(Option<EntryRef>, Vec<u8>, Ident)> {
@@ -2279,7 +2290,7 @@ impl FileRoot {
         let limit = limit.clamp(1, MAX_PAGE);
         let (fd, _) = self.open_dir(parent)?;
         let mut names = read_dir_names(&fd)?;
-        names.retain(|name| !is_private_staging_name(name));
+        names.retain(|name| !is_private_staging_name(name) && !hidden_name(name));
         names.sort();
         let start = match cursor {
             Some(cursor) => names.partition_point(|n| n.as_slice() <= cursor),
@@ -4379,7 +4390,7 @@ impl FileRoot {
             let mut names = read_dir_names(&fd)?;
             names.sort();
             for name in names {
-                if is_private_staging_name(&name) {
+                if is_private_staging_name(&name) || hidden_name(&name) {
                     continue;
                 }
                 visited += 1;
@@ -4446,6 +4457,9 @@ impl FileRoot {
         parent: EntryRef,
         parent_revision: &str,
     ) -> Result<(OwnedFd, libc::stat)> {
+        if self.entry_has_hidden_name(parent)? {
+            return Err(Error::NotFound);
+        }
         if self.entry_has_private_staging_name(parent)? {
             return Err(Error::Protected);
         }
@@ -4458,7 +4472,7 @@ impl FileRoot {
     }
 
     fn validate_new_name(name: &[u8]) -> Result<CString> {
-        if is_git_name(name) || is_private_staging_name(name) {
+        if is_git_name(name) || is_private_staging_name(name) || hidden_name(name) {
             return Err(Error::Protected);
         }
         cstring(name)
@@ -4584,6 +4598,9 @@ impl FileRoot {
         if entry == self.root_entry {
             return Err(Error::Protected);
         }
+        if self.entry_has_hidden_name(entry)? {
+            return Err(Error::NotFound);
+        }
         let (node_parent, name, _) = self.node(entry)?;
         if node_parent != Some(parent) {
             return Err(Error::Changed);
@@ -4679,6 +4696,9 @@ impl FileRoot {
         let target = Self::validate_new_name(name)?;
         if entry == self.root_entry {
             return Err(Error::Protected);
+        }
+        if self.entry_has_hidden_name(entry)? {
+            return Err(Error::NotFound);
         }
         let (node_parent, old_name, node_ident) = self.node(entry)?;
         if node_parent != Some(source_parent) {

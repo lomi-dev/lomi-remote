@@ -25,6 +25,7 @@ mod git;
 #[doc(hidden)]
 pub mod owner_git_metadata;
 mod types;
+pub use common::hiding_secrets;
 #[doc(hidden)]
 pub use desktop_git::{
     GitDesktopFilePublication, GitDesktopFileTarget, GitIgnorePublication, GitIgnoreTarget,

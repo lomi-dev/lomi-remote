@@ -75,15 +75,20 @@ fn fault(code: ErrorCode) -> RemoteError {
 
 type Row = (Vec<u8>, [u8; 16], u8, u64, String);
 
-fn observe(files: &FileRoot, directory: EntryRef) -> engine::Result<Observed> {
+fn observe(files: &FileRoot, directory: EntryRef, hide: bool) -> engine::Result<Observed> {
     // The directory's own revision covers its mtime/ctime, which every create,
     // delete and rename inside it advances: an entry that appears and vanishes
-    // between two polls still moves the fingerprint.
-    let directory_revision = files.stat(directory, None)?.revision;
+    // between two polls still moves the fingerprint. Hiding secrets leaves it out:
+    // a hidden child changes it too, and that must not be observable.
+    let directory_revision = if hide {
+        String::new()
+    } else {
+        files.stat(directory, None)?.revision
+    };
     let mut cursor: Option<Vec<u8>> = None;
     let mut rows: Vec<Row> = Vec::new();
     for _ in 0..MAX_PAGES {
-        let page = files.list(directory, cursor.as_deref(), PAGE)?;
+        let page = engine::hiding_secrets(hide, || files.list(directory, cursor.as_deref(), PAGE))?;
         if page.truncated && page.next.is_none() {
             // A truncated page without a continuation cursor cannot be
             // reconciled safely; don't fingerprint it as a complete listing.
@@ -141,13 +146,13 @@ impl RemoteWatch {
         params: &FilesWatchParams,
         generation: u64,
         now: Instant,
+        hide: bool,
     ) -> Result<(Self, FilesWatchResult), RemoteError> {
         let directory = EntryRef::from_bytes(params.entry_id.to_bytes());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        let watcher = files
-            .watch_directory(directory)
+        let watcher = engine::hiding_secrets(hide, || files.watch_directory(directory))
             .map_err(super::remote_files::map_error)?;
-        let fingerprint = match observe(&files, directory) {
+        let fingerprint = match observe(&files, directory, hide) {
             Ok(Observed::Fingerprint(fingerprint)) => fingerprint,
             Ok(Observed::Overflow) => return Err(fault(ErrorCode::HostBusy)),
             Err(error) => return Err(super::remote_files::map_error(error)),
@@ -214,7 +219,9 @@ impl RemoteWatch {
     }
 
     /// Returns the next frame to send, if any. Cheap when nothing is due.
-    pub(super) fn poll(&mut self, now: Instant) -> Option<FileWatchFrame> {
+    /// `hide`: the viewer may not see secret names, judged by its access now. Their native events
+    /// are then ignored; a visible change still shows in the next fingerprint.
+    pub(super) fn poll(&mut self, now: Instant, hide: bool) -> Option<FileWatchFrame> {
         if self.finished || self.seq - self.acked >= MAX_UNACKED {
             return None;
         }
@@ -236,10 +243,16 @@ impl RemoteWatch {
                     // Re-arm child watches after create/replace events. Install
                     // the new watcher before dropping the old one so a change
                     // cannot fall into an unwatched gap.
-                    match self.files.watch_directory(self.directory) {
+                    match engine::hiding_secrets(hide, || {
+                        self.files.watch_directory(self.directory)
+                    }) {
                         Ok(watcher) => self.watcher = Some(watcher),
                         Err(_) => {
-                            let reason = if self.files.stat(self.directory, None).is_ok() {
+                            let reason = if engine::hiding_secrets(hide, || {
+                                self.files.stat(self.directory, None)
+                            })
+                            .is_ok()
+                            {
                                 ResyncReason::WatchOverflow
                             } else {
                                 ResyncReason::StaleCursor
@@ -259,10 +272,10 @@ impl RemoteWatch {
             }
             self.next_poll = now + POLL_INTERVAL;
         }
-        match observe(&self.files, self.directory) {
+        match observe(&self.files, self.directory, hide) {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Ok(Observed::Fingerprint(fingerprint))
-                if fingerprint == self.fingerprint && native_changed =>
+                if fingerprint == self.fingerprint && native_changed && !hide =>
             {
                 // The cursor describes observed state, while watch_seq orders
                 // invalidations. A real inotify event can matter even when

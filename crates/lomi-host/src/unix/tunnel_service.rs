@@ -920,12 +920,15 @@ fn rpc_call(ctx: &Ctx, envelope: &RpcEnvelope, bulk: &mut Option<Vec<u8>>) -> Ou
                 coordinator
                     .files
                     .get(workspace, state.workspace_epoch, &project.local_root)?;
+            let hide = view.access.hides_secrets();
             let read = match call {
-                RpcCall::FilesRead(p) => remote_files::read_file(&root, p).map(|(r, bytes)| {
-                    *bulk = Some(bytes);
-                    RpcResult::FilesRead(r)
-                }),
-                _ => remote_files::execute_read(&root, call),
+                RpcCall::FilesRead(p) => {
+                    remote_files::read_file(&root, p, hide).map(|(r, bytes)| {
+                        *bulk = Some(bytes);
+                        RpcResult::FilesRead(r)
+                    })
+                }
+                _ => remote_files::execute_read(&root, call, hide),
             };
             if started.elapsed() > Duration::from_millis(envelope.timeout_ms.get()) {
                 return Err(fault(ErrorCode::DeadlineExceeded));
@@ -990,8 +993,12 @@ fn rpc_call(ctx: &Ctx, envelope: &RpcEnvelope, bulk: &mut Option<Vec<u8>>) -> Ou
                 .access
                 .capabilities(&workspace)
                 .ok_or_else(|| fault(ErrorCode::WorkspaceUnshared))?;
-            let mut connection =
-                ConnectionState::for_device(coordinator.clone(), ctx.principal.actor(), rights);
+            let mut connection = ConnectionState::for_device(
+                coordinator.clone(),
+                ctx.principal.actor(),
+                rights,
+                view.access.hides_secrets(),
+            );
             let request = RpcRequest {
                 v: ApplicationMajor,
                 r#type: RequestKind::Request,
@@ -1621,8 +1628,10 @@ impl Hub {
             cursor: None,
         };
         self.watches += 1;
-        let (watch, started) = RemoteWatch::open(files, &params, self.watches, Instant::now())
-            .map_err(|e| reset_for(e.code()))?;
+        let hide = view.access.hides_secrets();
+        let (watch, started) =
+            RemoteWatch::open(files, &params, self.watches, Instant::now(), hide)
+                .map_err(|e| reset_for(e.code()))?;
         let first = FileWatchFrame::Ack(FileWatchAck {
             context: params.context,
             subscription_id: started.subscription_id,
@@ -1757,6 +1766,11 @@ impl Hub {
     /// Produces at most one message for `stream`; `Ok(false)` when it has nothing now.
     fn step(&mut self, stream: u32) -> Result<bool, u16> {
         let ctx = self.ctx.clone();
+        // Read for every poll, not once at open: a downgrade from full applies to a running watch.
+        let hide = matches!(self.subs.get(&stream), Some(Sub::Watch(_)))
+            && ctx
+                .view(false)
+                .map_or(true, |view| view.access.hides_secrets());
         let Some(sub) = self.subs.get_mut(&stream) else {
             return Ok(false);
         };
@@ -1771,7 +1785,11 @@ impl Hub {
                 };
                 (json(serde_json::to_vec(&frame))?, false)
             }
-            Sub::Watch(w) => match w.first.take().or_else(|| w.watch.poll(Instant::now())) {
+            Sub::Watch(w) => match w
+                .first
+                .take()
+                .or_else(|| w.watch.poll(Instant::now(), hide))
+            {
                 Some(frame) => {
                     let end = matches!(frame, FileWatchFrame::ResyncRequired(_));
                     (json(serde_json::to_vec(&frame))?, end)
