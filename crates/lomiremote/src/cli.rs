@@ -87,7 +87,7 @@ pub fn command() -> Command {
             .arg(Arg::new("code").value_name("CODE").required(true)
                 .help("The code the other device shows, like K7Q4-M2XD"))
             .arg(Arg::new("access").long("access").value_parser(["view", "work", "full"]).required(true)
-                .help("What the other device may do: view = look only, work = also type, edit files and use Git and chat, full = also push, run Git commands and let chat edit"))
+                .help("What the other device may do: view = look only, work = also type in terminals (a terminal can do anything your account can on this computer), edit files and use Git and chat, full = also push, run Git commands and let chat edit"))
             .arg(json_flag()))
         .subcommand(Command::new("access").about("Show the paired device and what it may do; `access set` changes it")
             .subcommand(Command::new("set").about("Change what the paired device may do on this computer (off stops sharing)")
