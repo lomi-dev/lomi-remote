@@ -202,6 +202,11 @@ fn level_of(access: &PairAccess) -> Level {
         Level::Read
     }
 }
+/// The store keeps only this digest of the expected `deviceConfirm`.
+fn confirm_digest(confirm: &[u8; 32]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(confirm).into()
+}
 fn peer(member: &PairMemberRecord) -> PairPeer {
     PairPeer {
         slot: member.slot,
@@ -301,12 +306,16 @@ impl Inner {
     /// granted, `Some(false)` it did not (the pair is dissolved), `None` not for a pending pair.
     fn on_confirmed(&mut self, e: &PairConfirmedEvent, now: u64) -> Option<bool> {
         let mut state = self.state().filter(|s| s.pair_id == e.pair_id)?;
+        if state.pending_access.is_some() && state.created_at + PAIR_CODE_TTL_MS <= now {
+            self.dissolve();
+            return Some(false);
+        }
         let (pending, expected) = (
             state.pending_access.take()?,
             state.expected_device_confirm.take()?,
         );
         let matches = crypto::hex32(e.device_confirm.expose_wire())
-            .is_some_and(|got| crypto::verify_device_confirm(&expected, &got));
+            .is_some_and(|got| crypto::verify_device_confirm(&expected, &confirm_digest(&got)));
         state.outgoing = Some(pending);
         state.version = now.max(state.version + 1);
         state.mirror_pending = true;
@@ -562,6 +571,8 @@ impl Pairing {
                     && result.pair.pair_id == pair_id
                     && fp_of(&m.device_fingerprint) == Some(device_fp)
                     && fp_of(&m.host_fingerprint) == Some(viewer_host_fp)
+                    && m.kind == open.viewer.kind
+                    && m.device_id == open.viewer.device_id
             });
         let Some(viewer) = viewer else {
             self.dissolve_remote(result.pair.pair_id);
@@ -590,7 +601,7 @@ impl Pairing {
             // The partner gets nothing until its key confirmation matched.
             outgoing: None,
             pending_access: Some(p.access.clone()),
-            expected_device_confirm: Some(response.expected_device_confirm),
+            expected_device_confirm: Some(confirm_digest(&response.expected_device_confirm)),
             incoming: None,
             version: now,
             mirror_pending: false,
@@ -605,10 +616,11 @@ impl Pairing {
         inner.waiter = Some(tx);
         inner.changed();
         // A confirmation or revocation that beat the stored record.
+        let mut wrong = false;
         for event in std::mem::take(&mut inner.early) {
             match event {
                 PairEvent::Confirmed(e) => {
-                    inner.on_confirmed(&e, now);
+                    wrong |= inner.on_confirmed(&e, now) == Some(false);
                 }
                 PairEvent::Revoked(e) if e.pair_id == pair_id => {
                     inner.forget();
@@ -617,6 +629,9 @@ impl Pairing {
             }
         }
         drop(inner);
+        if wrong {
+            self.job(Job::Delete);
+        }
         self.job(Job::Wake);
         self.job(Job::Flush);
         match rx.recv_timeout(CONFIRM_WAIT) {
@@ -907,15 +922,17 @@ impl Worker {
                         retry = Some((Instant::now() + RETRY_FIRST, RETRY_FIRST));
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    if self.expire() && !delete_owed(&self.inner, &*self.api) {
-                        retry = Some((Instant::now(), RETRY_FIRST));
-                    }
-                    if retry.is_some_and(|(at, _)| at <= Instant::now()) {
-                        self.retry_reconcile(&mut retry);
-                    }
-                }
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
+            }
+            // Every iteration, so a flood of events cannot postpone the dissolve (§5.5).
+            if self.expire() && !delete_owed(&self.inner, &*self.api) {
+                retry = Some((Instant::now(), RETRY_FIRST));
+            }
+            if matches!(job, Err(RecvTimeoutError::Timeout))
+                && retry.is_some_and(|(at, _)| at <= Instant::now())
+            {
+                self.retry_reconcile(&mut retry);
             }
         }
     }
@@ -1715,6 +1732,9 @@ mod tests {
         bad(&|r| r.pair.members.0[1].device_fingerprint = Some(fingerprint_hex(&[0x99; 32])));
         bad(&|r| r.pair.members.0[1].host_fingerprint = Some(fingerprint_hex(&[0x98; 32])));
         bad(&|r| r.pair.you = Some(PairSlot::VIEWER));
+        // The viewer's kind and device id must match the open result too.
+        bad(&|r| r.pair.members.0[1].kind = PairMemberKind::Desktop);
+        bad(&|r| r.pair.members.0[1].device_id = None);
         bad(&|r| {
             r.pair.pair_id =
                 PairId::try_from("4f5a6b7c-8d9e-4fa0-9b1c-2d3e4f5a6b7c".to_owned()).unwrap()
@@ -1803,6 +1823,68 @@ mod tests {
         wait("delete", || r.fake.count("delete") == 1);
         wait("forgotten", || r.p.state().is_none());
         assert_eq!(r.p.lock().store().pending_pair_deletion().unwrap(), None);
+    }
+
+    #[test]
+    fn a_flood_of_events_cannot_postpone_the_dissolve() {
+        let r = rig();
+        r.redeem().unwrap();
+        r.clock.store(T0 + PAIR_CODE_TTL_MS, Ordering::SeqCst);
+        for _ in 0..500 {
+            r.p.job(Job::Wake);
+        }
+        wait("delete", || r.fake.count("delete") >= 1);
+        wait("forgotten", || r.p.state().is_none());
+    }
+
+    #[test]
+    fn a_confirmation_after_the_code_lifetime_grants_nothing() {
+        let mut r = rig();
+        let v = r.arm();
+        r.p.redeem(redeem_params()).unwrap();
+        let event = confirmed_event(&r.fake, v, NONE, NONE);
+        r.clock.store(T0 + PAIR_CODE_TTL_MS, Ordering::SeqCst);
+        confirmed(&mut r.p, event);
+        assert!(r.p.state().is_none());
+        assert!(
+            !r.inbox
+                .take()
+                .iter()
+                .any(|c| matches!(c, Command::SetLevel { .. })),
+            "no access granted"
+        );
+        wait("delete", || r.fake.count("delete") >= 1);
+    }
+
+    #[test]
+    fn only_a_digest_of_the_expected_confirmation_is_stored() {
+        let r = rig();
+        let v = r.arm();
+        r.p.redeem(redeem_params()).unwrap();
+        let event = confirmed_event(&r.fake, v, NONE, NONE);
+        let raw = crypto::hex32(event.device_confirm.expose_wire()).unwrap();
+        let stored = r.p.state().unwrap().expected_device_confirm.unwrap();
+        assert_ne!(stored, raw);
+        assert_eq!(stored, confirm_digest(&raw));
+    }
+
+    #[test]
+    fn a_wrong_early_confirmation_also_deletes_the_server_pair() {
+        let mut r = rig();
+        let v = r.arm();
+        r.fake.redeem_ms.store(150, Ordering::SeqCst);
+        let p = r.p.clone();
+        let redeem = std::thread::spawn(move || p.redeem(redeem_params()));
+        wait("redeem started", || r.fake.count("redeem") == 1);
+        let mut event = confirmed_event(&r.fake, v, NONE, NONE);
+        event.device_confirm = PairConfirmHex::try_from(hex(&[0xab; 32])).unwrap();
+        confirmed(&mut r.p, event);
+        assert_eq!(
+            redeem.join().unwrap().map(|_| ()),
+            Err(LocalError::InvalidArgument)
+        );
+        assert!(r.p.state().is_none());
+        wait("delete", || r.fake.count("delete") >= 1);
     }
 
     #[test]

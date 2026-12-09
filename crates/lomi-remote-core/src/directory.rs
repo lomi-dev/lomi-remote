@@ -538,6 +538,10 @@ impl Directory {
         if self.open_code.as_ref().is_some_and(|c| c.expires_at <= now) {
             self.open_code = None;
         }
+        // A stale or replayed event for another pair must not revoke the current one.
+        if self.open_code.is_none() && self.pair.is_some() {
+            return Ok(PairCreatedOutcome::Ignored);
+        }
         let open = self.open_code.as_ref().ok_or(Error::ProofMismatch)?;
         let sid = e.sid.as_ref().and_then(|s| unhex::<16>(s.expose_wire()));
         if sid.as_ref() != Some(&open.exchange.sid) {

@@ -425,6 +425,18 @@ fn the_third_wrong_exchange_uses_the_code_up() {
 }
 
 #[test]
+fn a_stale_pair_created_never_touches_the_adopted_pair() {
+    let (mut d, r) = paired();
+    let mut stale = r.other_exchange();
+    stale["pairId"] = json!("4f5a6b7c-8d9e-4fa0-9b1c-2d3e4f5a6b7c");
+    assert!(matches!(
+        r.apply(&mut d, &stale, NOW + 2000),
+        Ok(Outcome::Ignored)
+    ));
+    assert!(d.pair().is_some());
+}
+
+#[test]
 fn an_event_for_another_sid_is_ignored() {
     let r = Created::desktop_to_desktop();
     let mut d = Directory::new(ACCOUNT, DEVICE);

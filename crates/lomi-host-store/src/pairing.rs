@@ -36,7 +36,7 @@ pub struct PairState {
     /// matched `expected_device_confirm` (spec §5.5).
     #[serde(default)]
     pub pending_access: Option<PairAccess>,
-    /// The `deviceConfirm` the viewer must send; the code and the CPace key are never stored.
+    /// SHA-256 of the `deviceConfirm` the viewer must send; the code and the CPace key are never stored.
     #[serde(default)]
     pub expected_device_confirm: Option<[u8; 32]>,
     /// Partner -> this device (server mirror), display only.
