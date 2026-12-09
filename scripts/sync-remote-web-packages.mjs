@@ -331,8 +331,8 @@ async function syncMobileCore() {
     if (path === 'Cargo.toml') {
       // Path deps resolve to the crypto module's vendored crates (already synced above), not copies.
       const cargo = (await nativeProtocolCargo(bytes)).toString('utf8').replace(/\n+$/, '\n')
-        .replace('path = "../lomi-remote-crypto"', 'path = "../../../lomi-remote-crypto/vendor/core"')
-        .replace('path = "../lomi-remote-protocol"', 'path = "../../../lomi-remote-crypto/vendor/lomi-remote-protocol"');
+        .replaceAll('path = "../lomi-remote-crypto"', 'path = "../../../lomi-remote-crypto/vendor/core"')
+        .replaceAll('path = "../lomi-remote-protocol"', 'path = "../../../lomi-remote-crypto/vendor/lomi-remote-protocol"');
       if (!cargo.includes('lomi-remote-crypto/vendor/core') || !cargo.includes('lomi-remote-crypto/vendor/lomi-remote-protocol')) {
         throw new Error('Core path dependencies on crypto/protocol need review');
       }
