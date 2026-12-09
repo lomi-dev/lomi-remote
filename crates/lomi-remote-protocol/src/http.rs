@@ -66,8 +66,11 @@ routes! {
     HostSelfRetirement: Post, "/hosts/{hostId}/retire", HostRevocationProof;
     HostEnrollmentRevocationAck: Post, "/hosts/{hostId}/enrollment-revocation-ack", HostEnrollmentRevocationProof;
     PairCodeCreate: Post, "/pair/codes", ConsumerSession;
+    PairCodeExchange: Put, "/pair/codes", ConsumerSession;
     PairCodeCancel: Delete, "/pair/codes", ConsumerSession;
+    PairCodeOpen: Post, "/pair/codes/open", HostAccess;
     PairRedeem: Post, "/pair/redeem", HostAccess;
+    PairConfirm: Post, "/pair/confirm", ConsumerSession;
     PairGet: Get, "/pair", PairMemberOrAccount;
     PairAccessPut: Put, "/pair/access", HostAccess;
     PairDelete: Delete, "/pair", PairMemberOrAccount;
@@ -110,9 +113,10 @@ secret!(PublicKeyHex, 64, true, true);
 secret!(SignatureHex, 6746, true, true);
 secret!(HostKeyCommitmentHex, 64, true, true);
 secret!(IdentityFingerprintHex, 64, true, true);
-// Pairing code derivatives (docs/specs/pairing.md): never logged, hence redacted Debug.
-secret!(PairLookupHex, 64, true, true);
-secret!(PairProofHex, 64, true, true);
+// CPace messages and key confirmations (docs/specs/pairing.md §5): exact lowercase hex.
+secret!(PairSidHex, 32, true, true);
+secret!(PairPointHex, 64, true, true);
+secret!(PairConfirmHex, 64, true, true);
 // Exact canonical CBOR produced by the existing crypto crate, hex encoded.
 // Decoding/validating its canonical schema and signature is an external crypto duty.
 secret!(CanonicalCryptoCborHex, 16384, true, false);

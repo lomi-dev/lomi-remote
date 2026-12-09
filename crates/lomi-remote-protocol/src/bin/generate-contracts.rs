@@ -124,9 +124,14 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
         HostEnrollmentRevocationAckResult,
         PairCodeCreateParams,
         PairCodeCreateResult,
+        PairCodeExchangeParams,
+        PairCodeExchangeResult,
         PairCodeCancelResult,
+        PairCodeOpenResult,
         PairRedeemParams,
         PairRedeemResult,
+        PairConfirmParams,
+        PairConfirmResult,
         PairGetResult,
         PairAccessPutParams,
         PairAccessPutResult,
@@ -136,6 +141,7 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
         SessionPairSummary,
         SessionPairHost,
         PairCreatedEvent,
+        PairConfirmedEvent,
         PairRevokedEvent,
         PairAccessChangedEvent
     );
@@ -200,8 +206,13 @@ fn render(root: &std::path::Path) -> Result<Vec<Artifact>, Box<dyn std::error::E
                 "HostEnrollmentRevocationAckResult",
             ),
             HttpRoute::PairCodeCreate => (Some("PairCodeCreateParams"), "PairCodeCreateResult"),
+            HttpRoute::PairCodeExchange => {
+                (Some("PairCodeExchangeParams"), "PairCodeExchangeResult")
+            }
             HttpRoute::PairCodeCancel => (None, "PairCodeCancelResult"),
+            HttpRoute::PairCodeOpen => (None, "PairCodeOpenResult"),
             HttpRoute::PairRedeem => (Some("PairRedeemParams"), "PairRedeemResult"),
+            HttpRoute::PairConfirm => (Some("PairConfirmParams"), "PairConfirmResult"),
             HttpRoute::PairGet => (None, "PairGetResult"),
             HttpRoute::PairAccessPut => (Some("PairAccessPutParams"), "PairAccessPutResult"),
             HttpRoute::PairDelete => (None, "PairDeleteResult"),

@@ -48,6 +48,7 @@ codes! {
     UpdateRequired => ("UPDATE_REQUIRED", "Client update required.", 426),
     ResourceExhausted => ("RESOURCE_EXHAUSTED", "Resource budget exceeded.", 429),
     PairCodeInvalid => ("PAIR_CODE_INVALID", "Pairing code is invalid or expired.", 400),
+    PairCodeCancelled => ("PAIR_CODE_CANCELLED", "Pairing code was cancelled.", 409),
     PairExists => ("PAIR_EXISTS", "Account already has a device pair.", 409),
     PairKindInvalid => ("PAIR_KIND_INVALID", "These devices cannot be paired.", 409),
     ReauthRequired => ("REAUTH_REQUIRED", "Sign in again to continue.", 401),

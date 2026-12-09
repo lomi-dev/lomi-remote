@@ -1,6 +1,5 @@
 // Generated from Rust JSON schema. Do not edit.
 
-export type PairProofHex = string;
 export type Capability =
   | (
       | "workspace.read"
@@ -42,7 +41,6 @@ export type BoundedList = PairMemberRecord[];
 export type PairId = string;
 
 export interface PairRedeemResult {
-  deviceProof: PairProofHex;
   pair: PairRecord;
 }
 export interface PairRecord {

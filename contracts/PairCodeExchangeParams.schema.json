@@ -1,0 +1,38 @@
+{
+  "$defs": {
+    "PairPointHex": {
+      "maxLength": 64,
+      "minLength": 64,
+      "not": {
+        "pattern": "[^0-9a-f]"
+      },
+      "pattern": "^([0-9a-f]{2})+$",
+      "type": "string"
+    },
+    "PairSidHex": {
+      "maxLength": 32,
+      "minLength": 32,
+      "not": {
+        "pattern": "[^0-9a-f]"
+      },
+      "pattern": "^([0-9a-f]{2})+$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "sid": {
+      "$ref": "#/$defs/PairSidHex"
+    },
+    "ya": {
+      "$ref": "#/$defs/PairPointHex"
+    }
+  },
+  "required": [
+    "sid",
+    "ya"
+  ],
+  "title": "PairCodeExchangeParams",
+  "type": "object"
+}

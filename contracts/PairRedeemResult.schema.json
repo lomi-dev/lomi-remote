@@ -244,15 +244,6 @@
       ],
       "type": "object"
     },
-    "PairProofHex": {
-      "maxLength": 64,
-      "minLength": 64,
-      "not": {
-        "pattern": "[^0-9a-f]"
-      },
-      "pattern": "^([0-9a-f]{2})+$",
-      "type": "string"
-    },
     "PairRecord": {
       "additionalProperties": false,
       "properties": {
@@ -300,16 +291,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
-    "deviceProof": {
-      "$ref": "#/$defs/PairProofHex"
-    },
     "pair": {
       "$ref": "#/$defs/PairRecord"
     }
   },
   "required": [
-    "pair",
-    "deviceProof"
+    "pair"
   ],
   "title": "PairRedeemResult",
   "type": "object"

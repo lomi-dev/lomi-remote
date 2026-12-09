@@ -45,6 +45,15 @@
       "pattern": "^([0-9a-f]{2})+$",
       "type": "string"
     },
+    "PairConfirmHex": {
+      "maxLength": 64,
+      "minLength": 64,
+      "not": {
+        "pattern": "[^0-9a-f]"
+      },
+      "pattern": "^([0-9a-f]{2})+$",
+      "type": "string"
+    },
     "PairId": {
       "maxLength": 36,
       "minLength": 36,
@@ -141,9 +150,18 @@
       ],
       "type": "object"
     },
-    "PairProofHex": {
+    "PairPointHex": {
       "maxLength": 64,
       "minLength": 64,
+      "not": {
+        "pattern": "[^0-9a-f]"
+      },
+      "pattern": "^([0-9a-f]{2})+$",
+      "type": "string"
+    },
+    "PairSidHex": {
+      "maxLength": 32,
+      "minLength": 32,
       "not": {
         "pattern": "[^0-9a-f]"
       },
@@ -162,10 +180,10 @@
     "epoch": {
       "$ref": "#/$defs/DecimalU64"
     },
-    "hostProof": {
+    "hostConfirm": {
       "anyOf": [
         {
-          "$ref": "#/$defs/PairProofHex"
+          "$ref": "#/$defs/PairConfirmHex"
         },
         {
           "type": "null"
@@ -180,6 +198,26 @@
     },
     "seq": {
       "$ref": "#/$defs/DecimalU64"
+    },
+    "sid": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PairSidHex"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "yb": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PairPointHex"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "you": {
       "$ref": "#/$defs/PairSlot"

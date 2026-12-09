@@ -1,6 +1,6 @@
 //! Device pairing contract: one pair of two devices per account, access granted per direction
 //! by the sharing Host. Normative text: `docs/specs/pairing.md`. Cryptography (code generation,
-//! HKDF/HMAC, user-input parsing) lives in `lomi-remote-crypto`; this module holds wire types.
+//! CPace, key confirmation, user-input parsing) lives in `lomi-remote-crypto`; this module holds wire types.
 use crate::ipc::{ChatLevel, LocalProjectName, LocalRootPath};
 use crate::rpc::{BoundedList, Confirmed, DisplayText, bounded_number, dto};
 use crate::*;
@@ -66,35 +66,6 @@ impl From<PairCode> for String {
 impl JsonSchema for PairCode {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "PairCode".into()
-    }
-    fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        crockford8_schema()
-    }
-}
-
-/// D4: the same 8-symbol value on both devices after pairing; differs if a key was swapped.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct PairCheck(String);
-impl PairCheck {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-impl TryFrom<String> for PairCheck {
-    type Error = &'static str;
-    fn try_from(s: String) -> Result<Self, Self::Error> {
-        crockford8(&s).map(|()| Self(s))
-    }
-}
-impl From<PairCheck> for String {
-    fn from(check: PairCheck) -> Self {
-        check.0
-    }
-}
-impl JsonSchema for PairCheck {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "PairCheck".into()
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         crockford8_schema()
@@ -274,7 +245,7 @@ impl PairMemberKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum PairRevokedBy {
-    /// A member device or Host disconnected (also after a proof mismatch).
+    /// A member device or Host disconnected (also after a failed key confirmation).
     Device,
     /// The account owner on auth.lomi.dev.
     Account,
@@ -286,9 +257,10 @@ pub enum PairRevokedBy {
 
 // ---- HTTP (auth-app `/remote/...`) ----
 
+// CPace exchange of the viewer (docs/specs/pairing.md §5.4): `sid` 16 bytes, `ya` 32 bytes.
 dto!(PairCodeCreateParams {
-    lookup: PairLookupHex,
-    device_proof: PairProofHex,
+    sid: PairSidHex,
+    ya: PairPointHex,
     name: DeviceDisplayName,
     // Only a desktop viewer with an embedded Host identity.
     host_id: Option<HostId>
@@ -296,10 +268,39 @@ dto!(PairCodeCreateParams {
 dto!(PairCodeCreateResult {
     expires_at: DecimalU64
 });
+bounded_number!(PairExchange, 1, 3);
+// Next exchange for the same code after a failed key confirmation (`PUT /pair/codes`).
+dto!(PairCodeExchangeParams {
+    sid: PairSidHex,
+    ya: PairPointHex
+});
+dto!(PairCodeExchangeResult {
+    exchange: PairExchange,
+    expires_at: DecimalU64
+});
 dto!(PairCodeCancelResult { cancelled: bool });
+// The viewer as the server knows it, for the sharer's transcript.
+dto!(PairOpenViewer {
+    kind: PairMemberKind,
+    name: DeviceDisplayName,
+    device_id: Option<DeviceId>,
+    host_id: Option<HostId>,
+    device_fingerprint: Option<IdentityFingerprintHex>,
+    host_fingerprint: Option<IdentityFingerprintHex>
+});
+// The sharer's Host fetches the open exchange of the typed code (`POST /pair/codes/open`).
+dto!(PairCodeOpenResult {
+    sid: PairSidHex,
+    ya: PairPointHex,
+    pair_id: PairId,
+    exchange: PairExchange,
+    viewer: PairOpenViewer
+});
+// The sharer's CPace answer `yb` and `hostConfirm` for the opened exchange.
 dto!(PairRedeemParams {
-    lookup: PairLookupHex,
-    host_proof: PairProofHex,
+    sid: PairSidHex,
+    yb: PairPointHex,
+    host_confirm: PairConfirmHex,
     name: DeviceDisplayName,
     // The sharer desktop's own `remote_device`; None on the CLI.
     device_id: Option<DeviceId>
@@ -329,10 +330,13 @@ dto!(PairRecord {
     members: BoundedList<PairMemberRecord, 2>,
     access: BoundedList<PairAccessRecord, 2>
 });
-dto!(PairRedeemResult {
-    pair: PairRecord,
-    device_proof: PairProofHex
+dto!(PairRedeemResult { pair: PairRecord });
+// The viewer verified `hostConfirm` and proves the same key (`POST /pair/confirm`).
+dto!(PairConfirmParams {
+    pair_id: PairId,
+    device_confirm: PairConfirmHex
 });
+dto!(PairConfirmResult { confirmed: bool });
 dto!(PairGetResult { pair: Option<PairRecord> });
 dto!(PairAccessPutParams {
     to_slot: PairSlot,
@@ -375,15 +379,23 @@ dto!(SessionPairHost {
 
 // ---- Relay feed EVENT `data` (authorization_event → relay link) ----
 
-// To the viewer device (slot 2, with `hostProof`) and to each member Host (`you` is its slot,
-// no proof).
+// To the viewer device (slot 2, with the exchange `sid`, `yb` and `hostConfirm`) and to each
+// member Host (`you` is its slot, no key material).
 dto!(PairCreatedEvent {
     seq: DecimalU64,
     pair_id: PairId,
     epoch: DecimalU64,
     you: PairSlot,
     partner: PairMemberRecord,
-    host_proof: Option<PairProofHex>
+    sid: Option<PairSidHex>,
+    yb: Option<PairPointHex>,
+    host_confirm: Option<PairConfirmHex>
+});
+// To the sharer's Host (slot 1) once the viewer sent its key confirmation.
+dto!(PairConfirmedEvent {
+    seq: DecimalU64,
+    pair_id: PairId,
+    device_confirm: PairConfirmHex
 });
 // To both member Hosts and member devices; the relay closes their circuits (1008).
 dto!(PairRevokedEvent {
@@ -437,11 +449,11 @@ dto!(LocalPairRedeem {
     code: PairCode,
     access: PairAccess,
     name: DeviceDisplayName,
-    // The desktop's own `remote_device` (None on the CLI): bound into `hostProof`.
+    // The desktop's own `remote_device` (None on the CLI): bound into the key confirmation transcript.
     device: Option<LocalPairDevice>,
     operator_intent: Confirmed
 });
-// Desktop viewer only: the partner identity it verified with `hostProof`, so its own Host
+// Desktop viewer only: the partner identity it verified with `hostConfirm`, so its own Host
 // can later share back (reverse access) without trusting the server.
 dto!(LocalPairTrust {
     pair_id: PairId,
@@ -452,11 +464,6 @@ dto!(LocalPairTrust {
 // `None` turns this Host's access for the partner off.
 dto!(LocalPairAccessSet {
     access: Option<PairAccess>,
-    operator_intent: Confirmed
-});
-// Sharer only: the owner compared the check value on both devices.
-dto!(LocalPairConfirm {
-    pair_id: PairId,
     operator_intent: Confirmed
 });
 dto!(PairPeer {
@@ -474,11 +481,10 @@ dto!(PairView {
     outgoing: Option<PairAccess>,
     // Partner → this device (server mirror).
     incoming: Option<PairAccess>,
-    // Verified by a pairing MAC; None until verified.
+    // Verified by the key confirmation; None until verified.
     partner_device_fingerprint: Option<IdentityFingerprintHex>,
     partner_host_fingerprint: Option<IdentityFingerprintHex>,
-    check: Option<PairCheck>,
-    // Sharer: the owner has not confirmed the check value yet; `outgoing` stays None until then.
+    // Sharer: waiting for the viewer's key confirmation; `outgoing` stays None until then.
     awaiting_confirm: bool
 });
 // This Host's own identity, so a desktop can name it in `POST /remote/pair/codes`.

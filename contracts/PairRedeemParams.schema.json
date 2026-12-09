@@ -19,7 +19,7 @@
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
       "type": "string"
     },
-    "PairLookupHex": {
+    "PairConfirmHex": {
       "maxLength": 64,
       "minLength": 64,
       "not": {
@@ -28,9 +28,18 @@
       "pattern": "^([0-9a-f]{2})+$",
       "type": "string"
     },
-    "PairProofHex": {
+    "PairPointHex": {
       "maxLength": 64,
       "minLength": 64,
+      "not": {
+        "pattern": "[^0-9a-f]"
+      },
+      "pattern": "^([0-9a-f]{2})+$",
+      "type": "string"
+    },
+    "PairSidHex": {
+      "maxLength": 32,
+      "minLength": 32,
       "not": {
         "pattern": "[^0-9a-f]"
       },
@@ -51,19 +60,23 @@
         }
       ]
     },
-    "hostProof": {
-      "$ref": "#/$defs/PairProofHex"
-    },
-    "lookup": {
-      "$ref": "#/$defs/PairLookupHex"
+    "hostConfirm": {
+      "$ref": "#/$defs/PairConfirmHex"
     },
     "name": {
       "$ref": "#/$defs/DeviceDisplayName"
+    },
+    "sid": {
+      "$ref": "#/$defs/PairSidHex"
+    },
+    "yb": {
+      "$ref": "#/$defs/PairPointHex"
     }
   },
   "required": [
-    "lookup",
-    "hostProof",
+    "sid",
+    "yb",
+    "hostConfirm",
     "name"
   ],
   "title": "PairRedeemParams",

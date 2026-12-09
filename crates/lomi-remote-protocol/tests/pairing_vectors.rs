@@ -1,42 +1,20 @@
 //! Reference generator and check of `contracts/pairing-vectors.json` (docs/specs/pairing.md,
 //! "Code cryptography"). The production implementation is `lomi-remote-crypto::pairing`; this
-//! test only pins the bytes every platform must reproduce.
+//! test only pins the bytes every platform must reproduce. The CPace primitive itself is
+//! checked against the draft's appendix B.3 in `lomi-remote-crypto`.
 //!
 //! Regenerate: `LOMI_WRITE_PAIRING_VECTORS=1 cargo test -p lomi-remote-protocol --test pairing_vectors`
+use lomi_remote_crypto::{
+    cpace,
+    pairing::{ViewerExchange, respond_with, verify_device_confirm},
+};
 use lomi_remote_protocol::{PAIR_CODE_ALPHABET, PairCode};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::path::PathBuf;
 
-const KEY_INFO: &[u8] = b"lomi-pair-key";
-const LOOKUP: &[u8] = b"lomi-pair-lookup";
-const HOST: &[u8] = b"lomi-pair-host";
-const DEVICE: &[u8] = b"lomi-pair-device";
-const CHECK: &[u8] = b"lomi-pair-check";
 const NONE: [u8; 32] = [0; 32];
 
-fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let mut block = [0u8; 64];
-    if key.len() > 64 {
-        block[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        block[..key.len()].copy_from_slice(key);
-    }
-    let mut inner = Sha256::new();
-    inner.update(block.map(|b| b ^ 0x36));
-    for part in parts {
-        inner.update(part);
-    }
-    let mut outer = Sha256::new();
-    outer.update(block.map(|b| b ^ 0x5c));
-    outer.update(inner.finalize());
-    outer.finalize().into()
-}
-/// HKDF-SHA256 with a 32-byte output (one expand block).
-fn hkdf32(salt: &[u8], ikm: &[u8], info: &[u8]) -> [u8; 32] {
-    let prk = hmac(salt, &[ikm]);
-    hmac(&prk, &[info, &[1]])
-}
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -71,6 +49,17 @@ fn parse(input: &str) -> Option<String> {
 }
 fn uuid_bytes(s: &str) -> Vec<u8> {
     unhex(&s.replace('-', ""))
+}
+fn uuid_string(b: &[u8; 16]) -> String {
+    let h = hex(b);
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
 }
 fn fp(label: &str) -> [u8; 32] {
     Sha256::digest(label.as_bytes()).into()
@@ -147,25 +136,63 @@ fn vectors() -> Value {
         .iter()
         .map(|c| {
             let code = encode(c.code_bytes);
+            let seed = |label: &str| Sha512::digest(format!("{}/{label}", c.name).as_bytes());
             let host_fp = fp(&format!("{}/host", c.name));
-            // Seed labels predate the direction reversal; kept so the vector bytes stay identical.
             let sharer_device_fp = c
                 .sharer_device
-                .then(|| fp(&format!("{}/creator-device", c.name)));
+                .then(|| fp(&format!("{}/sharer-device", c.name)));
             let device_fp = fp(&format!("{}/device", c.name));
             let viewer_host_fp = c
                 .viewer_host
-                .then(|| fp(&format!("{}/redeemer-host", c.name)));
-            let key = hkdf32(&uuid_bytes(c.account), code.as_bytes(), KEY_INFO);
-            let cd = sharer_device_fp.unwrap_or(NONE);
-            let rh = viewer_host_fp.unwrap_or(NONE);
-            let digest = Sha256::new()
-                .chain_update(CHECK)
-                .chain_update(host_fp)
-                .chain_update(cd)
-                .chain_update(device_fp)
-                .chain_update(rh)
-                .finalize();
+                .then(|| fp(&format!("{}/viewer-host", c.name)));
+            let sid: [u8; 16] = seed("sid")[..16].try_into().unwrap();
+            let pair_id: [u8; 16] = seed("pair")[..16].try_into().unwrap();
+            let viewer_scalar: [u8; 64] = seed("viewer-scalar").into();
+            let host_scalar: [u8; 64] = seed("host-scalar").into();
+            let account = uuid_bytes(c.account);
+            let account: [u8; 16] = account.try_into().unwrap();
+            let pair_code = PairCode::try_from(code.clone()).unwrap();
+            let (cd, rh) = (
+                sharer_device_fp.unwrap_or(NONE),
+                viewer_host_fp.unwrap_or(NONE),
+            );
+            let viewer =
+                ViewerExchange::start_with(&pair_code, &account, sid, &viewer_scalar).unwrap();
+            let host = respond_with(
+                &pair_code,
+                &account,
+                &sid,
+                viewer.ya(),
+                &host_fp,
+                &cd,
+                &device_fp,
+                &rh,
+                &pair_id,
+                &host_scalar,
+            )
+            .unwrap();
+            let device_confirm = viewer
+                .finish(
+                    &host.yb,
+                    &host.host_confirm,
+                    &host_fp,
+                    &cd,
+                    &device_fp,
+                    &rh,
+                    &pair_id,
+                )
+                .unwrap();
+            assert!(verify_device_confirm(
+                &host.expected_device_confirm,
+                &device_confirm
+            ));
+            // ISK from the CPace primitives, independent of the pairing module.
+            let ci = [b"lomi-pair-v1".as_slice(), &account].concat();
+            let g = cpace::generator(code.as_bytes(), &ci, &sid);
+            let scalar = cpace::scalar_from_wide(&viewer_scalar);
+            let k = cpace::scalar_mult_vfy(&scalar, &host.yb).unwrap();
+            let isk = cpace::isk(&sid, &k, viewer.ya(), b"", &host.yb, b"");
+            assert_eq!(cpace::message(&scalar, &g), *viewer.ya());
             json!({
                 "name": c.name,
                 "sharerKind": c.sharer,
@@ -174,15 +201,19 @@ fn vectors() -> Value {
                 "code": code,
                 "display": format!("{}-{}", &code[..4], &code[4..]),
                 "accountId": c.account,
+                "sid": hex(&sid),
+                "pairId": uuid_string(&pair_id),
+                "viewerScalar": hex(&viewer_scalar),
+                "hostScalar": hex(&host_scalar),
                 "hostFingerprint": hex(&host_fp),
                 "sharerDeviceFingerprint": sharer_device_fp.map(|f| hex(&f)),
                 "deviceFingerprint": hex(&device_fp),
                 "viewerHostFingerprint": viewer_host_fp.map(|f| hex(&f)),
-                "key": hex(&key),
-                "lookup": hex(&hmac(&key, &[LOOKUP])),
-                "hostProof": hex(&hmac(&key, &[HOST, &host_fp, &cd])),
-                "deviceProof": hex(&hmac(&key, &[DEVICE, &device_fp, &rh])),
-                "check": encode(digest[..5].try_into().unwrap()),
+                "ya": hex(viewer.ya()),
+                "yb": hex(&host.yb),
+                "isk": hex(&isk[..]),
+                "hostConfirm": hex(&host.host_confirm),
+                "deviceConfirm": hex(&device_confirm),
             })
         })
         .collect();
@@ -206,40 +237,14 @@ fn vectors() -> Value {
     json!({
         "description": "Pairing code vectors (docs/specs/pairing.md). Generated by crates/lomi-remote-protocol/tests/pairing_vectors.rs; do not edit.",
         "alphabet": std::str::from_utf8(PAIR_CODE_ALPHABET).unwrap(),
+        "cpace": "draft-irtf-cfrg-cpace-21 CPACE-RISTR255-SHA512, initiator-responder, ADa = ADb = empty; scalars are 64 bytes reduced mod the group order; ci = labels.channel || accountId",
         "labels": {
-            "keyInfo": "lomi-pair-key", "lookup": "lomi-pair-lookup", "host": "lomi-pair-host",
-            "device": "lomi-pair-device", "check": "lomi-pair-check",
+            "channel": "lomi-pair-v1", "confirmHost": "lomi-pair-confirm-host",
+            "confirmDevice": "lomi-pair-confirm-device",
         },
         "cases": cases,
         "parse": parse_cases,
     })
-}
-
-#[test]
-fn reference_primitives_match_rfcs() {
-    // RFC 4231 test case 2.
-    assert_eq!(
-        hex(&hmac(b"Jefe", &[b"what do ya want ", b"for nothing?"])),
-        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-    );
-    // RFC 4231 test case 6 (key longer than the block).
-    assert_eq!(
-        hex(&hmac(
-            &[0xaa; 131],
-            &[b"Test Using Larger Than Block-Size Key - Hash Key First"]
-        )),
-        "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
-    );
-    // RFC 5869 test case 1, first 32 bytes of OKM.
-    let okm = hkdf32(
-        &unhex("000102030405060708090a0b0c"),
-        &[0x0b; 22],
-        &unhex("f0f1f2f3f4f5f6f7f8f9"),
-    );
-    assert_eq!(
-        hex(&okm),
-        "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
-    );
 }
 
 #[test]

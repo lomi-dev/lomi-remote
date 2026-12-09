@@ -21,7 +21,7 @@
       "oneOf": [
         {
           "const": "device",
-          "description": "A member device or Host disconnected (also after a proof mismatch).",
+          "description": "A member device or Host disconnected (also after a failed key confirmation).",
           "type": "string"
         },
         {

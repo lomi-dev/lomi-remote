@@ -1386,9 +1386,6 @@ pub enum LocalCall {
     PairTrust(crate::LocalPairTrust),
     #[serde(rename = "pair.access.set")]
     PairAccessSet(crate::LocalPairAccessSet),
-    /// Sharer only: the owner saw the same check value on both devices; grants the access.
-    #[serde(rename = "pair.confirm")]
-    PairConfirm(crate::LocalPairConfirm),
     #[serde(rename = "pair.unpair")]
     Unpair(LocalOperatorIntent),
     /// Subscribe this connection to `LocalStreamEvent::Host`; answers the current `PairStatus`.
@@ -1554,6 +1551,8 @@ pub enum LocalError {
     NativeBindRejected,
     Quarantine,
     Unavailable,
+    /// The viewer cancelled the pairing code (`PAIR_CODE_CANCELLED`).
+    Cancelled,
 }
 
 /// Check prefix before allocating payload. A zero or oversized frame is fatal;

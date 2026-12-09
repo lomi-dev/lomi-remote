@@ -329,7 +329,6 @@ export type LocalHostEvent =
     };
 export type IdentityFingerprintHex = string;
 export type HostId = string;
-export type PairCheck = string;
 /**
  * Permission preset of one access direction. `Custom` is an explicit capability set.
  */
@@ -534,7 +533,6 @@ export interface PairHostIdentity {
 }
 export interface PairView {
   awaitingConfirm: boolean;
-  check?: PairCheck | null;
   epoch: DecimalU64;
   incoming?: PairAccess | null;
   me: PairPeer;

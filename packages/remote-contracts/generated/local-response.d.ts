@@ -367,7 +367,6 @@ export type BoundedList8 = LocalChatAuditLine[];
  */
 export type BoundedList9 = string[];
 export type IdentityFingerprintHex = string;
-export type PairCheck = string;
 export type Capability =
   | (
       | "workspace.read"
@@ -1009,6 +1008,7 @@ export type ErrorCode =
   | "UPDATE_REQUIRED"
   | "RESOURCE_EXHAUSTED"
   | "PAIR_CODE_INVALID"
+  | "PAIR_CODE_CANCELLED"
   | "PAIR_EXISTS"
   | "PAIR_KIND_INVALID"
   | "REAUTH_REQUIRED"
@@ -1019,7 +1019,8 @@ export type ErrorDetails = RevisionErrorDetails | EmptyErrorDetails;
 export type NativeWriterState = "registered" | "active" | "quarantine" | "finished";
 export type LocalError =
   | ("INVALID_ARGUMENT" | "PERMISSION_DENIED" | "VERSION_MISMATCH" | "CONFLICT" | "QUARANTINE" | "UNAVAILABLE")
-  | "NATIVE_BIND_REJECTED";
+  | "NATIVE_BIND_REJECTED"
+  | "CANCELLED";
 export type LocalIpcMajor = 1;
 
 export interface LocalResponse {
@@ -1213,7 +1214,6 @@ export interface PairHostIdentity {
 }
 export interface PairView {
   awaitingConfirm: boolean;
-  check?: PairCheck | null;
   epoch: DecimalU64;
   incoming?: PairAccess | null;
   me: PairPeer;
