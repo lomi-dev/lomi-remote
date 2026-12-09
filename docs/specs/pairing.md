@@ -477,8 +477,10 @@ Rules, one transaction holding the account lock: the caller is slot 2 of the
 active pair with this `pairId`, and the open code of the account has this
 `pairId` and a `yb`; otherwise `PAIR_CODE_INVALID`. The code is consumed
 (`confirmed`) and `pair.confirmed` is emitted to the sharer's Host (§8.1). The
-server does not check `deviceConfirm` and does not store it: it passes only
-through the event. The code's `expiresAt` is not checked here; the sharer's
+server does not check `deviceConfirm` and keeps it only in the
+`pair.confirmed` event row (pruned with the event feed, like `sid`, `yb` and
+`hostConfirm` in `pair.created`). None of these values lets anyone test a code
+offline; the Host stores only SHA-256 of the expected `deviceConfirm`. The code's `expiresAt` is not checked here; the sharer's
 Host dissolves a pair left unconfirmed for 10 minutes.
 
 ### 7.6 `DELETE /remote/pair/codes` — cancel (Device)
