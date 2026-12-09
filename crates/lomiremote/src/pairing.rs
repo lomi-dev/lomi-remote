@@ -185,7 +185,7 @@ pub fn run(_profile: &std::path::Path, _args: &clap::ArgMatches) -> u8 {
 }
 
 /// Redeems the other device's code. Exit: 0 connected (or still waiting for the other device),
-/// 2 the code did not match, 7 a pair exists, 8 the other device cancelled its code.
+/// 2 the code did not match or expired, 7 a pair exists, 8 the other device cancelled its code.
 pub fn pair(link: &mut dyn Link, code: PairCode, preset: AccessPreset, json: bool) -> u8 {
     let status = match link.call(redeem_call(code, preset)) {
         Ok(LocalResult::PairStatus(status)) => *status,
@@ -198,7 +198,7 @@ pub fn pair(link: &mut dyn Link, code: PairCode, preset: AccessPreset, json: boo
             return 7;
         }
         Err(CallError::Exit(2)) => {
-            eprintln!("The code did not match");
+            eprintln!("The code did not match or has expired; check the code shown on the other device");
             return 2;
         }
         Err(CallError::Exit(CANCELLED_EXIT)) => {
