@@ -87,7 +87,7 @@ pub fn command() -> Command {
             .arg(Arg::new("code").value_name("CODE").required_unless_present("confirm")
                 .help("The code the other device shows, like K7Q4-M2XD"))
             .arg(Arg::new("access").long("access").value_parser(["view", "work", "full"]).required_unless_present("confirm")
-                .help("What the other device may do: view = look only, work = also type, edit files and use Git and chat, full = also push, run Git commands and let chat edit"))
+                .help("What the other device may do: view = look only, work = also type in terminals (a terminal can do anything your account can on this computer), edit files and use Git and chat, full = also push, run Git commands and let chat edit"))
             .arg(Arg::new("confirm").long("confirm").action(ArgAction::SetTrue).conflicts_with_all(["code", "access"])
                 .help("Confirm a pending pair: the other device shows the same check value as this computer"))
             .arg(json_flag()))

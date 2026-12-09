@@ -280,7 +280,7 @@ impl Connect {
             ));
             let describe = |level: &str| match level {
                 "view" => "view - look at workspaces, terminals, files, Git and chat",
-                "work" => "work - also type, edit files, commit and chat",
+                "work" => "work - also type, edit files, commit and chat; a terminal can do anything your account can",
                 "full" => "full - also push, run Git commands, let chat edit and run code",
                 _ => "off - share nothing",
             };
