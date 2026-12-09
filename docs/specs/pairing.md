@@ -474,7 +474,9 @@ Rules, one transaction holding the account lock: the caller is slot 2 of the
 active pair with this `pairId`, and the open code of the account has this
 `pairId` and a `yb`; otherwise `PAIR_CODE_INVALID`. The code is consumed
 (`confirmed`) and `pair.confirmed` is emitted to the sharer's Host (§8.1). The
-server does not check `deviceConfirm`.
+server does not check `deviceConfirm` and does not store it: it passes only
+through the event. The code's `expiresAt` is not checked here; the sharer's
+Host dissolves a pair left unconfirmed for 10 minutes.
 
 ### 7.6 `DELETE /remote/pair/codes` — cancel (Device)
 
@@ -535,7 +537,7 @@ the pair `epoch` grows by 1 and `pair.access_changed` is emitted.
 ### 7.9 `DELETE /remote/pair` — disconnect (Host, Device or Account)
 
 No body. Revokes the active pair (`revokedBy`: `device` for a member Host or
-device, `account` for the account session), consumes any open code, grows the
+device, `account` for the account session), consumes the open code (`revoked`) when it revokes a pair (without an active pair the open code stays, so a Host's retried unpair cannot kill a code the viewer is showing), grows the
 epoch, emits `pair.revoked`. Idempotent: `revoked` is `false` when there was no
 active pair. Account session: sign-in older than 15 minutes →
 `REAUTH_REQUIRED` (D8). Not rate-limited.
