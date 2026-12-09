@@ -398,6 +398,7 @@ fn local_exit(error: LocalError) -> u8 {
         LocalError::VersionMismatch => 6,
         LocalError::Conflict | LocalError::Quarantine | LocalError::NativeBindRejected => 7,
         LocalError::Unavailable => 4,
+        LocalError::Cancelled => lomiremote::pairing::CANCELLED_EXIT,
     }
 }
 fn run_doctor(profile: &Path, json: bool) -> u8 {

@@ -33,6 +33,7 @@ uuid = { version = "=1.26.1", features = ["v4"] }
 zeroize = "=1.8.2"
 
 [dev-dependencies]
+lomi-remote-crypto = { path = "../lomi-remote-crypto", features = ["test-vectors"] }
 lomi-remote-core = { path = "../lomi-remote-core" }
 
 [target.'cfg(unix)'.dependencies]

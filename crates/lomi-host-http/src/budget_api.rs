@@ -213,6 +213,17 @@ impl BudgetDataTransport<'_> {
             bound.publication(host, request, access)
         })
     }
+    pub fn pair_open(&self, access: &HostAccessCredential) -> Result<PairCodeOpenResult> {
+        budget::run(self.deadline, self.check, |state| {
+            let bound = DataTransport {
+                agent: self.inner.pooled.clone(),
+                pooled: self.inner.pooled.clone(),
+                budget: Some(state),
+                origin: RemoteApiOrigin(self.inner.origin.0.clone()),
+            };
+            bound.pair_open(access)
+        })
+    }
     pub fn pair_redeem(
         &self,
         request: &PairRedeemParams,

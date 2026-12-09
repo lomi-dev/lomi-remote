@@ -2,9 +2,7 @@
 //! recent-workspaces list (§9.2). The record is a JSON blob in a single row;
 //! callers decide policy. Times are Unix milliseconds.
 use super::*;
-use lomi_remote_protocol::{
-    DeviceId, MAX_RECENT_WORKSPACES, PairAccess, PairCheck, PairId, PairPeer,
-};
+use lomi_remote_protocol::{DeviceId, MAX_RECENT_WORKSPACES, PairAccess, PairId, PairPeer};
 
 /// Schema applied by the pairing migration.
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS pairing(\
@@ -30,14 +28,17 @@ pub struct PairState {
     pub partner_device_id: Option<DeviceId>,
     pub partner_device_fingerprint: Option<[u8; 32]>,
     pub partner_host_fingerprint: Option<[u8; 32]>,
-    /// Creator desktop's own device key (bound in hostProof), for the check value.
+    /// The sharer desktop's own device key (in the confirmation transcript).
     pub own_device_fingerprint: Option<[u8; 32]>,
-    pub check: Option<PairCheck>,
     /// This Host -> partner: the source of truth for access.
     pub outgoing: Option<PairAccess>,
-    /// Creator: the access the owner chose, granted only when the owner confirms the check value.
+    /// Sharer: the access the owner chose, granted only once the viewer's key confirmation
+    /// matched `expected_device_confirm` (spec §5.5).
     #[serde(default)]
     pub pending_access: Option<PairAccess>,
+    /// The `deviceConfirm` the viewer must send; the code and the CPace key are never stored.
+    #[serde(default)]
+    pub expected_device_confirm: Option<[u8; 32]>,
     /// Partner -> this device (server mirror), display only.
     pub incoming: Option<PairAccess>,
     /// Version of `outgoing` (Unix ms, strictly increasing).
@@ -179,6 +180,34 @@ impl HostStore {
         )?;
         Ok(())
     }
+    /// The pair this Host forgot while the server was unreachable: `DELETE /remote/pair` is
+    /// still owed for it (spec §10 `pair.unpair`).
+    pub fn pending_pair_deletion(&self) -> Result<Option<PairId>> {
+        let value: Option<String> = self
+            .db
+            .query_row(
+                "SELECT value FROM metadata WHERE key='pair_deletion_pending'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        value
+            .map(|v| PairId::try_from(v).map_err(|_| StoreError::Storage))
+            .transpose()
+    }
+    /// Records (`Some`) or clears (`None`) the owed deletion.
+    pub fn set_pending_pair_deletion(&mut self, pair: Option<PairId>) -> Result<()> {
+        match pair {
+            Some(id) => self.db.execute(
+                "INSERT INTO metadata(key,value) VALUES('pair_deletion_pending',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [String::from(id)],
+            )?,
+            None => self
+                .db
+                .execute("DELETE FROM metadata WHERE key='pair_deletion_pending'", [])?,
+        };
+        Ok(())
+    }
     pub fn save_direct_enabled(&mut self, enabled: bool) -> Result<()> {
         self.db.execute(
             "INSERT INTO metadata(key,value) VALUES('direct_enabled',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -235,7 +264,6 @@ pub(crate) mod tests {
             "partner_device_fingerprint": vec![2u8; 32],
             "partner_host_fingerprint": null,
             "own_device_fingerprint": null,
-            "check": "0123ABCD",
             "outgoing": {"preset": "view", "capabilities":
                 ["workspace.read", "terminal.observe", "files.read", "git.read", "chat.read"]},
             "incoming": null,
@@ -287,6 +315,20 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(store.pair_state().unwrap(), Some(old));
+    }
+
+    #[test]
+    fn a_pending_deletion_survives_reopening_and_clears() {
+        let dir = Dir::new();
+        let mut store = open(&dir);
+        assert_eq!(store.pending_pair_deletion().unwrap(), None);
+        let id = state().pair_id;
+        store.set_pending_pair_deletion(Some(id)).unwrap();
+        drop(store);
+        let mut store = open(&dir);
+        assert_eq!(store.pending_pair_deletion().unwrap(), Some(id));
+        store.set_pending_pair_deletion(None).unwrap();
+        assert_eq!(store.pending_pair_deletion().unwrap(), None);
     }
 
     #[test]

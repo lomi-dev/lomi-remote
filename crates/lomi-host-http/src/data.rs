@@ -249,6 +249,14 @@ impl DataTransport {
         )?;
         Ok(())
     }
+    pub fn pair_open(&self, access: &HostAccessCredential) -> Result<PairCodeOpenResult> {
+        self.pair_call(
+            "POST",
+            "/remote/pair/codes/open",
+            Some(&serde_json::json!({})),
+            access,
+        )
+    }
     pub fn pair_redeem(
         &self,
         request: &PairRedeemParams,
@@ -523,6 +531,11 @@ mod loopback_origin_tests {
             Error::PairRemote(ErrorCode::PairExists)
         );
         assert_eq!(pair_failure(400, exists.as_bytes()), Error::HttpStatus);
+        let cancelled = body("PAIR_CODE_CANCELLED", "Pairing code was cancelled.");
+        assert_eq!(
+            pair_failure(409, cancelled.as_bytes()),
+            Error::PairRemote(ErrorCode::PairCodeCancelled)
+        );
         let denied = body("SCOPE_DENIED", "Access denied.");
         assert_eq!(
             pair_failure(403, denied.as_bytes()),

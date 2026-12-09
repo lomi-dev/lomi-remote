@@ -1,13 +1,12 @@
 //! `lomiremote pair|access|unpair` (pairing.md §10): this computer shares with one phone,
 //! browser or desktop. The other device shows a code; `pair <CODE> --access ...` redeems it over
-//! the Host's owner-local `pair.*` calls and the owner confirms the check value.
+//! the Host's owner-local `pair.*` calls (CPace with key confirmation, no comparing of values).
 use lomi_remote_protocol::{
-    AccessPreset, DeviceDisplayName, LocalPairAccessSet, LocalPairConfirm, LocalPairRedeem,
-    PairAccess, PairCode, PairStatus,
-    ipc::{LocalCall, LocalOperatorIntent, LocalResult},
+    AccessPreset, DeviceDisplayName, LocalPairAccessSet, LocalPairRedeem, PairAccess, PairCode,
+    PairStatus,
+    ipc::{LocalCall, LocalResult},
     rpc::Confirmed,
 };
-use std::fmt::Write as _;
 
 /// `gethostname()` without `.local`, lowercase, valid as a device name (1-40 characters).
 pub fn device_name() -> DeviceDisplayName {
@@ -43,12 +42,6 @@ pub fn access_set_call(level: &str) -> Option<LocalCall> {
         operator_intent: Confirmed::Confirmed,
     }))
 }
-fn confirm_call(pair_id: lomi_remote_protocol::PairId) -> LocalCall {
-    LocalCall::PairConfirm(LocalPairConfirm {
-        pair_id,
-        operator_intent: Confirmed::Confirmed,
-    })
-}
 pub fn preset_of(name: &str) -> Option<AccessPreset> {
     match name {
         "view" => Some(AccessPreset::View),
@@ -81,13 +74,6 @@ fn access_line(access: &Option<PairAccess>) -> String {
         }
     }
 }
-/// `XXXX-XXXX` for the 8-symbol check value.
-pub fn check_text(check: &str) -> String {
-    match (check.get(..4), check.get(4..)) {
-        (Some(a), Some(b)) => format!("{a}-{b}"),
-        _ => check.to_owned(),
-    }
-}
 fn label(s: &str) -> String {
     crate::ui::safe_label(s)
 }
@@ -97,37 +83,28 @@ pub fn render(status: &PairStatus) -> String {
     let Some(p) = &status.pair else {
         return "Not paired\n".to_owned();
     };
-    let mut out = format!(
+    format!(
         "Paired with: {} ({})\nThis computer: {}\nYou share with it: {}\nIt shares with you: {}\n",
         label(p.partner.name.as_str()),
         wire(serde_json::to_value(p.partner.kind)),
         label(p.me.name.as_str()),
         access_line(&p.outgoing),
         access_line(&p.incoming),
-    );
-    if let Some(check) = &p.check {
-        let _ = writeln!(out, "Check value: {}", check_text(check.as_str()));
-    }
-    out
+    )
 }
 
-/// "Connected: me ↔ partner" and the check value, once the pair exists.
+/// "Connected: me ↔ partner" once the viewer's key confirmation verified.
 pub fn connected(status: &PairStatus) -> Option<String> {
-    let p = status.pair.as_ref()?;
-    let mut text = format!(
+    let p = status.pair.as_ref().filter(|p| !p.awaiting_confirm)?;
+    Some(format!(
         "Connected: {} ↔ {}",
         label(p.me.name.as_str()),
         label(p.partner.name.as_str())
-    );
-    if let Some(check) = &p.check {
-        let _ = write!(
-            text,
-            "\nCheck value: {} (the other device shows the same)",
-            check_text(check.as_str())
-        );
-    }
-    Some(text)
+    ))
 }
+
+/// Exit code of `pair` when the other device cancelled its code (2 is a wrong code, 7 a conflict).
+pub const CANCELLED_EXIT: u8 = 8;
 
 pub enum CallError {
     Conflict,
@@ -157,6 +134,7 @@ mod link {
                             LocalError::PermissionDenied => 5,
                             LocalError::VersionMismatch => 6,
                             LocalError::Unavailable => 4,
+                            LocalError::Cancelled => CANCELLED_EXIT,
                             _ => 7,
                         })
                     }
@@ -186,13 +164,7 @@ mod link {
 #[cfg(any(unix, windows))]
 pub fn run(profile: &std::path::Path, args: &clap::ArgMatches) -> u8 {
     let json = args.get_flag("json");
-    if args.get_flag("confirm") {
-        return match link::connect(profile) {
-            Ok(mut client) => confirm_pending(&mut client),
-            Err(exit) => exit,
-        };
-    }
-    // clap requires both unless `--confirm`.
+    // clap requires both.
     let (Some(code), Some(preset)) = (
         args.get_one::<String>("code")
             .and_then(|c| lomi_remote_crypto::pairing::parse_code(c)),
@@ -202,7 +174,7 @@ pub fn run(profile: &std::path::Path, args: &clap::ArgMatches) -> u8 {
         return 2;
     };
     match link::connect(profile) {
-        Ok(mut client) => pair(&mut client, code, preset, json, &mut ask_same_code),
+        Ok(mut client) => pair(&mut client, code, preset, json),
         Err(exit) => exit,
     }
 }
@@ -212,56 +184,9 @@ pub fn run(_profile: &std::path::Path, _args: &clap::ArgMatches) -> u8 {
     3
 }
 
-/// `Some(answer)` on a terminal, `None` when there is nobody to ask.
-fn ask_same_code() -> Option<bool> {
-    use std::io::{IsTerminal, Write};
-    if !std::io::stdin().is_terminal() {
-        return None;
-    }
-    print!("Does the other device show the same code? [y/N] ");
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    let _ = std::io::stdin().read_line(&mut line);
-    Some(matches!(line.trim(), "y" | "Y"))
-}
-
-/// `pair --confirm`: the owner compared the check value of a pair left pending.
-fn confirm_pending(link: &mut dyn Link) -> u8 {
-    let pair_id = match link.call(LocalCall::PairStatus {}) {
-        Ok(LocalResult::PairStatus(s)) => s.pair.filter(|p| p.awaiting_confirm).map(|p| p.pair_id),
-        Ok(_) => None,
-        Err(CallError::Exit(exit)) => return exit,
-        Err(CallError::Conflict) => None,
-    };
-    match pair_id {
-        Some(id) => confirm_with(link, id),
-        None => {
-            eprintln!("No pair is waiting for confirmation");
-            7
-        }
-    }
-}
-fn confirm_with(link: &mut dyn Link, pair_id: lomi_remote_protocol::PairId) -> u8 {
-    match link.call(confirm_call(pair_id)) {
-        Ok(_) => {
-            println!("Confirmed. The other device may now connect.");
-            0
-        }
-        Err(CallError::Conflict) => 7,
-        Err(CallError::Exit(exit)) => exit,
-    }
-}
-
-/// Redeems the other device's code and asks the owner to compare the check value (`ask`
-/// answers `None` without a terminal: the pair stays pending). Exit: 0 connected (and confirmed,
-/// or left pending), 2 the code did not match, 7 conflict or codes differ.
-pub fn pair(
-    link: &mut dyn Link,
-    code: PairCode,
-    preset: AccessPreset,
-    json: bool,
-    ask: &mut dyn FnMut() -> Option<bool>,
-) -> u8 {
+/// Redeems the other device's code. Exit: 0 connected (or still waiting for the other device),
+/// 2 the code did not match, 7 a pair exists, 8 the other device cancelled its code.
+pub fn pair(link: &mut dyn Link, code: PairCode, preset: AccessPreset, json: bool) -> u8 {
     let status = match link.call(redeem_call(code, preset)) {
         Ok(LocalResult::PairStatus(status)) => *status,
         Ok(_) => {
@@ -273,8 +198,12 @@ pub fn pair(
             return 7;
         }
         Err(CallError::Exit(2)) => {
-            eprintln!("The code did not match or has expired. Ask the other device for a new one.");
+            eprintln!("The code did not match");
             return 2;
+        }
+        Err(CallError::Exit(CANCELLED_EXIT)) => {
+            eprintln!("The other device cancelled the code");
+            return CANCELLED_EXIT;
         }
         Err(CallError::Exit(exit)) => return exit,
     };
@@ -286,37 +215,13 @@ pub fn pair(
         println!();
     } else if let Some(text) = connected(&status) {
         println!("{text}");
+    } else if let Some(p) = &status.pair {
+        println!(
+            "Waiting for {} to confirm. The pair completes or dissolves on its own within 10 minutes.",
+            label(p.partner.name.as_str())
+        );
     }
-    let Some(id) = status
-        .pair
-        .as_ref()
-        .filter(|p| p.awaiting_confirm)
-        .map(|p| p.pair_id)
-    else {
-        return 0;
-    };
-    match if json { None } else { ask() } {
-        Some(true) => confirm_with(link, id),
-        Some(false) => {
-            let intent = LocalOperatorIntent {
-                operator_intent: Confirmed::Confirmed,
-            };
-            match link.call(LocalCall::Unpair(intent)) {
-                Ok(_) => {
-                    eprintln!("Disconnected: the codes differ.");
-                    7
-                }
-                Err(CallError::Exit(exit)) => exit,
-                Err(CallError::Conflict) => 7,
-            }
-        }
-        None => {
-            println!(
-                "Waiting for your confirmation. Compare the check value on both devices, then run `lomiremote pair --confirm` (or `lomiremote unpair --confirm`). The pair dissolves after 10 minutes."
-            );
-            0
-        }
-    }
+    0
 }
 
 #[cfg(test)]
@@ -344,7 +249,7 @@ mod tests {
                     "outgoing": if awaiting { None } else { PairAccess::preset(AccessPreset::Work) },
                     "incoming": null,
                     "partnerDeviceFingerprint": null, "partnerHostFingerprint": null,
-                    "check": "QS0TWNFM", "awaitingConfirm": awaiting
+                    "awaitingConfirm": awaiting
                 }))
                 .unwrap()
             }),
@@ -383,7 +288,6 @@ mod tests {
         for ok in [
             &["pair", "K7Q4-M2XD", "--access", "full"][..],
             &["pair", "k7q4m2xd", "--access", "view", "--json"],
-            &["pair", "--confirm"],
             &["access"],
             &["access", "set", "off"],
             &["unpair", "--confirm"],
@@ -393,6 +297,7 @@ mod tests {
         for bad in [
             &["pair"][..],
             &["pair", "K7Q4-M2XD"],
+            &["pair", "--confirm"],
             &["pair", "--access", "work"],
             &["pair", "K7Q4-M2XD", "--access", "off"],
             &["access", "set", "custom"],
@@ -412,11 +317,13 @@ mod tests {
         assert_eq!(render(&status(false, false)), "Not paired\n");
         let text = render(&status(true, false));
         assert!(text.contains("Paired with: iPhone (mobile)") && text.contains("work ("));
-        assert!(text.contains("It shares with you: off") && text.contains("QS0T-WNFM"));
+        assert!(text.contains("It shares with you: off") && !text.contains("Check"));
         assert!(connected(&status(false, false)).is_none());
-        assert!(connected(&status(true, true)).is_some_and(|t| {
-            t.starts_with("Connected: woro-server ↔ iPhone") && t.contains("QS0T-WNFM")
-        }));
+        assert_eq!(
+            connected(&status(true, false)).as_deref(),
+            Some("Connected: woro-server ↔ iPhone")
+        );
+        assert!(connected(&status(true, true)).is_none(), "still waiting");
     }
 
     struct Fake {
@@ -442,46 +349,14 @@ mod tests {
             redeem: Ok(LocalResult::PairStatus(Box::new(status(true, awaiting)))),
         }
     }
-    fn sent(c: &Fake, f: impl Fn(&LocalCall) -> bool) -> bool {
-        c.calls.iter().any(f)
-    }
-
     #[test]
-    fn the_owner_confirms_or_the_pair_is_dropped() {
-        let confirmed = |c: &Fake| sent(c, |c| matches!(c, LocalCall::PairConfirm(_)));
-        let unpaired = |c: &Fake| sent(c, |c| matches!(c, LocalCall::Unpair(_)));
-        let mut yes = fake(true);
-        assert_eq!(
-            pair(&mut yes, code(), AccessPreset::Work, false, &mut || Some(
-                true
-            )),
-            0
-        );
-        assert!(matches!(yes.calls[0], LocalCall::PairRedeem(_)));
-        assert!(confirmed(&yes) && !unpaired(&yes));
-        let mut no = fake(true);
-        assert_eq!(
-            pair(&mut no, code(), AccessPreset::Work, false, &mut || Some(
-                false
-            )),
-            7
-        );
-        assert!(unpaired(&no) && !confirmed(&no));
-        // No terminal, or `--json`: left pending, nothing sent.
-        let mut quiet = fake(true);
-        assert_eq!(
-            pair(&mut quiet, code(), AccessPreset::Work, false, &mut || None),
-            0
-        );
-        assert!(!confirmed(&quiet) && !unpaired(&quiet));
-        let mut json = fake(true);
-        assert_eq!(
-            pair(&mut json, code(), AccessPreset::Work, true, &mut || Some(
-                true
-            )),
-            0
-        );
-        assert!(!confirmed(&json) && !unpaired(&json));
+    fn a_redeem_is_a_single_call_and_no_confirmation_is_sent() {
+        for (awaiting, json) in [(false, false), (true, false), (false, true)] {
+            let mut c = fake(awaiting);
+            assert_eq!(pair(&mut c, code(), AccessPreset::Work, json), 0);
+            assert_eq!(c.calls.len(), 1);
+            assert!(matches!(c.calls[0], LocalCall::PairRedeem(_)));
+        }
     }
 
     #[test]
@@ -491,17 +366,11 @@ mod tests {
                 calls: Vec::new(),
                 redeem,
             };
-            pair(&mut c, code(), AccessPreset::Work, true, &mut || None)
+            pair(&mut c, code(), AccessPreset::Work, true)
         };
         assert_eq!(run(Err(CallError::Conflict)), 7);
-        assert_eq!(run(Err(CallError::Exit(2))), 2, "wrong or expired code");
+        assert_eq!(run(Err(CallError::Exit(2))), 2, "wrong code");
+        assert_eq!(run(Err(CallError::Exit(CANCELLED_EXIT))), 8, "cancelled");
         assert_eq!(run(Err(CallError::Exit(4))), 4, "server unreachable");
-    }
-
-    #[test]
-    fn pair_confirm_needs_a_pending_pair() {
-        let mut none = fake(false);
-        assert_eq!(confirm_pending(&mut none), 7, "status() has no pair");
-        assert!(!sent(&none, |c| matches!(c, LocalCall::PairConfirm(_))));
     }
 }

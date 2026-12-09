@@ -439,7 +439,7 @@ mod tests {
             partner_device_fingerprint: Some([7; 32]),
             partner_host_fingerprint: None,
             own_device_fingerprint: None,
-            check: None,
+            expected_device_confirm: None,
             outgoing: PairAccess::preset(AccessPreset::Work),
             pending_access: None,
             incoming: None,

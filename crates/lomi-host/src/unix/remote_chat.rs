@@ -4259,7 +4259,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","del
             partner_device_fingerprint: Some([partner; 32]),
             partner_host_fingerprint: None,
             own_device_fingerprint: None,
-            check: None,
+            expected_device_confirm: None,
             outgoing,
             pending_access: None,
             incoming: None,

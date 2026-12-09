@@ -868,11 +868,6 @@ impl Coordinator {
                 .ok_or(LocalError::Unavailable)?
                 .access_set(params)
                 .map(|s| LocalResult::PairStatus(Box::new(s))),
-            LocalCall::PairConfirm(params) => self
-                .pairing()
-                .ok_or(LocalError::Unavailable)?
-                .confirm(params)
-                .map(|s| LocalResult::PairStatus(Box::new(s))),
             LocalCall::Unpair(_) => self
                 .pairing()
                 .ok_or(LocalError::Unavailable)?
