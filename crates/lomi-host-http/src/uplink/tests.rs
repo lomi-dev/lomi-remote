@@ -191,6 +191,34 @@ fn pair_events_reach_the_roster_and_malformed_ones_are_dropped() {
             tunnels::PairEvent::Revoked(_)
         ))]
     ));
+    let Value::Object(data) =
+        json!({"seq": "9121", "pairId": uuid(7), "deviceConfirm": "ab".repeat(32)})
+    else {
+        panic!()
+    };
+    assert!(matches!(
+        s.on_frame(Frame::Event {
+            name: "pair.confirmed".into(),
+            data
+        })[..],
+        [Effect::Device(tunnels::DeviceEvent::Pair(
+            tunnels::PairEvent::Confirmed(_)
+        ))]
+    ));
+    let Value::Object(data) =
+        json!({"seq": "9121", "pairId": uuid(7), "deviceConfirm": "ab".repeat(32)})
+    else {
+        panic!()
+    };
+    assert!(matches!(
+        s.on_frame(Frame::Event {
+            name: "pair.confirmed".into(),
+            data
+        })[..],
+        [Effect::Device(tunnels::DeviceEvent::Pair(
+            tunnels::PairEvent::Confirmed(_)
+        ))]
+    ));
     // unknown fields and empty data are dropped without closing the link
     let Value::Object(extra) =
         json!({"seq": "1", "pairId": uuid(7), "epoch": "4", "revokedBy": "account", "x": 1})
@@ -203,6 +231,7 @@ fn pair_events_reach_the_roster_and_malformed_ones_are_dropped() {
             data: extra,
         },
         event("pair.created"),
+        event("pair.confirmed"),
         event("pair.access.changed"),
     ] {
         assert!(s.on_frame(frame).is_empty());

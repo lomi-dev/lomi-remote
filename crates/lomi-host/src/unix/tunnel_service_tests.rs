@@ -11,7 +11,7 @@ use lomi_remote_core::{
 };
 use lomi_remote_crypto::{
     Identity, Role,
-    pairing::{NONE, PairKey},
+    pairing::{NONE, ViewerExchange},
 };
 use lomi_remote_protocol::{
     ipc::{ChatLevel, LocalAuthConfiguration, LocalAuthProvider, LocalFileAcknowledgement},
@@ -615,7 +615,7 @@ fn pair_state(partner: &Identity, preset: Option<AccessPreset>) -> PairState {
         partner_device_fingerprint: Some(partner.public_bundle().bundle.fingerprint().unwrap()),
         partner_host_fingerprint: None,
         own_device_fingerprint: None,
-        check: None,
+        expected_device_confirm: None,
         outgoing: preset.map(access),
         pending_access: None,
         incoming: None,
@@ -1682,8 +1682,8 @@ fn a_stream_for_an_unshared_workspace_is_refused_for_every_kind() {
 // ---- device pairing: access, admission, `workspace.recent/open`, the pairing flow -------------
 
 use lomi_remote_protocol::{
-    DecimalU64, LocalHostEvent, LocalPairAccessSet, LocalPairConfirm, LocalPairRedeem,
-    PairAccessPutParams, PairAccessPutResult, PairCode, PairDeleteResult, PairGetResult,
+    DecimalU64, LocalHostEvent, LocalPairAccessSet, LocalPairRedeem, PairAccessPutParams,
+    PairAccessPutResult, PairCode, PairCodeOpenResult, PairDeleteResult, PairGetResult,
     PairRedeemParams, PairRedeemResult,
     ipc::{LocalCall, LocalError, LocalResult},
 };
@@ -1693,6 +1693,8 @@ use lomi_remote_protocol::{
 struct FakeApi {
     calls: Mutex<Vec<&'static str>>,
     redeemed: Mutex<Option<PairRedeemParams>>,
+    /// The answer of `open`.
+    open_result: Mutex<Option<PairCodeOpenResult>>,
     /// The answer of `redeem`.
     redeem_result: Mutex<Option<PairRedeemResult>>,
     puts: Mutex<Vec<PairAccessPutParams>>,
@@ -1711,6 +1713,10 @@ impl FakeApi {
     }
 }
 impl pairing::PairApi for FakeApi {
+    fn open(&self) -> Result<PairCodeOpenResult, pairing::ApiError> {
+        self.note("open");
+        Ok(self.open_result.lock().unwrap().clone().unwrap())
+    }
     fn redeem(&self, p: &PairRedeemParams) -> Result<PairRedeemResult, pairing::ApiError> {
         self.note("redeem");
         *self.redeemed.lock().unwrap() = Some(p.clone());
@@ -1735,6 +1741,63 @@ impl pairing::PairApi for FakeApi {
         self.note("delete");
         Ok(PairDeleteResult { revoked: true })
     }
+}
+
+/// The server's answers for the phone `device_fp` that shows `code` (`viewer`'s exchange).
+fn phone_exchange(
+    api: &FakeApi,
+    viewer: &ViewerExchange,
+    host_fp: &[u8; 32],
+    device_fp: &[u8; 32],
+) {
+    let viewer_json = json!({"kind": "mobile", "name": "Phone",
+        "deviceId": dashed(&DEVICE_ID), "hostId": null,
+        "deviceFingerprint": hex(device_fp), "hostFingerprint": null});
+    let open = json!({"sid": hex(viewer.sid()), "ya": hex(viewer.ya()),
+        "pairId": dashed(&PAIR_ID), "exchange": 1, "viewer": viewer_json});
+    let result = json!({"pair": {
+        "pairId": dashed(&PAIR_ID), "epoch": "1", "createdAt": "1", "you": 1,
+        "members": [
+            {"slot": 1, "kind": "host", "name": "Host", "deviceId": null,
+             "hostId": dashed(&HOST_ID), "deviceFingerprint": null,
+             "hostFingerprint": hex(host_fp), "lastSeenAt": null},
+            {"slot": 2, "kind": "mobile", "name": "Phone",
+             "deviceId": dashed(&DEVICE_ID), "hostId": null,
+             "deviceFingerprint": hex(device_fp), "hostFingerprint": null,
+             "lastSeenAt": null}],
+        "access": []}});
+    *api.open_result.lock().unwrap() = Some(serde_json::from_value(open).unwrap());
+    *api.redeem_result.lock().unwrap() = Some(serde_json::from_value(result).unwrap());
+}
+/// The `pair.confirmed` feed event the phone sends once it verified the Host's `hostConfirm`;
+/// `tamper` sends a wrong `deviceConfirm`.
+fn phone_confirmed(
+    api: &FakeApi,
+    viewer: ViewerExchange,
+    host_fp: &[u8; 32],
+    device_fp: &[u8; 32],
+    tamper: bool,
+) -> DeviceEvent {
+    let params = api.redeemed.lock().unwrap().clone().unwrap();
+    let confirm = if tamper {
+        [0xab; 32]
+    } else {
+        viewer
+            .finish(
+                &unhex::<32>(params.yb.expose_wire()).unwrap(),
+                &unhex::<32>(params.host_confirm.expose_wire()).unwrap(),
+                host_fp,
+                &NONE,
+                device_fp,
+                &NONE,
+                &PAIR_ID,
+            )
+            .expect("the Host's confirmation verifies")
+    };
+    feed(
+        "pair.confirmed",
+        json!({"seq": "3", "pairId": dashed(&PAIR_ID), "deviceConfirm": hex(&confirm)}),
+    )
 }
 
 /// Polls `done` for up to 10 seconds.
@@ -2327,60 +2390,47 @@ fn pairing_end_to_end_redeem_proof_access_admission_and_revocation() {
     assert_eq!(early.engine.len(), 0, "no pair, no admission");
     drop(early);
 
-    // the phone shows a code; the CLI redeems it: the server gets lookup and hostProof, never
-    // the code, and answers with the viewer's deviceProof
+    // the phone shows a code; the CLI redeems it: the server gets the CPace answer and
+    // hostConfirm, never the code; the phone's key confirmation arrives as `pair.confirmed`
     let code = PairCode::try_from("K7Q4M2XD".to_owned()).unwrap();
-    let key = PairKey::derive(&code, &ACCOUNT);
-    let result = json!({
-        "pair": {
-            "pairId": dashed(&PAIR_ID), "epoch": "1", "createdAt": "1", "you": 1,
-            "members": [
-                {"slot": 1, "kind": "host", "name": "Host", "deviceId": null,
-                 "hostId": dashed(&HOST_ID), "deviceFingerprint": null,
-                 "hostFingerprint": hex(&host_fp), "lastSeenAt": null},
-                {"slot": 2, "kind": "mobile", "name": "Phone",
-                 "deviceId": dashed(&DEVICE_ID), "hostId": null,
-                 "deviceFingerprint": hex(&device_fp), "hostFingerprint": null,
-                 "lastSeenAt": null}],
-            "access": []},
-        "deviceProof": hex(&key.device_proof(&device_fp, &NONE))});
-    *api.redeem_result.lock().unwrap() = Some(serde_json::from_value(result).unwrap());
-    let status = pairing
-        .redeem(LocalPairRedeem {
-            code,
-            access: access(AccessPreset::Work),
-            name: DeviceDisplayName::try_from("Host".to_owned()).unwrap(),
-            device: None,
-            operator_intent: Confirmed::Confirmed,
+    let viewer = ViewerExchange::start_with(&code, &ACCOUNT, [7; 16], &[9; 64]).unwrap();
+    phone_exchange(&api, &viewer, &host_fp, &device_fp);
+    let redeem = {
+        let pairing = pairing.clone();
+        std::thread::spawn(move || {
+            pairing.redeem(LocalPairRedeem {
+                code,
+                access: access(AccessPreset::Work),
+                name: DeviceDisplayName::try_from("Host".to_owned()).unwrap(),
+                device: None,
+                operator_intent: Confirmed::Confirmed,
+            })
         })
-        .unwrap();
-    assert!(status.pair.unwrap().awaiting_confirm);
-    assert_eq!(api.count("redeem"), 1);
-    let params = api.redeemed.lock().unwrap().clone().unwrap();
-    assert_eq!(
-        serde_json::to_value(&params.lookup).unwrap(),
-        json!(hex(&key.lookup()))
-    );
-    assert_eq!(
-        serde_json::to_value(&params.host_proof).unwrap(),
-        json!(hex(&key.host_proof(&host_fp, &NONE)))
-    );
-    assert_eq!(String::from(params.name.clone()), "Host");
-    assert!(
+    };
+    eventually("the pending pair", || {
         fx.store(|s| s.pair_state().unwrap())
             .is_some_and(|p| p.pending_access.is_some())
-    );
+    });
+    assert_eq!(api.count("open"), 1);
+    assert_eq!(api.count("redeem"), 1);
+    let params = api.redeemed.lock().unwrap().clone().unwrap();
+    assert_eq!(String::from(params.name.clone()), "Host");
     assert_eq!(
         api.count("access_put"),
         0,
-        "nothing is published before the owner confirms"
+        "nothing is published before the viewer confirms"
     );
-    pairing
-        .confirm(LocalPairConfirm {
-            pair_id: PairId::from_bytes(PAIR_ID).unwrap(),
-            operator_intent: lomi_remote_protocol::rpc::Confirmed::Confirmed,
-        })
-        .unwrap();
+    let event = phone_confirmed(&api, viewer, &host_fp, &device_fp, false);
+    roster.apply(&event);
+    assert!(
+        !redeem
+            .join()
+            .unwrap()
+            .unwrap()
+            .pair
+            .unwrap()
+            .awaiting_confirm
+    );
     eventually("the pair and its mirror", || {
         api.count("access_put") == 1
             && fx
@@ -2450,7 +2500,7 @@ fn pairing_end_to_end_redeem_proof_access_admission_and_revocation() {
 }
 
 #[test]
-fn a_wrong_device_proof_on_redeem_dissolves_the_pair_and_stores_nothing() {
+fn a_wrong_device_confirm_dissolves_the_pair_and_stores_nothing() {
     let fx = Fx::new(false);
     fx.store(|s| s.clear_pair_state().unwrap());
     pairing::REVISION.fetch_add(1, Ordering::AcqRel);
@@ -2463,40 +2513,32 @@ fn a_wrong_device_proof_on_redeem_dissolves_the_pair_and_stores_nothing() {
         .bundle
         .fingerprint()
         .unwrap();
-    let code = PairCode::try_from("K7Q4M2XD".to_owned()).unwrap();
-    // a proof made with another code
-    let other = PairKey::derive(
-        &lomi_remote_crypto::pairing::generate_code().unwrap(),
-        &ACCOUNT,
-    );
     let host_fp = fx.host.public_bundle().bundle.fingerprint().unwrap();
-    let result = json!({
-        "pair": {
-            "pairId": dashed(&PAIR_ID), "epoch": "1", "createdAt": "1", "you": 1,
-            "members": [
-                {"slot": 1, "kind": "host", "name": "Host", "deviceId": null,
-                 "hostId": dashed(&HOST_ID), "deviceFingerprint": null,
-                 "hostFingerprint": hex(&host_fp), "lastSeenAt": null},
-                {"slot": 2, "kind": "mobile", "name": "Phone",
-                 "deviceId": dashed(&DEVICE_ID), "hostId": null,
-                 "deviceFingerprint": hex(&device_fp), "hostFingerprint": null,
-                 "lastSeenAt": null}],
-            "access": []},
-        "deviceProof": hex(&other.device_proof(&device_fp, &NONE))});
-    *api.redeem_result.lock().unwrap() = Some(serde_json::from_value(result).unwrap());
-    assert_eq!(
-        pairing
-            .redeem(LocalPairRedeem {
+    let code = PairCode::try_from("K7Q4M2XD".to_owned()).unwrap();
+    let viewer = ViewerExchange::start_with(&code, &ACCOUNT, [7; 16], &[9; 64]).unwrap();
+    phone_exchange(&api, &viewer, &host_fp, &device_fp);
+    let redeem = {
+        let pairing = pairing.clone();
+        std::thread::spawn(move || {
+            pairing.redeem(LocalPairRedeem {
                 code,
                 access: access(AccessPreset::View),
                 name: DeviceDisplayName::try_from("Host".to_owned()).unwrap(),
                 device: None,
                 operator_intent: Confirmed::Confirmed,
             })
-            .map(|_| ()),
+        })
+    };
+    eventually("the pending pair", || {
+        fx.store(|s| s.pair_state().unwrap()).is_some()
+    });
+    let event = phone_confirmed(&api, viewer, &host_fp, &device_fp, true);
+    roster.apply(&event);
+    assert_eq!(
+        redeem.join().unwrap().map(|_| ()),
         Err(LocalError::InvalidArgument)
     );
-    assert_eq!(api.count("delete"), 1, "the Host dissolves the pair");
+    eventually("the Host dissolves the pair", || api.count("delete") == 1);
     assert!(
         fx.store(|s| s.pair_state().unwrap()).is_none(),
         "nothing stored"

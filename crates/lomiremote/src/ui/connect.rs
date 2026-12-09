@@ -1,5 +1,5 @@
 //! "Connect a device" screen: pairing status, "I have a code" (the other device's code and the
-//! access preset in one form), confirming the check value, the access and unpairing, over the
+//! access preset in one form), the access and unpairing, over the
 //! Host's `pair.*` calls (pairing.md §10). Same flow as `lomiremote pair|access|unpair`; the Host
 //! answers each poll, nothing is pushed here.
 use super::{Backend, shortcuts, theme};
@@ -7,7 +7,7 @@ use crate::pairing;
 use crossterm::event::{KeyCode, KeyEvent};
 use lomi_remote_crypto::pairing::parse_code;
 use lomi_remote_protocol::{
-    LocalPairConfirm, PairStatus,
+    PairStatus,
     ipc::{LocalCall, LocalOperatorIntent, LocalResult},
     rpc::Confirmed,
 };
@@ -85,9 +85,12 @@ impl Connect {
     fn paired(&self) -> bool {
         self.status.as_ref().is_some_and(|s| s.pair.is_some())
     }
-    fn awaiting(&self) -> Option<lomi_remote_protocol::PairId> {
-        let p = self.status.as_ref()?.pair.as_ref()?;
-        p.awaiting_confirm.then_some(p.pair_id)
+    /// The other device's key confirmation is still outstanding.
+    fn awaiting(&self) -> bool {
+        self.status
+            .as_ref()
+            .and_then(|s| s.pair.as_ref())
+            .is_some_and(|p| p.awaiting_confirm)
     }
     fn close(&mut self) {
         self.open = false;
@@ -135,7 +138,7 @@ impl Connect {
                         let result = backend.request(pairing::redeem_call(code, preset));
                         self.apply(
                             result,
-                            "That did not work: the code did not match or has expired, or a device is already paired.",
+                            "That did not work: the code did not match, was cancelled or has expired, or a device is already paired.",
                         );
                     }
                     _ => self.mode = Mode::Code { input, index },
@@ -158,7 +161,10 @@ impl Connect {
                     self.mode = Mode::Status;
                     if let Some(call) = pairing::access_set_call(LEVELS[index]) {
                         let result = backend.request(call);
-                        self.apply(result, "That did not work. Confirm the check value first.");
+                        self.apply(
+                            result,
+                            "That did not work. Wait until the other device has confirmed.",
+                        );
                     }
                 }
                 KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Status,
@@ -173,16 +179,7 @@ impl Connect {
                         index: 1,
                     }
                 }
-                KeyCode::Char('y') if self.awaiting().is_some() => {
-                    if let Some(pair_id) = self.awaiting() {
-                        let result = backend.request(LocalCall::PairConfirm(LocalPairConfirm {
-                            pair_id,
-                            operator_intent: Confirmed::Confirmed,
-                        }));
-                        self.apply(result, "The pair could not be confirmed. Try again.");
-                    }
-                }
-                KeyCode::Char('a') if self.paired() && self.awaiting().is_none() => {
+                KeyCode::Char('a') if self.paired() && !self.awaiting() => {
                     self.mode = Mode::Choose { index: 1 }
                 }
                 KeyCode::Char('u') if self.paired() => self.mode = Mode::ConfirmUnpair,
@@ -207,14 +204,10 @@ impl Connect {
         for line in pairing::render(status).lines() {
             lines.push(plain(line.to_owned()));
         }
-        if self.awaiting().is_some() {
+        if self.awaiting() {
             lines.push(Line::raw(""));
             lines.push(muted(
-                "Compare the check value on both devices. y: codes match (grants access)."
-                    .to_owned(),
-            ));
-            lines.push(muted(
-                "u: codes differ (disconnects). Unconfirmed, the pair dissolves after 10 minutes."
+                "Waiting for the other device to confirm. Unconfirmed, the pair dissolves after 10 minutes."
                     .to_owned(),
             ));
         }
@@ -249,9 +242,7 @@ impl Connect {
 
         let mut lines = self.lines();
         let hint = match self.mode {
-            Mode::Status if self.awaiting().is_some() => {
-                "y codes match  u codes differ  r refresh  esc close"
-            }
+            Mode::Status if self.awaiting() => "u disconnect  r refresh  esc close",
             Mode::Status if self.paired() => "a access  u disconnect  r refresh  esc close",
             Mode::Status => "c I have a code  r refresh  esc close",
             Mode::Choose { .. } => "up/down choose  enter confirm  esc back",

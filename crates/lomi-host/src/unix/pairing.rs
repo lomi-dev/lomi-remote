@@ -8,8 +8,9 @@
 //! - the owner's local IPC: `pair.*` and the `host.events` subscription.
 //!
 //! This Host is the sharer (slot 1): the owner types the code the viewer shows, `pair.redeem`
-//! verifies the viewer's proof and keys, and the chosen access stays pending until the owner
-//! confirms the check value. The code is never stored here. Reconcile, flush and the dissolve
+//! answers the viewer's CPace exchange (§5.4), and the chosen access stays pending until the
+//! viewer's key confirmation arrives as `pair.confirmed` and matches (§5.5). The code and the
+//! CPace key are never stored here. Reconcile, flush and the dissolve
 //! timer run on the pairing worker thread, never on the uplink thread; the worker sleeps until a
 //! job arrives or an unconfirmed pair is due.
 use lomi_host_http::{
@@ -23,14 +24,14 @@ use lomi_host_http::{
     },
 };
 use lomi_host_store::{HostStore, PairState};
-use lomi_remote_crypto::pairing::{self as crypto, NONE, PairKey};
+use lomi_remote_crypto::pairing::{self as crypto, NONE};
 use lomi_remote_protocol::{
     AccessPreset, Capability, DecimalU64, ErrorCode, HostAccessCredential, HostId,
-    IdentityFingerprintHex, LocalHostEvent, LocalPairAccessSet, LocalPairConfirm, LocalPairRedeem,
-    LocalPairTrust, LocalWorkspaceOpenRequest, PAIR_CODE_TTL_MS, PairAccess, PairAccessPutParams,
-    PairAccessPutResult, PairDeleteResult, PairGetResult, PairHostIdentity, PairLookupHex,
-    PairMemberKind, PairMemberRecord, PairPeer, PairProofHex, PairRecord, PairRedeemParams,
-    PairRedeemResult, PairSlot, PairStatus, PairView,
+    IdentityFingerprintHex, LocalHostEvent, LocalPairAccessSet, LocalPairRedeem, LocalPairTrust,
+    LocalWorkspaceOpenRequest, PAIR_CODE_TTL_MS, PairAccess, PairAccessPutParams,
+    PairAccessPutResult, PairCodeOpenResult, PairConfirmHex, PairConfirmedEvent, PairDeleteResult,
+    PairGetResult, PairHostIdentity, PairId, PairMemberKind, PairMemberRecord, PairPeer,
+    PairPointHex, PairRecord, PairRedeemParams, PairRedeemResult, PairSlot, PairStatus, PairView,
     ipc::LocalError,
     tunnel::{Hello, StaleEpoch},
 };
@@ -65,6 +66,12 @@ const RETRY_FIRST: Duration = if cfg!(test) {
     Duration::from_secs(2)
 };
 const RETRY_MAX: Duration = Duration::from_secs(60);
+/// How long `pair.redeem` waits for the viewer's key confirmation (spec §10).
+const CONFIRM_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(30)
+};
 
 /// A failed call to the pairing API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +88,7 @@ type ApiResult<T> = Result<T, ApiError>;
 
 /// `/remote/pair/*` with the Host credential (spec §7). A trait so tests play the server.
 pub(super) trait PairApi: Send + Sync {
+    fn open(&self) -> ApiResult<PairCodeOpenResult>;
     fn redeem(&self, p: &PairRedeemParams) -> ApiResult<PairRedeemResult>;
     fn get(&self) -> ApiResult<PairGetResult>;
     fn access_put(&self, p: &PairAccessPutParams) -> ApiResult<PairAccessPutResult>;
@@ -100,6 +108,9 @@ fn http<T>(
     })
 }
 impl PairApi for HttpApi {
+    fn open(&self) -> ApiResult<PairCodeOpenResult> {
+        http(|t, a| t.pair_open(a))
+    }
     fn redeem(&self, p: &PairRedeemParams) -> ApiResult<PairRedeemResult> {
         http(|t, a| t.pair_redeem(p, a))
     }
@@ -136,6 +147,11 @@ struct Inner {
     /// A `pair.redeem` is between the server creating the pair and this Host storing it: a
     /// reconcile must not take that pair for an unverified one.
     redeeming: bool,
+    /// `pair.redeem` waits for the viewer's confirmation: `true` granted, `false` the code did
+    /// not match (wrong confirmation, or the pair was revoked/dissolved first).
+    waiter: Option<SyncSender<bool>>,
+    /// `pair.confirmed` / `pair.revoked` that arrived while the redeem had not stored the pair yet.
+    early: Vec<PairEvent>,
     /// The server confirmed the pair in this uplink connection (§11.6); the direct path admits
     /// nobody before.
     confirmed: bool,
@@ -147,6 +163,8 @@ struct Inner {
 enum Job {
     Reconcile,
     Flush,
+    /// Pay the owed `DELETE /remote/pair` now (a wrong confirmation); a failure backs off.
+    Delete,
     /// Recompute the worker's wake-up.
     Wake,
 }
@@ -205,7 +223,6 @@ fn view(state: &PairState) -> PairView {
             .as_ref()
             .map(fingerprint_hex),
         partner_host_fingerprint: state.partner_host_fingerprint.as_ref().map(fingerprint_hex),
-        check: state.check.clone(),
         awaiting_confirm: state.pending_access.is_some(),
     }
 }
@@ -267,9 +284,47 @@ impl Inner {
             hook(access);
         }
     }
+    fn notify(&mut self, granted: bool) {
+        if let Some(waiter) = self.waiter.take() {
+            let _ = waiter.try_send(granted);
+        }
+    }
+    /// Forgets the pair at once and owes the server its `DELETE /remote/pair` (§10): the owner
+    /// sees no pair even while the server cannot be reached.
+    fn dissolve(&mut self) {
+        if let Some(state) = self.state() {
+            let _ = self.store().set_pending_pair_deletion(Some(state.pair_id));
+        }
+        self.forget();
+    }
+    /// `pair.confirmed`: `Some(true)` the viewer's confirmation matched and the access is
+    /// granted, `Some(false)` it did not (the pair is dissolved), `None` not for a pending pair.
+    fn on_confirmed(&mut self, e: &PairConfirmedEvent, now: u64) -> Option<bool> {
+        let mut state = self.state().filter(|s| s.pair_id == e.pair_id)?;
+        let (pending, expected) = (
+            state.pending_access.take()?,
+            state.expected_device_confirm.take()?,
+        );
+        let matches = crypto::hex32(e.device_confirm.expose_wire())
+            .is_some_and(|got| crypto::verify_device_confirm(&expected, &got));
+        state.outgoing = Some(pending);
+        state.version = now.max(state.version + 1);
+        state.mirror_pending = true;
+        if !matches || self.store().save_pair_state(&state).is_err() {
+            self.dissolve();
+            return Some(false);
+        }
+        self.apply(state.partner_device_fingerprint, state.outgoing.as_ref());
+        self.changed();
+        self.notify(true);
+        Some(true)
+    }
     /// The pair is gone (revoked, replaced, unpaired): access and pins go with it.
     fn forget(&mut self) -> Option<[u8; 32]> {
         let old = self.state();
+        if old.as_ref().is_some_and(|s| s.pending_access.is_some()) {
+            self.notify(false);
+        }
         self.clear();
         let partner = old.as_ref().and_then(|s| s.partner_device_fingerprint);
         self.apply(partner, None);
@@ -343,6 +398,8 @@ impl Pairing {
                 revoked_ids: BTreeSet::new(),
                 subscribers: Vec::new(),
                 redeeming: false,
+                waiter: None,
+                early: Vec::new(),
                 confirmed: false,
                 connection: 0,
             })),
@@ -418,9 +475,8 @@ impl Pairing {
         self.lock().status()
     }
 
-    /// `pair.redeem`: derive from the viewer's code, `POST /remote/pair/redeem`, verify the
-    /// viewer's `deviceProof` and keys, store the pair with the chosen access pending (the owner
-    /// confirms the check value first, F1).
+    /// `pair.redeem` (spec §10): open the viewer's exchange, answer it (CPace, §5.4), redeem,
+    /// store the pair with the chosen access pending, then wait for the viewer's confirmation.
     pub(super) fn redeem(&self, p: LocalPairRedeem) -> Result<PairStatus, LocalError> {
         let own_device = match &p.device {
             Some(d) => Some(
@@ -434,9 +490,12 @@ impl Pairing {
                 return Err(LocalError::Conflict);
             }
             inner.redeeming = true;
+            inner.early.clear();
         }
         let result = self.redeem_checked(&p, own_device);
-        self.lock().redeeming = false;
+        let mut inner = self.lock();
+        inner.redeeming = false;
+        inner.waiter = None;
         result
     }
 
@@ -449,40 +508,67 @@ impl Pairing {
             let inner = self.lock();
             (inner.account, inner.host_fp)
         };
-        let key = PairKey::derive(&p.code, &account);
+        // A deletion still owed goes first (§10).
+        if !settle_deletion(&self.inner, &*self.api) {
+            return Err(LocalError::Unavailable);
+        }
+        let open = self.api.open().map_err(api_error)?;
+        let bad_server = LocalError::Unavailable;
+        let sid = unhex(open.sid.expose_wire()).ok_or(bad_server)?;
+        let ya = unhex(open.ya.expose_wire()).ok_or(bad_server)?;
+        let device_fp = fp_of(&open.viewer.device_fingerprint)
+            .filter(|f| *f != NONE)
+            .ok_or(bad_server)?;
+        let viewer_host_fp = fp_of(&open.viewer.host_fingerprint).ok_or(bad_server)?;
+        if !open.viewer.kind.can_view() {
+            return Err(LocalError::InvalidArgument);
+        }
+        let own = own_device.unwrap_or(NONE);
+        let pair_id = open.pair_id;
+        let response = crypto::respond(
+            &p.code,
+            &account,
+            &sid,
+            &ya,
+            &host_fp,
+            &own,
+            &device_fp,
+            &viewer_host_fp,
+            &pair_id.to_bytes(),
+        )
+        .map_err(|_| LocalError::InvalidArgument)?;
+        let wire = |e| {
+            let _ = e;
+            bad_server
+        };
         let params = PairRedeemParams {
-            lookup: PairLookupHex::try_from(hex(&key.lookup())).expect("64 lowercase hex"),
-            host_proof: PairProofHex::try_from(hex(
-                &key.host_proof(&host_fp, &own_device.unwrap_or(NONE))
-            ))
-            .expect("64 lowercase hex"),
+            sid: open.sid.clone(),
+            yb: PairPointHex::try_from(hex(&response.yb)).map_err(wire)?,
+            host_confirm: PairConfirmHex::try_from(hex(&response.host_confirm)).map_err(wire)?,
             name: p.name.clone(),
             device_id: p.device.as_ref().map(|d| d.device_id),
         };
-        let result = self.api.redeem(&params).map_err(|e| match e {
-            ApiError::Remote {
-                code: ErrorCode::PairExists,
-                ..
-            } => LocalError::Conflict,
-            ApiError::Remote {
-                // Too many wrong codes burn the open code: report it as invalid, not offline.
-                code:
-                    ErrorCode::PairCodeInvalid
-                    | ErrorCode::PairKindInvalid
-                    | ErrorCode::ResourceExhausted,
-                ..
-            } => LocalError::InvalidArgument,
-            _ => LocalError::Unavailable,
-        })?;
+        let result = self.api.redeem(&params).map_err(api_error)?;
         let now = self.now();
-        let Some(viewer) = verified_viewer(&result, &key) else {
-            // The server holds a pair this Host could not verify.
-            let _ = self.api.delete();
+        // The viewer the server put into the pair must be the one this answer was computed for.
+        let viewer = result
+            .pair
+            .members
+            .0
+            .iter()
+            .find(|m| m.slot == PairSlot::VIEWER)
+            .filter(|m| {
+                result.pair.you == Some(PairSlot::SHARER)
+                    && result.pair.pair_id == pair_id
+                    && fp_of(&m.device_fingerprint) == Some(device_fp)
+                    && fp_of(&m.host_fingerprint) == Some(viewer_host_fp)
+            });
+        let Some(viewer) = viewer else {
+            self.dissolve_remote(result.pair.pair_id);
             return Err(LocalError::InvalidArgument);
         };
-        let own = own_device.unwrap_or(NONE);
         let state = PairState {
-            pair_id: result.pair.pair_id,
+            pair_id,
             account_id: account,
             epoch: result.pair.epoch.0,
             created_at: now,
@@ -496,36 +582,60 @@ impl Pairing {
                 name: p.name.clone(),
                 last_seen_at: None,
             },
-            partner: peer(viewer.member),
-            partner_device_id: viewer.member.device_id,
-            partner_device_fingerprint: Some(viewer.device_fp),
-            partner_host_fingerprint: some_fp(viewer.host_fp),
+            partner: peer(viewer),
+            partner_device_id: viewer.device_id,
+            partner_device_fingerprint: Some(device_fp),
+            partner_host_fingerprint: some_fp(viewer_host_fp),
             own_device_fingerprint: own_device,
-            check: Some(crypto::check(
-                &host_fp,
-                &own,
-                &viewer.device_fp,
-                &viewer.host_fp,
-            )),
-            // F1: the partner gets nothing until the owner confirms the check value.
+            // The partner gets nothing until its key confirmation matched.
             outgoing: None,
             pending_access: Some(p.access.clone()),
+            expected_device_confirm: Some(response.expected_device_confirm),
             incoming: None,
             version: now,
             mirror_pending: false,
         };
+        let (tx, rx) = sync_channel(1);
         let mut inner = self.lock();
         if inner.store().save_pair_state(&state).is_err() {
             drop(inner);
-            let _ = self.api.delete();
+            self.dissolve_remote(pair_id);
             return Err(LocalError::Unavailable);
         }
+        inner.waiter = Some(tx);
         inner.changed();
-        let status = inner.status();
+        // A confirmation or revocation that beat the stored record.
+        for event in std::mem::take(&mut inner.early) {
+            match event {
+                PairEvent::Confirmed(e) => {
+                    inner.on_confirmed(&e, now);
+                }
+                PairEvent::Revoked(e) if e.pair_id == pair_id => {
+                    inner.forget();
+                }
+                _ => {}
+            }
+        }
         drop(inner);
-        // The unconfirmed pair dissolves ten minutes from now.
         self.job(Job::Wake);
-        Ok(status)
+        self.job(Job::Flush);
+        match rx.recv_timeout(CONFIRM_WAIT) {
+            Ok(true) => Ok(self.lock().status()),
+            Ok(false) | Err(RecvTimeoutError::Disconnected) => Err(LocalError::InvalidArgument),
+            // The outcome arrives as `pair.changed`.
+            Err(RecvTimeoutError::Timeout) => Ok(self.lock().status()),
+        }
+    }
+
+    /// Revokes the pair on the server; when it cannot be reached the deletion stays owed.
+    fn dissolve_remote(&self, pair_id: PairId) {
+        let _ = self.lock().store().set_pending_pair_deletion(Some(pair_id));
+        self.send_deletion();
+    }
+    fn send_deletion(&self) {
+        if !delete_owed(&self.inner, &*self.api) {
+            self.job(Job::Reconcile);
+        }
     }
 
     /// `pair.trust` (desktop viewer): the sharer's keys its app verified with `hostProof`.
@@ -576,37 +686,18 @@ impl Pairing {
         Ok(status)
     }
 
-    /// `pair.confirm`: the owner saw the same check value on both devices; only now the chosen
-    /// access is granted (F1: the 40-bit code alone does not authenticate the partner's key).
-    pub(super) fn confirm(&self, p: LocalPairConfirm) -> Result<PairStatus, LocalError> {
-        let now = self.now();
+    /// `pair.unpair`: forgotten here at once; the server's `DELETE /remote/pair` is retried on
+    /// reconnect while it cannot be reached.
+    pub(super) fn unpair(&self) -> Result<PairStatus, LocalError> {
         let mut inner = self.lock();
-        let mut state = inner.state().ok_or(LocalError::Conflict)?;
-        if state.pair_id != p.pair_id {
-            return Err(LocalError::InvalidArgument);
-        }
-        state.outgoing = Some(state.pending_access.take().ok_or(LocalError::Conflict)?);
-        state.version = now.max(state.version + 1);
-        state.mirror_pending = true;
-        inner
-            .store()
-            .save_pair_state(&state)
-            .map_err(|_| LocalError::Unavailable)?;
-        inner.apply(state.partner_device_fingerprint, state.outgoing.as_ref());
-        inner.changed();
+        let owed = inner.state().map(|s| s.pair_id);
+        inner.dissolve();
         let status = inner.status();
         drop(inner);
-        self.job(Job::Flush);
+        if owed.is_some() {
+            self.send_deletion();
+        }
         Ok(status)
-    }
-
-    /// `pair.unpair`: the server holds the pair, so it is revoked there first; nothing changes
-    /// here when the server cannot be reached.
-    pub(super) fn unpair(&self) -> Result<PairStatus, LocalError> {
-        self.api.delete().map_err(|_| LocalError::Unavailable)?;
-        let mut inner = self.lock();
-        inner.forget();
-        Ok(inner.status())
     }
 
     /// `host.events`: the current status, then every `pair.changed` and `workspace.open`.
@@ -713,7 +804,27 @@ impl Roster for Pairing {
                 self.job(Job::Reconcile);
                 None
             }
+            DeviceEvent::Pair(PairEvent::Confirmed(e)) => {
+                if inner.redeeming && inner.state().is_none() {
+                    inner.early.push(PairEvent::Confirmed(e.clone()));
+                    return None;
+                }
+                let now = self.now();
+                let verdict = inner.on_confirmed(e, now);
+                drop(inner);
+                match verdict {
+                    Some(true) => self.job(Job::Flush),
+                    // A wrong confirmation: the server's pair is deleted from the worker.
+                    Some(false) => self.job(Job::Delete),
+                    None => {}
+                }
+                None
+            }
             DeviceEvent::Pair(PairEvent::Revoked(e)) => {
+                if inner.redeeming && inner.state().is_none() {
+                    inner.early.push(PairEvent::Revoked(e.clone()));
+                    return None;
+                }
                 if inner.state().is_none_or(|s| s.pair_id != e.pair_id) {
                     return None;
                 }
@@ -791,8 +902,15 @@ impl Worker {
                     self.retry_reconcile(&mut retry);
                 }
                 Ok(Job::Flush) => self.flush(),
+                Ok(Job::Delete) => {
+                    if !delete_owed(&self.inner, &*self.api) {
+                        retry = Some((Instant::now() + RETRY_FIRST, RETRY_FIRST));
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {
-                    self.expire();
+                    if self.expire() && !delete_owed(&self.inner, &*self.api) {
+                        retry = Some((Instant::now(), RETRY_FIRST));
+                    }
                     if retry.is_some_and(|(at, _)| at <= Instant::now()) {
                         self.retry_reconcile(&mut retry);
                     }
@@ -810,18 +928,18 @@ impl Worker {
         let delay = retry.map_or(RETRY_FIRST, |(_, d)| (d * 2).min(RETRY_MAX));
         *retry = Some((Instant::now() + delay, delay));
     }
-    fn expire(&self) {
+    /// An unconfirmed pair dissolves after the code's lifetime (§5.5); `true` when it did.
+    fn expire(&self) -> bool {
         let now = (self.clock)();
         let mut inner = self.lock();
-        // An unconfirmed pair dissolves after the code's lifetime (F1).
         if inner
             .state()
             .is_some_and(|s| s.pending_access.is_some() && s.created_at + PAIR_CODE_TTL_MS <= now)
         {
-            inner.forget();
-            drop(inner);
-            let _ = self.api.delete();
+            inner.dissolve();
+            return true;
         }
+        false
     }
 
     /// §11.6: the server is the truth about the pair. No pair or another pair there: forget
@@ -829,6 +947,9 @@ impl Worker {
     /// `flush`: also send a pending mirror (not when called from `flush` itself).
     /// Returns `false` when the server could not be asked.
     fn reconcile(&self, flush: bool) -> bool {
+        if !settle_deletion(&self.inner, &*self.api) {
+            return false;
+        }
         let connection = self.lock().connection;
         let Ok(PairGetResult { pair }) = self.api.get() else {
             return false;
@@ -892,9 +1013,9 @@ impl Worker {
                     partner_device_fingerprint: None,
                     partner_host_fingerprint: None,
                     own_device_fingerprint: None,
-                    check: None,
                     outgoing: None,
                     pending_access: None,
+                    expected_device_confirm: None,
                     incoming: record
                         .access
                         .0
@@ -968,39 +1089,72 @@ impl Worker {
     }
 }
 
-/// The viewer (slot 2) of a `pair.redeem` answer once its proof and fingerprints
-/// checked out; `None` on any mismatch.
-struct Viewer<'a> {
-    member: &'a PairMemberRecord,
-    device_fp: [u8; 32],
-    /// [`NONE`] when the viewer has no embedded Host.
-    host_fp: [u8; 32],
-}
-
-fn verified_viewer<'a>(r: &'a PairRedeemResult, key: &PairKey) -> Option<Viewer<'a>> {
-    if r.pair.you != Some(PairSlot::SHARER) {
-        return None;
+fn api_error(e: ApiError) -> LocalError {
+    match e {
+        ApiError::Remote {
+            code: ErrorCode::PairExists,
+            ..
+        } => LocalError::Conflict,
+        ApiError::Remote {
+            code: ErrorCode::PairCodeInvalid | ErrorCode::PairKindInvalid,
+            ..
+        } => LocalError::InvalidArgument,
+        ApiError::Remote {
+            code: ErrorCode::PairCodeCancelled,
+            ..
+        } => LocalError::Cancelled,
+        _ => LocalError::Unavailable,
     }
-    let member = r
-        .pair
-        .members
-        .0
-        .iter()
-        .find(|m| m.slot == PairSlot::VIEWER)?;
-    let fp = |f: &Option<IdentityFingerprintHex>| match f {
+}
+/// A wire fingerprint; absent is [`NONE`], malformed is `None`.
+fn fp_of(f: &Option<IdentityFingerprintHex>) -> Option<[u8; 32]> {
+    match f {
         None => Some(NONE),
         Some(f) => crypto::hex32(f.expose_wire()),
+    }
+}
+/// Lowercase hex of any even length.
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// Sends the owed `DELETE /remote/pair` and clears the debt; `false` while it is unreachable.
+fn delete_owed(inner: &Mutex<Inner>, api: &dyn PairApi) -> bool {
+    if api.delete().is_err() {
+        return false;
+    }
+    let inner = inner.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = inner.store().set_pending_pair_deletion(None);
+    true
+}
+/// Pays a deletion left by an unpair, a wrong confirmation or a restart: only while the server
+/// still holds that very pair (a newer one is not ours to delete). `false` while unreachable.
+fn settle_deletion(inner: &Mutex<Inner>, api: &dyn PairApi) -> bool {
+    let owed = {
+        let mut inner = inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ok(Some(owed)) = inner.store().pending_pair_deletion() else {
+            return true;
+        };
+        // A crash between recording the debt and forgetting the pair.
+        if inner.state().is_some_and(|s| s.pair_id == owed) {
+            inner.forget();
+        }
+        owed
     };
-    let device_fp = fp(&member.device_fingerprint).filter(|f| *f != NONE)?;
-    let host_fp = fp(&member.host_fingerprint)?;
-    let proof = crypto::hex32(r.device_proof.expose_wire())?;
-    (member.kind.can_view() && key.verify_device_proof(&device_fp, &host_fp, &proof)).then_some(
-        Viewer {
-            member,
-            device_fp,
-            host_fp,
-        },
-    )
+    match api.get() {
+        Err(_) => false,
+        Ok(PairGetResult { pair }) if pair.as_ref().is_some_and(|p| p.pair_id == owed) => {
+            delete_owed(inner, api)
+        }
+        Ok(_) => {
+            let inner = inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = inner.store().set_pending_pair_deletion(None);
+            true
+        }
+    }
 }
 
 /// This Host's member (`you`) or its partner.
@@ -1013,6 +1167,7 @@ fn member(record: &PairRecord, me: bool) -> Option<&PairMemberRecord> {
 mod tests {
     use super::*;
     use lomi_host_store::Limits;
+    use lomi_remote_crypto::pairing::ViewerExchange;
     use lomi_remote_protocol::{
         DeviceId, HostId, LocalPairDevice, PairAccessRecord, PairCode, PairCreatedEvent, PairId,
         PairRevokedBy, PairRevokedEvent,
@@ -1034,9 +1189,11 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         calls: Mutex<Vec<String>>,
-        /// `lookup` and `hostProof` of the last redeem.
-        lookup: Mutex<Option<String>>,
-        host_proof: Mutex<Option<String>>,
+        /// Answer of `open` (an error when `open_error` is set).
+        opened: Mutex<Option<PairCodeOpenResult>>,
+        open_error: Mutex<Option<ApiError>>,
+        /// The last redeem the Host sent.
+        redeem_params: Mutex<Option<PairRedeemParams>>,
         /// Answer of `redeem` (an error when `redeem_error` is set).
         redeemed: Mutex<Option<PairRedeemResult>>,
         redeem_error: Mutex<Option<ApiError>>,
@@ -1046,6 +1203,7 @@ mod tests {
         pair: Mutex<Option<PairRecord>>,
         /// Errors `access_put` answers with, first to last, before succeeding.
         put_errors: Mutex<Vec<ApiError>>,
+        /// `delete` fails while this is non-zero.
         delete_fails: AtomicU64,
         /// `get` fails this many more times.
         get_fails: AtomicU64,
@@ -1054,15 +1212,24 @@ mod tests {
         fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
         }
+        fn count(&self, call: &str) -> usize {
+            self.calls().iter().filter(|c| *c == call).count()
+        }
         fn log(&self, call: impl Into<String>) {
             self.calls.lock().unwrap().push(call.into());
         }
     }
     impl PairApi for Fake {
+        fn open(&self) -> ApiResult<PairCodeOpenResult> {
+            self.log("open");
+            if let Some(e) = *self.open_error.lock().unwrap() {
+                return Err(e);
+            }
+            Ok(self.opened.lock().unwrap().clone().expect("an open answer"))
+        }
         fn redeem(&self, p: &PairRedeemParams) -> ApiResult<PairRedeemResult> {
             self.log("redeem");
-            *self.lookup.lock().unwrap() = Some(p.lookup.expose_wire().to_owned());
-            *self.host_proof.lock().unwrap() = Some(p.host_proof.expose_wire().to_owned());
+            *self.redeem_params.lock().unwrap() = Some(p.clone());
             std::thread::sleep(Duration::from_millis(self.redeem_ms.load(Ordering::SeqCst)));
             if let Some(e) = *self.redeem_error.lock().unwrap() {
                 return Err(e);
@@ -1099,6 +1266,7 @@ mod tests {
             if self.delete_fails.load(Ordering::SeqCst) > 0 {
                 return Err(ApiError::Unavailable);
             }
+            *self.pair.lock().unwrap() = None;
             Ok(PairDeleteResult { revoked: true })
         }
     }
@@ -1200,30 +1368,85 @@ mod tests {
             operator_intent: lomi_remote_protocol::rpc::Confirmed::Confirmed,
         }
     }
-    /// What the server answers a redeem of `CODE` by the Host with a phone viewer; `proof` is
-    /// the viewer's `deviceProof`.
-    fn redeem_result(proof: [u8; 32]) -> PairRedeemResult {
+    /// The viewer's side of the exchange the Host answers (fixed `sid` and scalar).
+    fn viewer() -> ViewerExchange {
+        ViewerExchange::start_with(&code(), &ACCOUNT, [7; 16], &[9; 64]).unwrap()
+    }
+    /// What `POST /remote/pair/codes/open` answers: the phone, or a desktop with a Host key.
+    fn open_of(v: &ViewerExchange, viewer_host_fp: Option<[u8; 32]>) -> PairCodeOpenResult {
+        serde_json::from_value(serde_json::json!({
+            "sid": hex(v.sid()), "ya": hex(v.ya()), "pairId": PAIR, "exchange": 1,
+            "viewer": {
+                "kind": if viewer_host_fp.is_some() { "desktop" } else { "mobile" },
+                "name": "iPhone",
+                "deviceId": String::from(DeviceId::from_bytes([0x22; 16]).unwrap()),
+                "hostId": viewer_host_fp.map(|_| String::from(HostId::from_bytes([0x33; 16]).unwrap())),
+                "deviceFingerprint": hex(&phone_fp()),
+                "hostFingerprint": viewer_host_fp.map(|f| hex(&f)),
+            }
+        }))
+        .unwrap()
+    }
+    /// The server's answer to the redeem: the sharer and the phone viewer, no access yet.
+    fn redeem_result() -> PairRedeemResult {
         let mut pair = record(PairSlot::SHARER);
         pair.access = BoundedList(vec![]);
-        PairRedeemResult {
-            pair,
-            device_proof: PairProofHex::try_from(hex(&proof)).unwrap(),
+        PairRedeemResult { pair }
+    }
+    /// `pair.confirmed` with the `deviceConfirm` a viewer computes for the Host's last redeem.
+    fn confirmed_event(
+        fake: &Fake,
+        v: ViewerExchange,
+        sharer_device_fp: [u8; 32],
+        viewer_host_fp: [u8; 32],
+    ) -> PairConfirmedEvent {
+        let params = fake
+            .redeem_params
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("a redeem");
+        let device_confirm = v
+            .finish(
+                &unhex(params.yb.expose_wire()).unwrap(),
+                &unhex(params.host_confirm.expose_wire()).unwrap(),
+                &HOST_FP,
+                &sharer_device_fp,
+                &phone_fp(),
+                &viewer_host_fp,
+                &pair_id().to_bytes(),
+            )
+            .expect("the Host's confirmation verifies for the viewer");
+        PairConfirmedEvent {
+            seq: DecimalU64(5),
+            pair_id: pair_id(),
+            device_confirm: PairConfirmHex::try_from(hex(&device_confirm)).unwrap(),
         }
     }
-    fn good_proof() -> [u8; 32] {
-        PairKey::derive(&code(), &ACCOUNT).device_proof(&phone_fp(), &NONE)
+    fn confirmed(p: &mut Pairing, e: PairConfirmedEvent) {
+        Roster::apply(p, &DeviceEvent::Pair(PairEvent::Confirmed(e)));
     }
     impl Rig {
-        /// The Host redeems `CODE` and the server answers as for a phone.
+        /// The server holds the phone's open exchange and will answer the redeem.
+        fn arm(&self) -> ViewerExchange {
+            let v = viewer();
+            *self.fake.opened.lock().unwrap() = Some(open_of(&v, None));
+            *self.fake.redeemed.lock().unwrap() = Some(redeem_result());
+            v
+        }
+        /// The Host redeems `CODE`; without a confirmation it answers after the wait.
         fn redeem(&self) -> Result<PairStatus, LocalError> {
-            *self.fake.redeemed.lock().unwrap() = Some(redeem_result(good_proof()));
+            self.arm();
             self.p.redeem(redeem_params())
         }
-        fn confirm_params(&self) -> LocalPairConfirm {
-            LocalPairConfirm {
-                pair_id: pair_id(),
-                operator_intent: lomi_remote_protocol::rpc::Confirmed::Confirmed,
-            }
+        /// `pair.redeem` on its own thread, once the pair is stored (pending).
+        fn redeem_pending(&self) -> std::thread::JoinHandle<Result<PairStatus, LocalError>> {
+            let p = self.p.clone();
+            let handle = std::thread::spawn(move || p.redeem(redeem_params()));
+            wait("pending pair", || {
+                self.p.state().is_some_and(|s| s.pending_access.is_some())
+            });
+            handle
         }
         fn ready(&mut self) {
             Roster::apply(
@@ -1235,10 +1458,13 @@ mod tests {
                 },
             );
         }
-        /// Pairs the phone with `work` access, verified.
+        /// Pairs the phone with `work` access, confirmed by its key confirmation.
         fn paired(&mut self) {
-            self.redeem().unwrap();
-            self.p.confirm(self.confirm_params()).unwrap();
+            let v = self.arm();
+            let redeem = self.redeem_pending();
+            let event = confirmed_event(&self.fake, v, NONE, NONE);
+            confirmed(&mut self.p, event);
+            redeem.join().unwrap().unwrap();
             wait("mirror", || {
                 self.p.state().is_some_and(|s| !s.mirror_pending)
             });
@@ -1271,36 +1497,23 @@ mod tests {
     }
 
     #[test]
-    fn a_verified_redeem_waits_for_the_owner_then_confirm_grants_and_publishes_the_mirror() {
-        let r = rig();
+    fn a_redeem_waits_for_the_viewers_confirmation_then_grants_and_publishes_the_mirror() {
+        let mut r = rig();
         let (status, events) = r.p.subscribe();
         assert!(status.pair.is_none());
-        let status = r.redeem().unwrap();
-        let key = PairKey::derive(&code(), &ACCOUNT);
-        assert_eq!(
-            r.fake.lookup.lock().unwrap().as_deref(),
-            Some(hex(&key.lookup()).as_str()),
-            "only the lookup reaches the server"
-        );
-        assert_eq!(
-            r.fake.host_proof.lock().unwrap().as_deref(),
-            Some(hex(&key.host_proof(&HOST_FP, &NONE)).as_str())
-        );
-        let view = status.pair.unwrap();
-        assert!(view.awaiting_confirm);
-        assert_eq!(
-            view.check,
-            Some(crypto::check(&HOST_FP, &NONE, &phone_fp(), &NONE)),
-            "the same check the phone computes"
-        );
+        let v = r.arm();
+        let redeem = r.redeem_pending();
+        assert_eq!(&r.fake.calls()[..2], ["open", "redeem"]);
         let state = r.p.state().unwrap();
         assert_eq!(
             state.outgoing, None,
-            "nothing is granted before the owner confirms"
+            "nothing is granted before the confirmation"
         );
         assert_eq!(state.pending_access, Some(work()));
+        assert!(state.expected_device_confirm.is_some());
         assert_eq!(state.me.slot, PairSlot::SHARER);
         assert_eq!(state.partner_device_fingerprint, Some(phone_fp()));
+        assert!(r.p.status().pair.unwrap().awaiting_confirm);
         assert!(r.inbox.take().is_empty(), "no access applied");
         assert!(!r.fake.calls().iter().any(|c| c.starts_with("put")));
         assert_eq!(
@@ -1308,27 +1521,20 @@ mod tests {
             Err(LocalError::Conflict),
             "one pair per account"
         );
-        // A wrong pair id or an access change cannot skip the confirmation.
-        let other = LocalPairConfirm {
-            pair_id: PairId::try_from("99999999-9999-4999-8999-999999999999".to_owned()).unwrap(),
-            ..r.confirm_params()
-        };
-        assert_eq!(r.p.confirm(other), Err(LocalError::InvalidArgument));
         assert_eq!(
             r.p.access_set(LocalPairAccessSet {
                 access: PairAccess::preset(AccessPreset::Full),
                 operator_intent: lomi_remote_protocol::rpc::Confirmed::Confirmed,
             }),
-            Err(LocalError::Conflict)
-        );
-        assert_eq!(r.p.state().unwrap().outgoing, None);
-        let status = r.p.confirm(r.confirm_params()).unwrap();
-        assert!(!status.pair.unwrap().awaiting_confirm);
-        assert_eq!(
-            r.p.confirm(r.confirm_params()),
             Err(LocalError::Conflict),
-            "nothing pending any more"
+            "access cannot skip the confirmation"
         );
+        // The viewer verified hostConfirm over the Host's real fingerprints, so the Host put
+        // its own into the transcript; its deviceConfirm is the one expected.
+        let event = confirmed_event(&r.fake, v, NONE, NONE);
+        confirmed(&mut r.p, event);
+        let status = redeem.join().unwrap().unwrap();
+        assert!(!status.pair.unwrap().awaiting_confirm);
         wait("mirror", || {
             r.fake.calls().iter().any(|c| c.starts_with("put"))
         });
@@ -1337,125 +1543,231 @@ mod tests {
         });
         let state = r.p.state().unwrap();
         assert_eq!(state.outgoing, Some(work()));
-        assert_eq!(state.pending_access, None);
+        assert_eq!(
+            (state.pending_access, state.expected_device_confirm),
+            (None, None)
+        );
         assert_eq!(state.me.kind, PairMemberKind::Host);
         assert!(r.inbox.take().iter().any(|c| matches!(
             c,
             Command::SetLevel { fingerprint, level: Level::Control } if *fingerprint == phone_fp()
         )));
-        let changed: Vec<_> = events.try_iter().collect();
-        assert!(changed.iter().any(|e| matches!(
+        assert!(events.try_iter().any(|e| matches!(
             e,
             LocalHostEvent::PairChanged(s) if s.pair.is_some()
         )));
+        assert_eq!(r.fake.count("delete"), 0);
     }
 
     #[test]
     fn a_desktop_sharer_binds_its_device_key_and_a_desktop_viewer_its_host_key() {
-        let r = rig();
-        let viewer_host_fp = [0x33; 32];
-        let own = [0x77; 32];
-        let key = PairKey::derive(&code(), &ACCOUNT);
-        let mut result = redeem_result(key.device_proof(&phone_fp(), &viewer_host_fp));
-        let viewer = &mut result.pair.members.0[1];
-        viewer.kind = PairMemberKind::Desktop;
-        viewer.host_id = Some(HostId::from_bytes([0x33; 16]).unwrap());
-        viewer.host_fingerprint = Some(fingerprint_hex(&viewer_host_fp));
+        let mut r = rig();
+        let (viewer_host_fp, own) = ([0x33; 32], [0x77; 32]);
+        let v = viewer();
+        *r.fake.opened.lock().unwrap() = Some(open_of(&v, Some(viewer_host_fp)));
+        let mut result = redeem_result();
+        let member = &mut result.pair.members.0[1];
+        member.kind = PairMemberKind::Desktop;
+        member.host_id = Some(HostId::from_bytes([0x33; 16]).unwrap());
+        member.host_fingerprint = Some(fingerprint_hex(&viewer_host_fp));
         *r.fake.redeemed.lock().unwrap() = Some(result);
+        let p = r.p.clone();
         let device_id = DeviceId::from_bytes([0x44; 16]).unwrap();
-        let status =
-            r.p.redeem(LocalPairRedeem {
+        let redeem = std::thread::spawn(move || {
+            p.redeem(LocalPairRedeem {
                 device: Some(LocalPairDevice {
                     device_id,
                     fingerprint: fingerprint_hex(&own),
                 }),
                 ..redeem_params()
             })
-            .unwrap();
-        assert_eq!(
-            r.fake.host_proof.lock().unwrap().as_deref(),
-            Some(hex(&key.host_proof(&HOST_FP, &own)).as_str())
-        );
+        });
+        wait("pending pair", || r.p.state().is_some());
+        // `finish` only succeeds when the Host used its own device key and the viewer's keys
+        // from the open exchange in the transcript.
+        let event = confirmed_event(&r.fake, v, own, viewer_host_fp);
+        confirmed(&mut r.p, event);
+        assert!(redeem.join().unwrap().is_ok());
         let state = r.p.state().unwrap();
         assert_eq!(state.me.kind, PairMemberKind::Desktop);
         assert_eq!(state.own_device_fingerprint, Some(own));
         assert_eq!(state.partner_host_fingerprint, Some(viewer_host_fp));
+        assert_eq!(state.outgoing, Some(work()));
         assert_eq!(
-            status.pair.unwrap().check,
-            Some(crypto::check(&HOST_FP, &own, &phone_fp(), &viewer_host_fp))
+            r.fake
+                .redeem_params
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .device_id,
+            Some(device_id)
         );
     }
 
     #[test]
-    fn a_redeem_the_host_cannot_verify_dissolves_the_pair() {
+    fn a_wrong_device_confirm_dissolves_the_pair_and_says_the_code_did_not_match() {
+        let mut r = rig();
+        let v = r.arm();
+        let redeem = r.redeem_pending();
+        // The server holds the pair, so the owed deletion really goes out.
+        *r.fake.pair.lock().unwrap() = Some(record(PairSlot::SHARER));
+        let mut event = confirmed_event(&r.fake, v, NONE, NONE);
+        event.device_confirm = PairConfirmHex::try_from(hex(&[0xab; 32])).unwrap();
+        confirmed(&mut r.p, event);
+        assert_eq!(
+            redeem.join().unwrap().map(|_| ()),
+            Err(LocalError::InvalidArgument)
+        );
+        assert!(r.p.state().is_none());
+        // (The fake server keeps listing the pair, so a reconcile may delete it a second time.)
+        wait("delete", || r.fake.count("delete") >= 1);
+        wait("paid", || {
+            r.p.lock()
+                .store()
+                .pending_pair_deletion()
+                .unwrap()
+                .is_none()
+        });
+    }
+
+    #[test]
+    fn a_pair_revoked_before_the_confirmation_says_the_code_did_not_match() {
+        let mut r = rig();
+        r.arm();
+        let redeem = r.redeem_pending();
+        Roster::apply(
+            &mut r.p,
+            &DeviceEvent::Pair(PairEvent::Revoked(PairRevokedEvent {
+                seq: DecimalU64(9),
+                pair_id: pair_id(),
+                epoch: DecimalU64(2),
+                revoked_by: PairRevokedBy::Device,
+            })),
+        );
+        assert_eq!(
+            redeem.join().unwrap().map(|_| ()),
+            Err(LocalError::InvalidArgument)
+        );
+        assert!(r.p.state().is_none());
+        assert_eq!(r.fake.count("delete"), 0, "the server already revoked it");
+    }
+
+    #[test]
+    fn a_late_confirmation_after_the_wait_still_grants_via_pair_changed() {
+        let mut r = rig();
+        let (_, events) = r.p.subscribe();
+        let v = r.arm();
+        let status = r.p.redeem(redeem_params()).unwrap();
+        assert!(
+            status.pair.unwrap().awaiting_confirm,
+            "answered after the wait"
+        );
+        assert!(r.p.state().unwrap().pending_access.is_some());
+        let event = confirmed_event(&r.fake, v, NONE, NONE);
+        confirmed(&mut r.p, event);
+        assert_eq!(r.p.state().unwrap().outgoing, Some(work()));
+        assert!(events.try_iter().any(|e| matches!(
+            e,
+            LocalHostEvent::PairChanged(s) if s.pair.as_ref().is_some_and(|p| !p.awaiting_confirm)
+        )));
+        wait("mirror", || {
+            r.fake.calls().iter().any(|c| c.starts_with("put"))
+        });
+    }
+
+    #[test]
+    fn a_confirmation_that_beats_the_stored_record_is_not_lost() {
+        let mut r = rig();
+        let v = r.arm();
+        r.fake.redeem_ms.store(150, Ordering::SeqCst);
+        let p = r.p.clone();
+        let redeem = std::thread::spawn(move || p.redeem(redeem_params()));
+        wait("redeem started", || r.fake.count("redeem") == 1);
+        let event = confirmed_event(&r.fake, v, NONE, NONE);
+        confirmed(&mut r.p, event);
+        let status = redeem.join().unwrap().unwrap();
+        assert!(!status.pair.unwrap().awaiting_confirm);
+        assert_eq!(r.p.state().unwrap().outgoing, Some(work()));
+    }
+
+    #[test]
+    fn an_answer_that_differs_from_the_open_exchange_dissolves_the_pair() {
         let r = rig();
         let bad = |f: &dyn Fn(&mut PairRedeemResult)| {
-            let mut result = redeem_result(good_proof());
+            r.arm();
+            let mut result = redeem_result();
             f(&mut result);
             *r.fake.redeemed.lock().unwrap() = Some(result);
-            let before = r.fake.calls().iter().filter(|c| *c == "delete").count();
+            let before = r.fake.count("delete");
             assert_eq!(
                 r.p.redeem(redeem_params()).map(|_| ()),
                 Err(LocalError::InvalidArgument)
             );
             assert!(r.p.state().is_none());
             assert_eq!(
-                r.fake.calls().iter().filter(|c| *c == "delete").count(),
+                r.fake.count("delete"),
                 before + 1,
                 "the server pair is revoked"
             );
         };
-        // A proof of another code, a swapped device key, a swapped viewer Host key, and the
-        // wrong slot.
-        bad(&|r| r.device_proof = PairProofHex::try_from(hex(&[0; 32])).unwrap());
-        bad(&|r| {
-            r.pair.members.0[1].device_fingerprint = Some(fingerprint_hex(&[0x99; 32]));
-        });
+        // A swapped device key, a swapped viewer Host key, the wrong slot, another pair.
+        bad(&|r| r.pair.members.0[1].device_fingerprint = Some(fingerprint_hex(&[0x99; 32])));
         bad(&|r| r.pair.members.0[1].host_fingerprint = Some(fingerprint_hex(&[0x98; 32])));
         bad(&|r| r.pair.you = Some(PairSlot::VIEWER));
+        bad(&|r| {
+            r.pair.pair_id =
+                PairId::try_from("4f5a6b7c-8d9e-4fa0-9b1c-2d3e4f5a6b7c".to_owned()).unwrap()
+        });
     }
 
     #[test]
     fn server_refusals_map_to_local_errors_and_leave_no_pair() {
         let r = rig();
+        r.arm();
+        let remote = |code| Some(ApiError::Remote { code, stored: None });
         for (error, expected) in [
             (ErrorCode::PairCodeInvalid, LocalError::InvalidArgument),
             (ErrorCode::PairKindInvalid, LocalError::InvalidArgument),
+            (ErrorCode::PairCodeCancelled, LocalError::Cancelled),
             (ErrorCode::PairExists, LocalError::Conflict),
-            (ErrorCode::ResourceExhausted, LocalError::InvalidArgument),
+            (ErrorCode::ResourceExhausted, LocalError::Unavailable),
         ] {
-            *r.fake.redeem_error.lock().unwrap() = Some(ApiError::Remote {
-                code: error,
-                stored: None,
-            });
+            *r.fake.open_error.lock().unwrap() = remote(error);
             assert_eq!(
                 r.p.redeem(redeem_params()).map(|_| ()),
                 Err(expected),
-                "{error:?}"
+                "open {error:?}"
             );
+            *r.fake.open_error.lock().unwrap() = None;
+            *r.fake.redeem_error.lock().unwrap() = remote(error);
+            assert_eq!(
+                r.p.redeem(redeem_params()).map(|_| ()),
+                Err(expected),
+                "redeem {error:?}"
+            );
+            *r.fake.redeem_error.lock().unwrap() = None;
         }
-        *r.fake.redeem_error.lock().unwrap() = Some(ApiError::Unavailable);
+        *r.fake.open_error.lock().unwrap() = Some(ApiError::Unavailable);
         assert_eq!(
             r.p.redeem(redeem_params()).map(|_| ()),
             Err(LocalError::Unavailable)
         );
+        *r.fake.open_error.lock().unwrap() = None;
         assert!(r.p.state().is_none());
-        assert!(!r.fake.calls().contains(&"delete".to_owned()));
+        assert_eq!(r.fake.count("delete"), 0);
         // The failed attempts left nothing in flight: the next one works.
-        *r.fake.redeem_error.lock().unwrap() = None;
         assert!(r.redeem().is_ok());
     }
 
     #[test]
     fn a_reconcile_during_a_redeem_does_not_dissolve_the_new_pair() {
         let mut r = rig();
-        *r.fake.redeemed.lock().unwrap() = Some(redeem_result(good_proof()));
-        r.fake.redeem_ms.store(300, Ordering::SeqCst);
+        r.arm();
+        r.fake.redeem_ms.store(150, Ordering::SeqCst);
         let p = r.p.clone();
         let worker = std::thread::spawn(move || p.redeem(redeem_params()));
-        wait("redeem started", || {
-            r.fake.calls().contains(&"redeem".to_owned())
-        });
+        wait("redeem started", || r.fake.count("redeem") == 1);
         // The server already holds the pair; its `pair.created` and a READY arrive first.
         *r.fake.pair.lock().unwrap() = Some(record(PairSlot::SHARER));
         r.ready();
@@ -1467,15 +1779,15 @@ mod tests {
                 epoch: DecimalU64(1),
                 you: PairSlot::SHARER,
                 partner: phone(PairSlot::VIEWER),
-                host_proof: None,
+                sid: None,
+                yb: None,
+                host_confirm: None,
             })),
         );
-        wait("reconciled", || {
-            r.fake.calls().iter().filter(|c| *c == "get").count() >= 2
-        });
+        wait("reconciled", || r.fake.count("get") >= 2);
         assert!(worker.join().unwrap().is_ok());
         assert!(r.p.state().is_some());
-        assert!(!r.fake.calls().contains(&"delete".to_owned()));
+        assert_eq!(r.fake.count("delete"), 0);
     }
 
     #[test]
@@ -1485,16 +1797,51 @@ mod tests {
         r.clock.store(T0 + PAIR_CODE_TTL_MS - 1, Ordering::SeqCst);
         r.p.job(Job::Wake);
         std::thread::sleep(Duration::from_millis(50));
-        assert!(r.p.state().is_some() && !r.fake.calls().contains(&"delete".to_owned()));
+        assert!(r.p.state().is_some() && r.fake.count("delete") == 0);
         r.clock.store(T0 + PAIR_CODE_TTL_MS, Ordering::SeqCst);
         r.p.job(Job::Wake);
-        wait("delete", || r.fake.calls().contains(&"delete".to_owned()));
+        wait("delete", || r.fake.count("delete") == 1);
         wait("forgotten", || r.p.state().is_none());
-        assert_eq!(
-            r.p.confirm(r.confirm_params()),
-            Err(LocalError::Conflict),
-            "nothing left to confirm"
+        assert_eq!(r.p.lock().store().pending_pair_deletion().unwrap(), None);
+    }
+
+    #[test]
+    fn a_restart_keeps_the_pending_pair_and_the_expected_confirmation() {
+        let r = rig();
+        let v = r.arm();
+        r.p.redeem(redeem_params()).unwrap();
+        let before = r.p.state().unwrap();
+        // The same store under a new Host process.
+        let c = r.clock.clone();
+        let mut again = Pairing::new(
+            r.p.lock().store.clone(),
+            ACCOUNT,
+            HOST_ID,
+            HOST_FP,
+            r.fake.clone(),
+            Arc::new(move || c.load(Ordering::SeqCst)),
         );
+        assert_eq!(again.state(), Some(before));
+        let event = confirmed_event(&r.fake, v, NONE, NONE);
+        confirmed(&mut again, event);
+        assert_eq!(again.state().unwrap().outgoing, Some(work()));
+        // An unconfirmed pair still dissolves after the restart.
+        let r2 = rig();
+        r2.redeem().unwrap();
+        let c = r2.clock.clone();
+        let restarted = Pairing::new(
+            r2.p.lock().store.clone(),
+            ACCOUNT,
+            HOST_ID,
+            HOST_FP,
+            r2.fake.clone(),
+            Arc::new(move || c.load(Ordering::SeqCst)),
+        );
+        r2.clock.store(T0 + PAIR_CODE_TTL_MS, Ordering::SeqCst);
+        restarted.job(Job::Wake);
+        wait("dissolved", || {
+            r2.fake.count("delete") == 1 && r2.p.state().is_none()
+        });
     }
 
     #[test]
@@ -1726,7 +2073,9 @@ mod tests {
                 epoch: DecimalU64(1),
                 you: PairSlot::VIEWER,
                 partner: phone(PairSlot::SHARER),
-                host_proof: None,
+                sid: None,
+                yb: None,
+                host_confirm: None,
             })),
         );
         wait("redeemer record", || r.p.state().is_some());
@@ -1765,16 +2114,81 @@ mod tests {
     }
 
     #[test]
-    fn unpair_needs_the_server_and_then_forgets() {
+    fn unpair_forgets_at_once_and_an_offline_deletion_is_retried_on_reconnect() {
+        let mut r = rig();
+        r.paired();
+        let id = pair_id();
+        // Offline: the pair is gone locally at once, the deletion stays owed and survives.
+        r.fake.delete_fails.store(1, Ordering::SeqCst);
+        let status = r.p.unpair().unwrap();
+        assert!(status.pair.is_none());
+        assert!(r.p.state().is_none());
+        assert_eq!(
+            r.p.lock().store().pending_pair_deletion().unwrap(),
+            Some(id)
+        );
+        assert!(
+            r.inbox
+                .take()
+                .iter()
+                .any(|c| matches!(c, Command::CloseDevice { .. }))
+        );
+        // A reconnect must not bring the pair back from the server as a viewer record.
+        *r.fake.pair.lock().unwrap() = Some(record(PairSlot::VIEWER));
+        r.ready();
+        wait("retried", || r.fake.count("delete") >= 2);
+        assert!(r.p.state().is_none(), "not resurrected");
+        // A new redeem needs the deletion paid first.
+        r.arm();
+        let opens = r.fake.count("open");
+        assert_eq!(
+            r.p.redeem(redeem_params()).map(|_| ()),
+            Err(LocalError::Unavailable)
+        );
+        assert_eq!(
+            r.fake.count("open"),
+            opens,
+            "nothing is opened before the debt is paid"
+        );
+        // Back online: the worker's backoff pays it.
+        r.fake.delete_fails.store(0, Ordering::SeqCst);
+        wait("deleted", || {
+            r.p.lock()
+                .store()
+                .pending_pair_deletion()
+                .unwrap()
+                .is_none()
+        });
+        assert!(r.p.state().is_none());
+        assert!(r.redeem().is_ok(), "the slot is free again");
+    }
+
+    #[test]
+    fn unpair_online_deletes_once_and_owes_nothing() {
+        let mut r = rig();
+        r.paired();
+        assert!(r.p.unpair().unwrap().pair.is_none());
+        assert_eq!(r.fake.count("delete"), 1);
+        assert_eq!(r.p.lock().store().pending_pair_deletion().unwrap(), None);
+    }
+
+    #[test]
+    fn a_deletion_owed_for_a_pair_the_server_no_longer_holds_is_dropped() {
         let mut r = rig();
         r.paired();
         r.fake.delete_fails.store(1, Ordering::SeqCst);
-        assert_eq!(r.p.unpair().err(), Some(LocalError::Unavailable));
-        assert!(r.p.state().is_some(), "nothing changes without the server");
+        r.p.unpair().unwrap();
         r.fake.delete_fails.store(0, Ordering::SeqCst);
-        assert!(r.p.unpair().unwrap().pair.is_none());
-        assert!(r.p.state().is_none());
-        assert!(r.redeem().is_ok(), "the slot is free again");
+        *r.fake.pair.lock().unwrap() = None;
+        r.ready();
+        wait("dropped", || {
+            r.p.lock()
+                .store()
+                .pending_pair_deletion()
+                .unwrap()
+                .is_none()
+        });
+        assert_eq!(r.fake.count("delete"), 1, "only the failed attempt");
     }
 
     #[test]

@@ -1028,12 +1028,14 @@ impl Session {
                     None => vec![Effect::Close],
                 },
                 // A malformed pair event is dropped, not a link close.
-                "devices.changed" | "pair.created" | "pair.revoked" | "pair.access.changed" => {
-                    tunnels::DeviceEvent::from_event(&name, &data)
-                        .map(Effect::Device)
-                        .into_iter()
-                        .collect()
-                }
+                "devices.changed"
+                | "pair.created"
+                | "pair.confirmed"
+                | "pair.revoked"
+                | "pair.access.changed" => tunnels::DeviceEvent::from_event(&name, &data)
+                    .map(Effect::Device)
+                    .into_iter()
+                    .collect(),
                 // circuit.* never gets here (see `drive`).
                 _ => vec![],
             },

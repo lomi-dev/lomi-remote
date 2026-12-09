@@ -112,12 +112,9 @@ pub(crate) fn matches(
             if status.pair.as_ref().is_some_and(|p| p.pair_id == trust.pair_id)),
         C::PairAccessSet(set) => matches!(result, R::PairStatus(status)
             if status.pair.as_ref().is_some_and(|p| p.outgoing == set.access)),
-        C::PairConfirm(c) => matches!(result, R::PairStatus(status)
-            if status.pair.as_ref().is_some_and(|p| p.pair_id == c.pair_id && !p.awaiting_confirm)),
         C::Unpair(_) => matches!(result, R::PairStatus(status) if status.pair.is_none()),
-        // The redeemed pair waits for the owner's confirmation and already carries its check.
-        C::PairRedeem(_) => matches!(result, R::PairStatus(status)
-            if status.pair.as_ref().is_some_and(|p| p.awaiting_confirm && p.check.is_some())),
+        // The redeemed pair exists, confirmed or still awaiting the viewer's key confirmation.
+        C::PairRedeem(_) => matches!(result, R::PairStatus(status) if status.pair.is_some()),
         _ => return None,
     })
 }
@@ -178,7 +175,7 @@ mod tests {
             "me": {"slot": 1, "kind": "host", "name": "woro-server", "lastSeenAt": null},
             "partner": {"slot": 2, "kind": "mobile", "name": "iPhone", "lastSeenAt": null},
             "outgoing": null, "incoming": null, "partnerDeviceFingerprint": null,
-            "partnerHostFingerprint": null, "check": "QS0TWNFM", "awaitingConfirm": true}}"#,
+            "partnerHostFingerprint": null, "awaitingConfirm": true}}"#,
         )
         .unwrap();
         let pending = LocalResult::PairStatus(Box::new(pending));
