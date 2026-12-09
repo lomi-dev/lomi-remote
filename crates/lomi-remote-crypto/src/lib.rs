@@ -1,5 +1,6 @@
 //! Imported historical live-profile implementation plus isolated enrollment proof.
 //! Historical qualification constants do not qualify Remote API 2 or grant/context 3.
+pub mod cpace;
 mod enrollment;
 mod enrollment_wire;
 mod permissions;
