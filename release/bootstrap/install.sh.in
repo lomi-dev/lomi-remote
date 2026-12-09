@@ -256,43 +256,35 @@ EOF
             /bin/sh "$artifact" "$@" </dev/null
             ;;
         macos)
-            status 'Preparing the verified macOS installer...'
-            extracted="$work/extracted"
-            mkdir "$extracted" || fail 'could not prepare a private extraction directory'
-            ditto -x -k "$artifact" "$extracted" \
-                || fail 'could not extract the pinned macOS release bundle'
-            bundle="$extracted/bundle"
-            installer="$bundle/install.sh"
-            updater="$bundle/lomi-update-trust"
-            [ -f "$installer" ] && [ ! -L "$installer" ] \
-                || fail 'pinned macOS bundle does not contain a regular install.sh'
-            [ -f "$updater" ] && [ ! -L "$updater" ] \
-                || fail 'pinned macOS bundle does not contain a regular updater'
-            codesign --verify --strict "$installer" >/dev/null 2>&1 \
-                || fail 'macOS installer code signature is invalid'
-            codesign --verify --strict "$updater" >/dev/null 2>&1 \
-                || fail 'macOS updater code signature is invalid'
             status "Starting the verified macOS installer for v$RELEASE_VERSION..."
-            # The extracted bundle is writable by the invoking user. Root first
-            # copies it into a root-owned directory, re-verifies the copy and
-            # runs only that copy, with a fixed PATH and a clean environment.
+            # The download is writable by the invoking user. Root copies the
+            # archive into a root-owned directory, checks the pinned digest on
+            # that copy, extracts it there and runs only what it extracted,
+            # with a fixed PATH and a clean environment.
             sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root \
                 TERM="${TERM:-dumb}" /bin/sh -c '
                 set -eu
                 umask 077
                 source=$1
-                shift
+                expected=$2
+                shift 2
                 destination=$(/usr/bin/mktemp -d /var/root/lomi-remote-install.XXXXXXXX)
                 trap "/bin/rm -rf \"\$destination\"" 0
                 trap "exit 1" HUP INT TERM
-                /usr/bin/ditto "$source" "$destination/bundle"
-                /usr/sbin/chown -RP root:wheel "$destination/bundle"
-                /bin/chmod -R go-w "$destination/bundle"
-                [ -z "$(/usr/bin/find "$destination/bundle" -type l)" ] || exit 1
-                /usr/bin/codesign --verify --strict "$destination/bundle/install.sh" >/dev/null 2>&1 || exit 1
-                /usr/bin/codesign --verify --strict "$destination/bundle/lomi-update-trust" >/dev/null 2>&1 || exit 1
-                /bin/sh "$destination/bundle/install.sh" "$@"
-            ' lomi-root-stage "$bundle" "$macos_mode" "$macos_account" \
+                /bin/cp "$source" "$destination/release-asset"
+                actual=$(/usr/bin/shasum -a 256 "$destination/release-asset")
+                [ "${actual%% *}" = "$expected" ] || exit 1
+                /bin/mkdir "$destination/extracted"
+                /usr/bin/ditto -x -k "$destination/release-asset" "$destination/extracted"
+                /usr/sbin/chown -RP root:wheel "$destination/extracted"
+                /bin/chmod -R go-w "$destination/extracted"
+                [ -z "$(/usr/bin/find "$destination/extracted" -type l)" ] || exit 1
+                bundle="$destination/extracted/bundle"
+                [ -f "$bundle/install.sh" ] && [ -f "$bundle/lomi-update-trust" ] || exit 1
+                /usr/bin/codesign --verify --strict "$bundle/install.sh" >/dev/null 2>&1 || exit 1
+                /usr/bin/codesign --verify --strict "$bundle/lomi-update-trust" >/dev/null 2>&1 || exit 1
+                /bin/sh "$bundle/install.sh" "$@"
+            ' lomi-root-stage "$artifact" "$asset_sha256" "$macos_mode" "$macos_account" \
                 "$macos_host_mode" "$@" </dev/null
             ;;
     esac
