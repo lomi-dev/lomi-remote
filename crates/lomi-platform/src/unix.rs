@@ -39,6 +39,8 @@ const HOST_INIT_RECEIPT_TEMP: &str = "host-init.tmp";
 const HOST_INIT_RECEIPT_LIMIT: u64 = 16 * 1024;
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// `pair.redeem` waits up to 30 s for the viewer's key confirmation (pairing spec §10).
+pub const PAIR_REDEEM_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Errors have a closed display vocabulary, safe for CLI diagnostics.
 #[derive(Debug)]
@@ -1286,8 +1288,12 @@ impl LocalClient {
         call: LocalCall,
         mut handler: Option<&mut dyn FnMut(ipc::LocalStreamEvent) -> Result<()>>,
     ) -> Result<LocalResponse> {
-        self.connection
-            .set_deadline(Instant::now() + REQUEST_TIMEOUT);
+        let timeout = if matches!(call, LocalCall::PairRedeem(_)) {
+            PAIR_REDEEM_TIMEOUT
+        } else {
+            REQUEST_TIMEOUT
+        };
+        self.connection.set_deadline(Instant::now() + timeout);
         let request = LocalRequest {
             version: self.connection.version.clone(),
             request_id: RequestId::try_from(Uuid::new_v4().simple().to_string())

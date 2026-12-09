@@ -2548,6 +2548,7 @@ fn run_with_managed_callbacks_using_auth_bound_mode(
                         _ => platform::REQUEST_TIMEOUT,
                     },
                     LocalCall::Rpc(request) => Duration::from_millis(request.timeout_ms.get()),
+                    LocalCall::PairRedeem(_) => platform::PAIR_REDEEM_TIMEOUT,
                     LocalCall::NativeGitPrepareGuarded(request) => {
                         Duration::from_millis(request.timeout_ms.get())
                     }

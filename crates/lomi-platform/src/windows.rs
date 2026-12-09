@@ -56,6 +56,8 @@ const HOST_INIT_RECEIPT_LIMIT: u64 = 16 * 1024;
 const MAX_CONNECTIONS: usize = 32;
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// `pair.redeem` waits up to 30 s for the viewer's key confirmation (pairing spec §10).
+pub const PAIR_REDEEM_TIMEOUT: Duration = Duration::from_secs(45);
 // If the kernel cannot confirm cancellation, never free its referenced buffers.
 // Fail the entire adapter closed and preserve that one bounded operation instead.
 static IO_POISONED: AtomicBool = AtomicBool::new(false);
@@ -1456,7 +1458,12 @@ impl LocalClient {
         self.poisoned
     }
     pub fn request(&mut self, call: LocalCall) -> Result<LocalResponse> {
-        self.request_with_timeout(call, REQUEST_TIMEOUT)
+        let timeout = if matches!(call, LocalCall::PairRedeem(_)) {
+            PAIR_REDEEM_TIMEOUT
+        } else {
+            REQUEST_TIMEOUT
+        };
+        self.request_with_timeout(call, timeout)
     }
     /// One absolute budget for the complete request, including stream events.
     /// A failed or expired request poisons this connection like `request`.
