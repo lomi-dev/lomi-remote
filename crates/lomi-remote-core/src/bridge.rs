@@ -33,7 +33,7 @@ use crate::session::{
     SessionResponse,
 };
 use crate::tunnel::{self, Tunnel};
-use lomi_remote_crypto::pairing::{self, PairCode, PairKey};
+use lomi_remote_crypto::pairing;
 use lomi_remote_crypto::{Identity, Role, SignedBundle};
 use lomi_remote_protocol::tunnel::{DirectoryMessage, Hello};
 use serde_json::{Value, json};
@@ -238,7 +238,6 @@ fn dispatch_args(h: u32, op: &str, a: &mut Object, payload: &[u8]) -> R {
             Directory::new(arg_str(a, "accountId")?, arg_str(a, "deviceId")?)
                 .with_pair(pair_arg(a)?),
         ))),
-        "pair.prepare" => pair_prepare(a),
         "pair.parseCode" => {
             let input = take_secret(a, "input")?;
             let code = pairing::parse_code(&input).ok_or_else(|| fail("invalidCode"))?;
@@ -844,22 +843,6 @@ fn viewer_fps(a: &Object) -> R<([u8; 32], [u8; 32])> {
     ))
 }
 
-/// `pair.prepare {code, accountId, deviceFingerprint, viewerHostFingerprint?}` (stateless) →
-/// `{lookup, deviceProof}`: the derivation `directory.pairCodeNew` runs, for the shared vectors.
-/// `accountId`: UUID (dashes optional).
-fn pair_prepare(a: &mut Object) -> R {
-    let code = take_secret(a, "code")?;
-    let code = PairCode::try_from(String::clone(&code)).map_err(|_| fail("invalidCode"))?;
-    let account: [u8; 16] =
-        tunnel::unhex(&arg_str(a, "accountId")?.replace('-', "")).ok_or_else(|| fail("badArgs"))?;
-    let (device, host) = viewer_fps(a)?;
-    let key = PairKey::derive(&code, &account);
-    Ok(to_bytes(&json!({
-        "lookup": tunnel::hex(&key.lookup()),
-        "deviceProof": tunnel::hex(&key.device_proof(&device, &host)),
-    })))
-}
-
 fn bundle_arg(a: &Object, k: &str) -> R<SignedBundle> {
     serde_json::from_value(Value::Object(arg_obj(a, k)?)).map_err(|_| fail("badArgs"))
 }
@@ -1278,7 +1261,7 @@ fn snapshot(d: &Directory) -> Value {
     json!({
         "wiped": d.is_wiped(),
         "pair": d.pair().map(|p| json!({
-            "pairId": p.pair_id, "epoch": p.epoch.to_string(), "check": p.check,
+            "pairId": p.pair_id, "epoch": p.epoch.to_string(),
             "partnerName": p.partner_name, "partnerKind": p.partner_kind, "hostId": p.host_id,
             "hostFingerprint": p.host_fingerprint.map(|f| tunnel::fingerprint_display(&f)),
         })),
@@ -1353,41 +1336,70 @@ fn directory_op(h: u32, op: &str, a: &mut Object, payload: &[u8]) -> R {
             "directory.rememberPath" => to_bytes(&json!({ "changed": d.remember_path(
                 arg_str(a, "hostId")?, arg_str(a, "network")?,
                 Path::parse(arg_str(a, "path")?).ok_or_else(|| fail("badArgs"))?) })),
-            // Viewer: a fresh code to show. Platform: `POST /remote/pair/codes` with `lookup` and
-            // `deviceProof`; when it fails, `directory.pairCodeCancel`.
+            // Viewer: a fresh code with its first CPace exchange. Platform: `POST
+            // /remote/pair/codes` with `request`; when it fails, `directory.pairCodeCancel`.
+            // `name` is the device name, `hostId` the embedded Host's id or null.
             "directory.pairCodeNew" => {
                 let (device, host) = viewer_fps(a)?;
+                let name = lomi_remote_protocol::DeviceDisplayName::try_from(
+                    arg_str(a, "name")?.to_owned(),
+                )
+                .map_err(|_| fail("badArgs"))?;
+                let host_id = a.get("hostId").filter(|v| !v.is_null()).cloned();
                 let o = d
                     .pair_code_new(&device, &host, arg_u64(a, "nowMs")?)
                     .map_err(dir_err)?;
                 to_bytes(&json!({
                     "code": o.code.as_str(), "display": o.code.display(),
-                    "lookup": tunnel::hex(&o.lookup), "deviceProof": tunnel::hex(&o.device_proof),
+                    "request": { "sid": tunnel::hex(&o.sid), "ya": tunnel::hex(&o.ya),
+                        "name": name.as_str(), "hostId": host_id },
                     "expiresAt": o.expires_at.to_string(),
                 }))
             }
             // Wipes the held code; `cancelled` true: platform `DELETE /remote/pair/codes`.
             "directory.pairCodeCancel" => to_bytes(&json!({ "cancelled": d.pair_code_cancel() })),
-            // `{open: false}` or `{open: true, code, display, expiresAt}` (expired = wiped).
+            // `{open: false}` or `{open: true, code, display, expiresAt, exchange}` (expired = wiped).
             "directory.pairCodeState" => to_bytes(&match d.pair_code(arg_u64(a, "nowMs")?) {
-                Some((c, at)) => json!({ "open": true, "code": c.as_str(),
-                    "display": c.display(), "expiresAt": at.to_string() }),
+                Some((c, at, n)) => json!({ "open": true, "code": c.as_str(),
+                    "display": c.display(), "expiresAt": at.to_string(), "exchange": n }),
                 None => json!({ "open": false }),
             }),
-            // The `pair.created` device-feed event as `data`. `proofMismatch`: DELETE the pair.
+            // The `pair.created` device-feed event as `data`; `outcome` says what to do (README).
+            // `proofMismatch`: platform `DELETE /remote/pair`.
             "directory.applyPairCreated" => {
-                let c = d
+                use directory::PairCreatedOutcome as O;
+                let o = d
                     .apply_pair_created(&arg_obj(a, "data")?, arg_u64(a, "nowMs")?)
                     .map_err(dir_err)?;
-                to_bytes(&json!({
-                    "pairId": c.pair_id, "epoch": c.epoch.to_string(),
-                    "check": c.check.as_str(),
-                    "display": format!("{}-{}", &c.check.as_str()[..4], &c.check.as_str()[4..]),
-                    "partnerName": c.partner_name, "partnerKind": c.partner_kind,
-                    "hostId": c.host_id,
-                    "hostFingerprint": tunnel::hex(&c.host_fingerprint),
-                    "partnerDeviceFingerprint": tunnel::hex(&c.partner_device_fingerprint),
-                }))
+                to_bytes(&match o {
+                    O::Ignored => json!({ "outcome": "ignored" }),
+                    O::Paired(c) => json!({
+                        "outcome": "paired",
+                        "pairId": c.pair_id, "epoch": c.epoch.to_string(),
+                        "partnerName": c.partner_name, "partnerKind": c.partner_kind,
+                        "hostId": c.host_id,
+                        "hostFingerprint": tunnel::hex(&c.host_fingerprint),
+                        "partnerDeviceFingerprint": tunnel::hex(&c.partner_device_fingerprint),
+                        "confirm": { "pairId": c.pair_id,
+                            "deviceConfirm": tunnel::hex(&c.device_confirm) },
+                    }),
+                    O::Retry(r) => {
+                        let (code, expires_at, _) = d
+                            .pair_code(arg_u64(a, "nowMs")?)
+                            .ok_or_else(|| fail("proofMismatch"))?;
+                        json!({
+                            "outcome": "retry", "exchange": r.exchange,
+                            "message": "The code did not match",
+                            "code": code.as_str(), "display": code.display(),
+                            "expiresAt": expires_at.to_string(),
+                            "retry": { "sid": tunnel::hex(&r.sid), "ya": tunnel::hex(&r.ya) },
+                        })
+                    }
+                    O::Exhausted => json!({
+                        "outcome": "failed", "reason": "exhausted",
+                        "message": "The code did not match. Generate a new code.",
+                    }),
+                })
             }
             // Desktop only: the pair as the desktop's own Host verified it (local IPC `PairView`).
             "directory.trustPair" => effect(
@@ -1395,7 +1407,6 @@ fn directory_op(h: u32, op: &str, a: &mut Object, payload: &[u8]) -> R {
                     arg_str(a, "pairId")?,
                     arg_str(a, "epoch")?.parse().map_err(|_| fail("badArgs"))?,
                     opt_fp_arg(a, "hostFingerprint")?,
-                    a.get("check").and_then(Value::as_str),
                 )
                 .map_err(dir_err)?,
             ),

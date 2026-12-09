@@ -19,7 +19,7 @@ const FP2: &str = "2222222222222222222222222222222222222222222222222222222222222
 /// server entry that carries that key).
 fn paired() -> Directory {
     let mut d = Directory::new(ACC, DEV);
-    d.trust_pair(PAIR, 1, unhex::<32>(FP1), None).unwrap();
+    d.trust_pair(PAIR, 1, unhex::<32>(FP1)).unwrap();
     d
 }
 
@@ -564,7 +564,7 @@ fn without_a_pair_or_when_the_server_ends_it_no_host_is_listed() {
     assert_eq!(pin(&d, "h1"), (None, false));
     // A pair without a verified key lists nothing either.
     let mut d = Directory::new(ACC, DEV);
-    d.trust_pair(PAIR, 1, None, None).unwrap();
+    d.trust_pair(PAIR, 1, None).unwrap();
     d.apply_session(&session(ACC, DEV, &[host("h1", 1, 1, true, &[])]))
         .unwrap();
     assert!(d.hosts().next().is_none());
@@ -625,7 +625,7 @@ fn host_bundle_counts_as_its_fingerprint_and_must_agree_with_hostfingerprint() {
     let with = |extra: String| bare_host("h1").replacen('{', &format!("{{{extra},"), 1);
     let bundle = format!(r#""hostBundle":{}"#, serde_json::to_string(&b).unwrap());
     let mut d = Directory::new(ACC, DEV);
-    d.trust_pair(PAIR, 1, unhex::<32>(&fp), None).unwrap();
+    d.trust_pair(PAIR, 1, unhex::<32>(&fp)).unwrap();
     d.apply_session(&session(ACC, DEV, &[with(bundle.clone())]))
         .unwrap();
     assert_eq!(pin(&d, "h1"), (Some(fp.clone()), false));

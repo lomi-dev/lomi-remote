@@ -1,12 +1,14 @@
-//! Pairing in the client core, the viewer side (`docs/specs/pairing.md` §5.5, §9.1, §11): the code
-//! held for 10 minutes, `pair.created` verification and pinning, the partner-only Host filter,
-//! `access.changed`, `pair.revoked`, the `pair.*` bridge operations against
-//! `contracts/pairing-vectors.json`, and the shared `pairing` scenario in
+//! Pairing in the client core, the viewer side (`docs/specs/pairing.md` §5, §9.1, §11): the code
+//! and its CPace exchange held for 10 minutes, `pair.created` key confirmation, typos and the
+//! 3-exchange limit, pinning, the partner-only Host filter, `access.changed`, `pair.revoked`, the
+//! `pair.*` bridge operations, the crypto against `contracts/pairing-vectors.json`, and the shared `pairing` scenario in
 //! `test-vectors/core-scenarios.json` (`LOMI_WRITE_PAIRING_SCENARIO=1` regenerates it).
 use lomi_remote_core::bridge;
-use lomi_remote_core::directory::{Directory, Effect, Error, Key};
+use lomi_remote_core::directory::{
+    Directory, Effect, Error, Key, PairCodeOffer, PairCreatedOutcome as Outcome,
+};
 use lomi_remote_core::session::{SessionOutcome, parse_session_response};
-use lomi_remote_crypto::pairing::{self, PairCode, PairKey, parse_code};
+use lomi_remote_crypto::pairing::{self, HostResponse, PairCode, parse_code};
 use lomi_remote_crypto::{Identity, Role, SignedBundle};
 use lomi_remote_protocol::tunnel::DirectoryMessage;
 use lomi_remote_protocol::{AccessChanged, AccessPreset, PAIR_CODE_TTL_MS, PairAccess};
@@ -18,7 +20,6 @@ const DEVICE: &str = "9c8b7a6f-5e4d-4c3b-8a2f-1e0d9c8b7a6f";
 const HOST: &str = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const STRANGER: &str = "b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2";
 const PAIR: &str = "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60";
-const CODE: &str = "K7Q4M2XD";
 const WS: &str = "11111111-1111-4111-8111-111111111111";
 const EPOCH: &str = "22222222-2222-4222-8222-222222222222";
 const NOW: u64 = 1_765_031_300_000;
@@ -63,46 +64,53 @@ impl Created {
     fn host_fp(&self) -> [u8; 32] {
         self.bundle.bundle.fingerprint().unwrap()
     }
-    /// This viewer shows a code.
-    fn open(&self, d: &mut Directory) -> PairCode {
+    /// This viewer shows a code and starts exchange 1.
+    fn open(&self, d: &mut Directory) -> PairCodeOffer {
         d.pair_code_new(
             &self.device,
             &self.viewer_host.unwrap_or(pairing::NONE),
             NOW,
         )
         .unwrap()
-        .code
     }
-    fn proof(&self, code: &PairCode) -> [u8; 32] {
-        PairKey::derive(code, &uuid(ACCOUNT)).host_proof(
+    /// What the sharer's Host computes from the code its owner typed and the open exchange.
+    fn answer(&self, code: &PairCode, sid: &[u8; 16], ya: &[u8; 32]) -> HostResponse {
+        pairing::respond(
+            code,
+            &uuid(ACCOUNT),
+            sid,
+            ya,
             &self.host_fp(),
             &self.sharer_device.unwrap_or(pairing::NONE),
+            &self.device,
+            &self.viewer_host.unwrap_or(pairing::NONE),
+            &uuid(PAIR),
         )
+        .unwrap()
     }
     /// The `pair.created` device-feed event, as the server builds it.
-    fn event(&self, proof: [u8; 32]) -> Value {
+    fn event(&self, sid: &[u8; 16], r: &HostResponse) -> Value {
         json!({
             "seq": "9120", "pairId": PAIR, "epoch": "1", "you": 2,
             "partner": {"slot": 1, "kind": "desktop", "name": "woro-macbook",
                 "deviceId": "0c0c0c0c-0c0c-4c0c-8c0c-0c0c0c0c0c0c", "hostId": HOST,
                 "deviceFingerprint": self.sharer_device.map(|f| hex(&f)),
                 "hostFingerprint": hex(&self.host_fp()), "lastSeenAt": null},
-            "hostProof": hex(&proof),
+            "sid": hex(sid), "yb": hex(&r.yb), "hostConfirm": hex(&r.host_confirm),
         })
     }
-    fn apply(&self, d: &mut Directory, event: &Value, now: u64) -> Result<String, Error> {
-        d.apply_pair_created(event.as_object().unwrap(), now)
-            .map(|c| c.check.as_str().to_owned())
+    /// The event for the offered exchange answered with `code`.
+    fn event_for(&self, o: &PairCodeOffer, code: &PairCode) -> (Value, HostResponse) {
+        let r = self.answer(code, &o.sid, &o.ya);
+        (self.event(&o.sid, &r), r)
     }
-    fn check(&self) -> String {
-        pairing::check(
-            &self.host_fp(),
-            &self.sharer_device.unwrap_or(pairing::NONE),
-            &self.device,
-            &self.viewer_host.unwrap_or(pairing::NONE),
-        )
-        .as_str()
-        .to_owned()
+    /// An event of some other exchange (random `sid`), answered for real.
+    fn other_exchange(&self) -> Value {
+        let x = pairing::ViewerExchange::start(&other_code(), &uuid(ACCOUNT)).unwrap();
+        self.event(x.sid(), &self.answer(&other_code(), x.sid(), x.ya()))
+    }
+    fn apply(&self, d: &mut Directory, event: &Value, now: u64) -> Result<Outcome, Error> {
+        d.apply_pair_created(event.as_object().unwrap(), now)
     }
 }
 
@@ -138,37 +146,37 @@ fn host_entry(id: &str, fingerprint: [u8; 32], preset: &str) -> Value {
 fn paired() -> (Directory, Created) {
     let r = Created::desktop_to_desktop();
     let mut d = Directory::new(ACCOUNT, DEVICE);
-    let code = r.open(&mut d);
-    assert_eq!(
-        r.apply(&mut d, &r.event(r.proof(&code)), NOW + 1000),
-        Ok(r.check())
-    );
+    let o = r.open(&mut d);
+    let (event, host) = r.event_for(&o, &o.code);
+    match r.apply(&mut d, &event, NOW + 1000) {
+        Ok(Outcome::Paired(c)) => assert_eq!(c.device_confirm, host.expected_device_confirm),
+        other => panic!("{other:?}"),
+    }
     (d, r)
+}
+fn other_code() -> PairCode {
+    parse_code("K7Q4M2XE").unwrap()
 }
 
 #[test]
-fn a_code_is_derived_held_and_wiped() {
+fn a_code_is_held_with_its_exchange_and_wiped() {
     let r = Created::desktop_to_desktop();
     let mut d = Directory::new(ACCOUNT, DEVICE);
     assert!(d.pair_code(NOW).is_none() && !d.has_pair_code());
     let offer = d
         .pair_code_new(&r.device, &r.viewer_host.unwrap(), NOW)
         .unwrap();
-    let key = PairKey::derive(&offer.code, &uuid(ACCOUNT));
-    assert_eq!(offer.lookup, key.lookup());
-    assert_eq!(
-        offer.device_proof,
-        key.device_proof(&r.device, &r.viewer_host.unwrap())
-    );
     assert_eq!(offer.expires_at, NOW + PAIR_CODE_TTL_MS);
+    assert_ne!(offer.ya, [0; 32]);
     assert_eq!(
         d.pair_code(NOW + PAIR_CODE_TTL_MS - 1)
-            .map(|(c, at)| (c.clone(), at)),
-        Some((offer.code.clone(), offer.expires_at))
+            .map(|(c, at, n)| (c.clone(), at, n)),
+        Some((offer.code.clone(), offer.expires_at, 1))
     );
     // A new code replaces it.
     let second = d.pair_code_new(&r.device, &pairing::NONE, NOW).unwrap();
     assert_ne!(second.code, offer.code);
+    assert_ne!(second.sid, offer.sid);
     assert_eq!(d.pair_code(NOW).unwrap().0, &second.code);
     // Expiry wipes it, cancel reports whether there was one.
     assert!(d.pair_code(NOW + PAIR_CODE_TTL_MS).is_none());
@@ -198,12 +206,12 @@ fn created_pins_the_sharer_host_and_lists_only_it() {
         (p.pair_id.as_str(), p.epoch, p.host_id.as_deref()),
         (PAIR, 1, Some(HOST))
     );
-    assert_eq!(p.check.as_deref(), Some(r.check().as_str()));
     // A replay of the same event changes nothing and needs no code.
-    let again = d
-        .apply_pair_created(r.event([0; 32]).as_object().unwrap(), NOW + 2000)
-        .unwrap();
-    assert_eq!(again.check.as_str(), r.check());
+    let replay = r.other_exchange();
+    assert!(matches!(
+        r.apply(&mut d, &replay, NOW + 2000),
+        Ok(Outcome::Ignored)
+    ));
     // The server lists a stranger Host too: never shown, never pinned.
     let hosts = json!([
         host_entry(HOST, r.host_fp(), "work"),
@@ -225,113 +233,247 @@ fn created_pins_the_sharer_host_and_lists_only_it() {
 }
 
 #[test]
-fn created_refuses_anything_the_code_does_not_vouch_for() {
+fn created_refuses_an_event_that_cannot_be_accepted() {
     let r = Created::desktop_to_desktop();
     // Each case edits the good event (built from the held code) or the clock.
-    let cases: Vec<(&str, Box<dyn Fn(&mut Value, &PairCode)>, u64)> = vec![
+    #[allow(clippy::type_complexity)]
+    let cases: Vec<(&str, Box<dyn Fn(&mut Value)>, u64)> = vec![
         (
             "good, but expired",
-            Box::new(|_, _| {}),
+            Box::new(|_| {}),
             NOW + PAIR_CODE_TTL_MS,
         ),
         (
-            "other code",
-            Box::new(|e, _| {
-                let other = parse_code("K7Q4M2XE").unwrap();
-                e["hostProof"] = json!(hex(&Created::desktop_to_desktop().proof(&other)));
-            }),
-            NOW + 1,
-        ),
-        (
-            "flipped proof",
-            Box::new(|e, c| {
-                let mut p = Created::desktop_to_desktop().proof(c);
-                p[0] ^= 1;
-                e["hostProof"] = json!(hex(&p));
-            }),
-            NOW + 1,
-        ),
-        (
-            "sharer host key record differs",
-            Box::new(|e, _| e["partner"]["hostFingerprint"] = json!(hex(&fp("other")))),
-            NOW + 1,
-        ),
-        (
-            "sharer device key record differs",
-            Box::new(|e, _| e["partner"]["deviceFingerprint"] = json!(hex(&fp("other")))),
-            NOW + 1,
-        ),
-        (
-            "sharer device key dropped",
-            Box::new(|e, _| e["partner"]["deviceFingerprint"] = Value::Null),
-            NOW + 1,
-        ),
-        (
             "no Host key",
-            Box::new(|e, _| e["partner"]["hostFingerprint"] = Value::Null),
+            Box::new(|e| e["partner"]["hostFingerprint"] = Value::Null),
             NOW + 1,
         ),
-        (
-            "not the viewer",
-            Box::new(|e, _| e["you"] = json!(1)),
-            NOW + 1,
-        ),
+        ("not the viewer", Box::new(|e| e["you"] = json!(1)), NOW + 1),
         (
             "partner in the viewer slot",
-            Box::new(|e, _| e["partner"]["slot"] = json!(2)),
+            Box::new(|e| e["partner"]["slot"] = json!(2)),
             NOW + 1,
         ),
         (
             "partner cannot share",
-            Box::new(|e, _| e["partner"]["kind"] = json!("mobile")),
+            Box::new(|e| e["partner"]["kind"] = json!("mobile")),
             NOW + 1,
         ),
         (
-            "no proof",
-            Box::new(|e, _| {
-                e.as_object_mut().unwrap().remove("hostProof");
+            "no yb",
+            Box::new(|e| {
+                e.as_object_mut().unwrap().remove("yb");
             }),
             NOW + 1,
         ),
         (
-            "unknown field",
-            Box::new(|e, _| e["surprise"] = json!(1)),
+            "no hostConfirm",
+            Box::new(|e| e["hostConfirm"] = Value::Null),
             NOW + 1,
         ),
         (
-            "short proof",
-            Box::new(|e, _| {
-                let p = e["hostProof"].as_str().unwrap()[..62].to_owned();
-                e["hostProof"] = json!(p);
+            "unknown field",
+            Box::new(|e| e["surprise"] = json!(1)),
+            NOW + 1,
+        ),
+        (
+            "short confirm",
+            Box::new(|e| {
+                let p = e["hostConfirm"].as_str().unwrap()[..62].to_owned();
+                e["hostConfirm"] = json!(p);
             }),
             NOW + 1,
         ),
     ];
     for (name, edit, now) in cases {
         let mut d = Directory::new(ACCOUNT, DEVICE);
-        let code = r.open(&mut d);
-        let mut event = r.event(r.proof(&code));
-        edit(&mut event, &code);
-        assert_eq!(
-            r.apply(&mut d, &event, now),
-            Err(Error::ProofMismatch),
+        let o = r.open(&mut d);
+        let mut event = r.event_for(&o, &o.code).0;
+        edit(&mut event);
+        assert!(
+            matches!(r.apply(&mut d, &event, now), Err(Error::ProofMismatch)),
             "{name}"
         );
         assert!(d.pair().is_none(), "{name}");
         assert_eq!(d.host_pin(HOST), (None, false), "{name}");
-        assert!(
-            !d.has_pair_code(),
-            "{name}: a failed attempt uses the code up"
-        );
+        assert!(!d.has_pair_code(), "{name}: the code is wiped");
     }
     // No held code at all (reload, other tab): refused too.
     let mut d = Directory::new(ACCOUNT, DEVICE);
-    let code = parse_code(CODE).unwrap();
-    assert_eq!(
-        r.apply(&mut d, &r.event(r.proof(&code)), NOW),
+    let event = r.other_exchange();
+    assert!(matches!(
+        r.apply(&mut d, &event, NOW),
         Err(Error::ProofMismatch)
-    );
+    ));
     assert!(d.pair().is_none());
+}
+
+#[test]
+fn a_wrong_confirmation_is_a_typo_not_a_pair() {
+    let r = Created::desktop_to_desktop();
+    // Each case breaks one thing the transcript covers; none may pair or wipe the first exchange.
+    #[allow(clippy::type_complexity)]
+    let cases: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+        (
+            "flipped hostConfirm",
+            Box::new(|e| {
+                let mut c = pairing::hex32(e["hostConfirm"].as_str().unwrap()).unwrap();
+                c[0] ^= 1;
+                e["hostConfirm"] = json!(hex(&c));
+            }),
+        ),
+        (
+            "flipped yb",
+            Box::new(|e| {
+                let mut c = pairing::hex32(e["yb"].as_str().unwrap()).unwrap();
+                c[0] ^= 1;
+                e["yb"] = json!(hex(&c));
+            }),
+        ),
+        ("identity yb", Box::new(|e| e["yb"] = json!(hex(&[0; 32])))),
+        (
+            "sharer host key record differs",
+            Box::new(|e| e["partner"]["hostFingerprint"] = json!(hex(&fp("other")))),
+        ),
+        (
+            "sharer device key record differs",
+            Box::new(|e| e["partner"]["deviceFingerprint"] = json!(hex(&fp("other")))),
+        ),
+        (
+            "sharer device key dropped",
+            Box::new(|e| e["partner"]["deviceFingerprint"] = Value::Null),
+        ),
+        ("other pairId", Box::new(|e| e["pairId"] = json!(STRANGER))),
+    ];
+    for (name, edit) in cases {
+        let mut d = Directory::new(ACCOUNT, DEVICE);
+        let o = r.open(&mut d);
+        let mut event = r.event_for(&o, &o.code).0;
+        edit(&mut event);
+        assert!(
+            matches!(r.apply(&mut d, &event, NOW + 1), Ok(Outcome::Retry(_))),
+            "{name}"
+        );
+        assert!(d.pair().is_none(), "{name}");
+        assert_eq!(d.host_pin(HOST), (None, false), "{name}");
+        assert!(d.has_pair_code(), "{name}: the code stays for the retry");
+    }
+}
+
+#[test]
+fn a_typo_retries_with_a_fresh_exchange_for_the_same_code() {
+    let r = Created::desktop_to_desktop();
+    let mut d = Directory::new(ACCOUNT, DEVICE);
+    let o1 = r.open(&mut d);
+    // The sharer typed another code; the viewer keeps its own on screen.
+    let (wrong, _) = r.event_for(&o1, &other_code());
+    let Ok(Outcome::Retry(retry)) = r.apply(&mut d, &wrong, NOW + 1) else {
+        panic!("expected a retry");
+    };
+    assert_eq!(retry.exchange, 2);
+    assert_ne!(retry.sid, o1.sid);
+    assert_ne!(retry.ya, o1.ya);
+    let (code, at, n) = d.pair_code(NOW + 2).unwrap();
+    assert_eq!((code, at, n), (&o1.code, o1.expires_at, 2));
+    assert!(d.pair().is_none() && d.host_pin(HOST) == (None, false));
+    // A late event of exchange 1 is stale now.
+    let (late, _) = r.event_for(&o1, &o1.code);
+    assert!(matches!(
+        r.apply(&mut d, &late, NOW + 3),
+        Ok(Outcome::Ignored)
+    ));
+    assert_eq!(d.pair_code(NOW + 3).unwrap().2, 2);
+    // The right code on exchange 2 pairs and answers with the confirmation the Host expects.
+    let host = r.answer(&o1.code, &retry.sid, &retry.ya);
+    let event = r.event(&retry.sid, &host);
+    let Ok(Outcome::Paired(c)) = r.apply(&mut d, &event, NOW + 4) else {
+        panic!("expected a pair");
+    };
+    assert_eq!(c.device_confirm, host.expected_device_confirm);
+    assert_eq!(c.host_fingerprint, r.host_fp());
+    assert_eq!(c.partner_device_fingerprint, r.sharer_device.unwrap());
+    assert!(!d.has_pair_code());
+    assert_eq!(d.host_pin(HOST), (Some(r.host_fp()), false));
+}
+
+#[test]
+fn the_third_wrong_exchange_uses_the_code_up() {
+    let r = Created::desktop_to_desktop();
+    let mut d = Directory::new(ACCOUNT, DEVICE);
+    let o = r.open(&mut d);
+    let (mut sid, mut ya) = (o.sid, o.ya);
+    for want in [2, 3] {
+        let host = r.answer(&other_code(), &sid, &ya);
+        let Ok(Outcome::Retry(retry)) = r.apply(&mut d, &r.event(&sid, &host), NOW + 1) else {
+            panic!("expected a retry");
+        };
+        assert_eq!(retry.exchange, want);
+        (sid, ya) = (retry.sid, retry.ya);
+    }
+    let host = r.answer(&other_code(), &sid, &ya);
+    let event = r.event(&sid, &host);
+    assert!(matches!(
+        r.apply(&mut d, &event, NOW + 1),
+        Ok(Outcome::Exhausted)
+    ));
+    assert!(!d.has_pair_code() && d.pair().is_none());
+    // The wiped code cannot be used again: a later event asks to disconnect.
+    assert!(matches!(
+        r.apply(&mut d, &event, NOW + 2),
+        Err(Error::ProofMismatch)
+    ));
+}
+
+#[test]
+fn an_event_for_another_sid_is_ignored() {
+    let r = Created::desktop_to_desktop();
+    let mut d = Directory::new(ACCOUNT, DEVICE);
+    let o = r.open(&mut d);
+    let stale = r.event(&[9; 16], &r.answer(&o.code, &[9; 16], &o.ya));
+    assert!(matches!(
+        r.apply(&mut d, &stale, NOW + 1),
+        Ok(Outcome::Ignored)
+    ));
+    let mut no_sid = r.event_for(&o, &o.code).0;
+    no_sid["sid"] = Value::Null;
+    assert!(matches!(
+        r.apply(&mut d, &no_sid, NOW + 1),
+        Ok(Outcome::Ignored)
+    ));
+    assert_eq!(d.pair_code(NOW + 1).map(|c| c.2), Some(1));
+    // The good one still pairs.
+    let good = r.event_for(&o, &o.code).0;
+    assert!(matches!(
+        r.apply(&mut d, &good, NOW + 2),
+        Ok(Outcome::Paired(_))
+    ));
+}
+
+#[test]
+fn desktop_to_desktop_keys_are_all_in_the_transcript() {
+    // The Host answered for a viewer without a Host identity: the viewer's own keys differ.
+    let r = Created::desktop_to_desktop();
+    let mut d = Directory::new(ACCOUNT, DEVICE);
+    let o = d.pair_code_new(&r.device, &pairing::NONE, NOW).unwrap();
+    let (event, _) = r.event_for(&o, &o.code);
+    assert!(matches!(
+        r.apply(&mut d, &event, NOW + 1),
+        Ok(Outcome::Retry(_))
+    ));
+    // CLI sharer to a phone: both optional keys absent on both sides.
+    let cli = Created {
+        sharer_device: None,
+        viewer_host: None,
+        ..Created::desktop_to_desktop()
+    };
+    let mut d = Directory::new(ACCOUNT, DEVICE);
+    let o = cli.open(&mut d);
+    let (event, host) = cli.event_for(&o, &o.code);
+    let Ok(Outcome::Paired(c)) = cli.apply(&mut d, &event, NOW + 1) else {
+        panic!("expected a pair");
+    };
+    assert_eq!(c.partner_device_fingerprint, pairing::NONE);
+    assert_eq!(c.device_confirm, host.expected_device_confirm);
 }
 
 #[test]
@@ -464,18 +606,11 @@ fn access_changed_updates_capabilities_in_place() {
 fn trusted_pair_learns_the_host_from_the_verified_key() {
     let mut d = Directory::new(ACCOUNT, DEVICE);
     let key = fp("partner host");
+    assert_eq!(d.trust_pair(PAIR, 2, Some(key)), Ok(Effect::Changed));
     assert_eq!(
-        d.trust_pair(PAIR, 2, Some(key), Some("QS0TWNFM")),
-        Ok(Effect::Changed)
-    );
-    assert_eq!(
-        d.trust_pair(PAIR, 2, None, None),
+        d.trust_pair(PAIR, 2, None),
         Ok(Effect::Unchanged),
         "None keeps the key"
-    );
-    assert_eq!(
-        d.trust_pair(PAIR, 2, Some(key), Some("bad")),
-        Err(Error::Malformed)
     );
     let hosts = json!([
         host_entry(STRANGER, fp("x"), "full"),
@@ -521,8 +656,7 @@ fn vfp(v: &Value) -> [u8; 32] {
 /// `lomi-remote-crypto::pairing` against every case (the vendored crypto crate has no `contracts/`).
 #[test]
 fn crypto_reproduces_every_vector() {
-    let v: Value =
-        serde_json::from_str(include_str!("../../../contracts/pairing-vectors.json")).unwrap();
+    let v = vectors();
     assert_eq!(
         v["alphabet"],
         std::str::from_utf8(pairing::PAIR_CODE_ALPHABET).unwrap()
@@ -537,29 +671,33 @@ fn crypto_reproduces_every_vector() {
         let account: [u8; 16] = unhexv(&c["accountId"].as_str().unwrap().replace('-', ""))
             .try_into()
             .unwrap();
-        let k = PairKey::derive(&code, &account);
-        assert_eq!(hex(&k.lookup()), c["lookup"]);
-        let (h, cd, d, rh) = (
-            vfp(&c["hostFingerprint"]),
-            vfp(&c["sharerDeviceFingerprint"]),
-            vfp(&c["deviceFingerprint"]),
-            vfp(&c["viewerHostFingerprint"]),
-        );
-        let host_proof = pairing::hex32(c["hostProof"].as_str().unwrap()).unwrap();
-        let device_proof = pairing::hex32(c["deviceProof"].as_str().unwrap()).unwrap();
-        assert_eq!(k.host_proof(&h, &cd), host_proof);
-        assert_eq!(k.device_proof(&d, &rh), device_proof);
-        assert!(k.verify_host_proof(&h, &cd, &host_proof));
-        assert!(k.verify_device_proof(&d, &rh, &device_proof));
-        // Any other key, field order, flipped bit or length fails.
-        assert!(!k.verify_host_proof(&cd, &h, &host_proof) || h == cd);
-        assert!(!k.verify_device_proof(&rh, &d, &device_proof) || d == rh);
-        let mut bad = host_proof;
+        let pair_id: [u8; 16] = unhexv(&c["pairId"].as_str().unwrap().replace('-', ""))
+            .try_into()
+            .unwrap();
+        let sid: [u8; 16] = unhexv(c["sid"].as_str().unwrap()).try_into().unwrap();
+        let scalar: [u8; 64] = unhexv(c["viewerScalar"].as_str().unwrap())
+            .try_into()
+            .unwrap();
+        let start = || pairing::ViewerExchange::start_with(&code, &account, sid, &scalar).unwrap();
+        assert_eq!(hex(start().ya()), c["ya"]);
+        let yb = unhexv(c["yb"].as_str().unwrap());
+        let host_confirm = unhexv(c["hostConfirm"].as_str().unwrap());
+        let finish = |hc: &[u8]| {
+            start().finish(
+                &yb,
+                hc,
+                &vfp(&c["hostFingerprint"]),
+                &vfp(&c["sharerDeviceFingerprint"]),
+                &vfp(&c["deviceFingerprint"]),
+                &vfp(&c["viewerHostFingerprint"]),
+                &pair_id,
+            )
+        };
+        assert_eq!(hex(&finish(&host_confirm).unwrap()), c["deviceConfirm"]);
+        let mut bad = host_confirm.clone();
         bad[31] ^= 1;
-        assert!(!k.verify_host_proof(&h, &cd, &bad));
-        assert!(!k.verify_host_proof(&h, &cd, &host_proof[..31]));
-        assert!(!k.verify_device_proof(&d, &rh, &host_proof));
-        assert_eq!(pairing::check(&h, &cd, &d, &rh).as_str(), c["check"]);
+        assert!(finish(&bad).is_err());
+        assert!(finish(&host_confirm[..31]).is_err());
     }
     for p in v["parse"].as_array().unwrap() {
         let got = parse_code(p["input"].as_str().unwrap());
@@ -576,7 +714,7 @@ fn crypto_reproduces_every_vector() {
 fn a_bogus_entry_with_the_partner_key_cannot_hide_the_host_for_good() {
     let mut d = Directory::new(ACCOUNT, DEVICE);
     let key = fp("partner host");
-    d.trust_pair(PAIR, 2, Some(key), None).unwrap();
+    d.trust_pair(PAIR, 2, Some(key)).unwrap();
     apply(
         &mut d,
         summary(),
@@ -635,7 +773,7 @@ fn vectors() -> Value {
 }
 
 #[test]
-fn bridge_pair_ops_reproduce_the_vectors() {
+fn bridge_parse_code_reproduces_the_vectors() {
     let v = vectors();
     for p in v["parse"].as_array().unwrap() {
         let got = call(0, "pair.parseCode", json!({"input": p["input"]}), &[]);
@@ -647,33 +785,148 @@ fn bridge_pair_ops_reproduce_the_vectors() {
     for c in v["cases"].as_array().unwrap() {
         let out = call(0, "pair.parseCode", json!({"input": c["display"]}), &[]).unwrap();
         assert_eq!((&out["code"], &out["display"]), (&c["code"], &c["display"]));
-        let prepared = call(
-            0,
-            "pair.prepare",
-            json!({"code": c["code"], "accountId": c["accountId"],
-            "deviceFingerprint": c["deviceFingerprint"],
-            "viewerHostFingerprint": c["viewerHostFingerprint"]}),
+    }
+}
+
+#[test]
+fn bridge_typo_flow_returns_the_calls_to_make() {
+    let r = Created::desktop_to_desktop();
+    let d = call(
+        0,
+        "directory.new",
+        json!({"accountId": ACCOUNT, "deviceId": DEVICE}),
+        &[],
+    )
+    .unwrap()["handle"]
+        .as_u64()
+        .unwrap() as u32;
+    let new = call(
+        d,
+        "directory.pairCodeNew",
+        json!({"deviceFingerprint": hex(&r.device), "viewerHostFingerprint": hex(&r.viewer_host.unwrap()),
+            "name": "iPhone", "hostId": null, "nowMs": NOW}),
+        &[],
+    )
+    .unwrap();
+    let code = parse_code(new["code"].as_str().unwrap()).unwrap();
+    assert_eq!(new["display"], code.display());
+    assert_eq!(new["expiresAt"], (NOW + PAIR_CODE_TTL_MS).to_string());
+    let req = &new["request"];
+    assert_eq!(
+        (req["name"].as_str(), req["hostId"].is_null()),
+        (Some("iPhone"), true)
+    );
+    let arr = |v: &Value| -> Vec<u8> { unhexv(v.as_str().unwrap()) };
+    let (sid, ya): ([u8; 16], [u8; 32]) = (
+        arr(&req["sid"]).try_into().unwrap(),
+        arr(&req["ya"]).try_into().unwrap(),
+    );
+    let apply = |event: &Value| {
+        call(
+            d,
+            "directory.applyPairCreated",
+            json!({"data": event, "nowMs": NOW + 1}),
             &[],
         )
-        .unwrap();
-        assert_eq!(
-            prepared,
-            json!({"lookup": c["lookup"], "deviceProof": c["deviceProof"]})
-        );
+    };
+    let st = |at| call(d, "directory.pairCodeState", json!({"nowMs": at}), &[]).unwrap();
+    assert_eq!(st(NOW)["exchange"], 1);
+    // A stale sid does nothing.
+    let stale = r.event(&[1; 16], &r.answer(&code, &[1; 16], &ya));
+    assert_eq!(apply(&stale).unwrap(), json!({"outcome": "ignored"}));
+    // Exchange 1 typed wrong: PUT body for exchange 2, the code stays.
+    let wrong = r.event(&sid, &r.answer(&other_code(), &sid, &ya));
+    let retry = apply(&wrong).unwrap();
+    assert_eq!(
+        (
+            &retry["outcome"],
+            &retry["exchange"],
+            &retry["code"],
+            &retry["display"]
+        ),
+        (
+            &json!("retry"),
+            &json!(2),
+            &json!(code.as_str()),
+            &json!(code.display())
+        )
+    );
+    assert_eq!(retry["message"], "The code did not match");
+    assert_eq!(st(NOW)["exchange"], 2);
+    let (sid2, ya2): ([u8; 16], [u8; 32]) = (
+        arr(&retry["retry"]["sid"]).try_into().unwrap(),
+        arr(&retry["retry"]["ya"]).try_into().unwrap(),
+    );
+    assert_ne!(sid2, sid);
+    // Exchange 2 right: confirm body and the pair.
+    let host = r.answer(&code, &sid2, &ya2);
+    let paired = apply(&r.event(&sid2, &host)).unwrap();
+    assert_eq!(paired["outcome"], "paired");
+    assert_eq!(
+        paired["confirm"],
+        json!({"pairId": PAIR, "deviceConfirm": hex(&host.expected_device_confirm)})
+    );
+    assert_eq!(paired["hostId"], HOST);
+    assert_eq!(paired["hostFingerprint"], hex(&r.host_fp()));
+    assert_eq!(
+        paired["partnerDeviceFingerprint"],
+        hex(&r.sharer_device.unwrap())
+    );
+    assert!(paired.get("check").is_none());
+    assert_eq!(st(NOW), json!({"open": false}));
+    // A second code on a fresh directory: three typos exhaust it.
+    bridge::free(d);
+    let d = call(
+        0,
+        "directory.new",
+        json!({"accountId": ACCOUNT, "deviceId": DEVICE}),
+        &[],
+    )
+    .unwrap()["handle"]
+        .as_u64()
+        .unwrap() as u32;
+    let apply = |event: &Value| {
+        call(
+            d,
+            "directory.applyPairCreated",
+            json!({"data": event, "nowMs": NOW + 1}),
+            &[],
+        )
+    };
+    let st = |at| call(d, "directory.pairCodeState", json!({"nowMs": at}), &[]).unwrap();
+    let new = call(
+        d,
+        "directory.pairCodeNew",
+        json!({"deviceFingerprint": hex(&r.device), "name": "iPhone", "nowMs": NOW}),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(new["request"]["hostId"], Value::Null);
+    let (mut sid, mut ya): ([u8; 16], [u8; 32]) = (
+        arr(&new["request"]["sid"]).try_into().unwrap(),
+        arr(&new["request"]["ya"]).try_into().unwrap(),
+    );
+    for _ in 0..2 {
+        let out = apply(&r.event(&sid, &r.answer(&other_code(), &sid, &ya))).unwrap();
+        assert_eq!(out["outcome"], "retry");
+        sid = arr(&out["retry"]["sid"]).try_into().unwrap();
+        ya = arr(&out["retry"]["ya"]).try_into().unwrap();
     }
     assert_eq!(
-        call(
-            0,
-            "pair.prepare",
-            json!({"code": "k7q4-m2xd", "accountId": ACCOUNT, "deviceFingerprint": hex(&[1; 32])}),
-            &[]
-        ),
-        Err(json!({"code": "invalidCode"}))
+        apply(&r.event(&sid, &r.answer(&other_code(), &sid, &ya))).unwrap(),
+        json!({"outcome": "failed", "reason": "exhausted",
+            "message": "The code did not match. Generate a new code."})
     );
+    assert_eq!(st(NOW), json!({"open": false}));
+    assert_eq!(
+        call(d, "directory.pairCodeCancel", json!({}), &[]).unwrap(),
+        json!({"cancelled": false})
+    );
+    bridge::free(d);
 }
 
 /// The `pairing` scenario of `core-scenarios.json`: every compilation (Rust, WASM, mobile)
-/// parses, prepares, verifies a redeem, lists only the partner, applies `access.changed` and
+/// parses codes, refuses a pair without a held code, lists only the partner, applies `access.changed` and
 /// `pair.revoked` with identical bytes.
 fn scenario() -> Value {
     let v = vectors();
@@ -683,9 +936,6 @@ fn scenario() -> Value {
             json!({"op": "pair.parseCode", "args": {"input": c["display"]},
             "expect": {"json": {"code": c["code"], "display": c["display"]}}}),
         );
-        steps.push(json!({"op": "pair.prepare", "args": {"code": c["code"], "accountId": c["accountId"],
-            "deviceFingerprint": c["deviceFingerprint"], "viewerHostFingerprint": c["viewerHostFingerprint"]},
-            "expect": {"json": {"lookup": c["lookup"], "deviceProof": c["deviceProof"]}}}));
     }
     for p in v["parse"].as_array().unwrap() {
         let expect = match p["code"].as_str() {
@@ -699,7 +949,6 @@ fn scenario() -> Value {
     }
     let r = Created::desktop_to_desktop();
     let body = |b: &Value| format!("utf8:{}", serde_json::to_string(b).unwrap());
-    let check = r.check();
     steps.push(json!({"op": "directory.new", "as": "d", "args": {"accountId": ACCOUNT, "deviceId": DEVICE}}));
     // No code is held: `pair.created` is refused (the random code itself is not scriptable, the
     // verified path is covered by the Rust tests above).
@@ -710,13 +959,18 @@ fn scenario() -> Value {
     steps.push(
         json!({"op": "directory.pairCodeCancel", "on": "d", "expect": {"json": {"cancelled": false}}}),
     );
+    // Fixed bytes: the scenario must be reproducible (the real ones use random scalars).
+    let mut event = r.other_exchange();
+    event["sid"] = json!(hex(&[7; 16]));
+    event["yb"] = json!(hex(&[2; 32]));
+    event["hostConfirm"] = json!(hex(&[3; 32]));
     steps.push(json!({"op": "directory.applyPairCreated", "on": "d",
-        "args": {"data": r.event([7; 32]), "nowMs": NOW},
+        "args": {"data": event, "nowMs": NOW},
         "expect": {"error": {"code": "proofMismatch"}}}));
     // The desktop's own Host verified the pair: the key is pinned through `pair.trust`.
     steps.push(
         json!({"op": "directory.trustPair", "on": "d", "args": {"pairId": PAIR, "epoch": "1",
-        "hostFingerprint": hex(&r.host_fp()), "check": check}, "expect": {"json": {"effect": "changed"}}}),
+        "hostFingerprint": hex(&r.host_fp())}, "expect": {"json": {"effect": "changed"}}}),
     );
     steps.push(
         json!({"op": "directory.hostPin", "on": "d", "args": {"hostId": HOST},
@@ -735,7 +989,7 @@ fn scenario() -> Value {
         "expect": {"json": {"fingerprint": hex(&r.host_fp()), "mismatch": false}}}),
     );
     let access = |p| serde_json::to_value(PairAccess::preset(p).unwrap()).unwrap();
-    let pair_view = json!({"pairId": PAIR, "epoch": "2", "check": check, "partnerName": "woro-macbook",
+    let pair_view = json!({"pairId": PAIR, "epoch": "2", "partnerName": "woro-macbook",
         "partnerKind": "desktop", "hostId": HOST,
         "hostFingerprint": lomi_remote_core::tunnel::fingerprint_display(&r.host_fp())});
     let snapshot = |a: Value| {

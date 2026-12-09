@@ -793,7 +793,6 @@
               "pair": {
                 "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
                 "epoch": "1",
-                "check": null,
                 "partnerName": "Studio Host",
                 "partnerKind": "host",
                 "hostId": "11111111-1111-4111-8111-111111111111",
@@ -863,7 +862,6 @@
               "pair": {
                 "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
                 "epoch": "1",
-                "check": null,
                 "partnerName": "Studio Host",
                 "partnerKind": "host",
                 "hostId": "11111111-1111-4111-8111-111111111111",
@@ -1044,7 +1042,6 @@
               "pair": {
                 "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
                 "epoch": "1",
-                "check": null,
                 "partnerName": "Studio Host",
                 "partnerKind": "host",
                 "hostId": "11111111-1111-4111-8111-111111111111",
@@ -1120,7 +1117,6 @@
               "pair": {
                 "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
                 "epoch": "1",
-                "check": null,
                 "partnerName": "Studio Host",
                 "partnerKind": "host",
                 "hostId": "11111111-1111-4111-8111-111111111111",
@@ -1234,21 +1230,6 @@
           }
         },
         {
-          "op": "pair.prepare",
-          "args": {
-            "code": "K7Q4M2XD",
-            "accountId": "6f1c2b3a-4d5e-4f60-8a71-92b3c4d5e6f7",
-            "deviceFingerprint": "8f19b5654b541d8e28b2d0a5c3dda1175a05d54f312ab5b924f9b4a2f053ab40",
-            "viewerHostFingerprint": null
-          },
-          "expect": {
-            "json": {
-              "lookup": "1975fad51e4fcbcf8d74744d6717eb09364e2c70f5a51a9e5422774cbcb84560",
-              "deviceProof": "c38126864065a8ba262a5be09543c8d57a4ccd3d50d9a1d6c4548d115a39e08a"
-            }
-          }
-        },
-        {
           "op": "pair.parseCode",
           "args": {
             "input": "28T5-CY4T"
@@ -1257,21 +1238,6 @@
             "json": {
               "code": "28T5CY4T",
               "display": "28T5-CY4T"
-            }
-          }
-        },
-        {
-          "op": "pair.prepare",
-          "args": {
-            "code": "28T5CY4T",
-            "accountId": "0b8f6a52-1c3d-4e5f-9a0b-1c2d3e4f5a6b",
-            "deviceFingerprint": "96e0436a77a0f50816d803225376447d50b048ea52b3397be473bd12cf784e3f",
-            "viewerHostFingerprint": "c9d780e604e26d77f6d5918b73bd9ec737629a2cbee8b8ff66d077a166c94597"
-          },
-          "expect": {
-            "json": {
-              "lookup": "0e715a0ee25a4536ffaddccc9da6aa3e115afe76ad7686dae64b4909bb30f469",
-              "deviceProof": "73fe984bdc1e7c7fec6bcce0da613bbfec7c17f6065e4782453615781f13136f"
             }
           }
         },
@@ -1288,21 +1254,6 @@
           }
         },
         {
-          "op": "pair.prepare",
-          "args": {
-            "code": "VTPVXVR1",
-            "accountId": "d3b07384-d113-4ec4-9f1b-2c6a7e8f9a0b",
-            "deviceFingerprint": "7fa3b497d8b3cfdbe672ad0fa3c3bcf3efb853ad520b99988d0986993826affe",
-            "viewerHostFingerprint": null
-          },
-          "expect": {
-            "json": {
-              "lookup": "3c7aed1d724d038ef408a29c29b92231a1f11344125458a3a9fef10a39d03fbd",
-              "deviceProof": "9934b168a0cc661118d6e606f0cd35005efbe0b5e2a7882ae7f2b870fd4815f9"
-            }
-          }
-        },
-        {
           "op": "pair.parseCode",
           "args": {
             "input": "B9D5-MPJT"
@@ -1311,21 +1262,6 @@
             "json": {
               "code": "B9D5MPJT",
               "display": "B9D5-MPJT"
-            }
-          }
-        },
-        {
-          "op": "pair.prepare",
-          "args": {
-            "code": "B9D5MPJT",
-            "accountId": "c157a790-2b4c-4d6e-8f01-a2b3c4d5e6f8",
-            "deviceFingerprint": "7c3d099afb3cf7a9791d5640a82c042e365b2176720bcad6a7ba553a08c9dffc",
-            "viewerHostFingerprint": "3f50d95b5b7f6dccb48811d3b4e1127af6d0c7bccbf523a8fee7c6236e8cb033"
-          },
-          "expect": {
-            "json": {
-              "lookup": "22cbba75f98f7485b02bd255b9f2e55bdb264b4396aea6c7bae799372d47f41d",
-              "deviceProof": "48318a4fa6a53041bc1863a37aa333207366153bb7697697713c74311d6939e7"
             }
           }
         },
@@ -1342,21 +1278,6 @@
           }
         },
         {
-          "op": "pair.prepare",
-          "args": {
-            "code": "00000000",
-            "accountId": "00000000-0000-4000-8000-000000000001",
-            "deviceFingerprint": "210a9bc02f6a41d5b6bffcc1d49c7595a6893475ef9defc9e1e77c3445f0a6ee",
-            "viewerHostFingerprint": null
-          },
-          "expect": {
-            "json": {
-              "lookup": "eb65c16ecd2c2aca61eda95e7b81bfa1d474f79bbba5a8db557666574795833c",
-              "deviceProof": "da5f0805fc8a757d72b2d2757cb3ac45b809f654b6108990fda0400a512b17b0"
-            }
-          }
-        },
-        {
           "op": "pair.parseCode",
           "args": {
             "input": "ZZZZ-ZZZZ"
@@ -1365,21 +1286,6 @@
             "json": {
               "code": "ZZZZZZZZ",
               "display": "ZZZZ-ZZZZ"
-            }
-          }
-        },
-        {
-          "op": "pair.prepare",
-          "args": {
-            "code": "ZZZZZZZZ",
-            "accountId": "ffffffff-ffff-4fff-bfff-fffffffffffe",
-            "deviceFingerprint": "ea28660336c03ce68009c2ac320da9c83933ba5f2d6e0138e34db704e5abc107",
-            "viewerHostFingerprint": null
-          },
-          "expect": {
-            "json": {
-              "lookup": "620f4fade5c7ec17f2f590a40b2d843f0d609ec604ceaa40af1a6f0302f7ee73",
-              "deviceProof": "14d2338f57722593711d6cdec9e3d4330c79f8b9b5ae708a431022b46d104aec"
             }
           }
         },
@@ -1569,7 +1475,9 @@
                 "hostFingerprint": "ad7d07ced8169c675f609c88f3134b9542c71810f4fc17c6cba65ba16f7b5582",
                 "lastSeenAt": null
               },
-              "hostProof": "0707070707070707070707070707070707070707070707070707070707070707"
+              "sid": "07070707070707070707070707070707",
+              "yb": "0202020202020202020202020202020202020202020202020202020202020202",
+              "hostConfirm": "0303030303030303030303030303030303030303030303030303030303030303"
             },
             "nowMs": 1765031300000
           },
@@ -1585,8 +1493,7 @@
           "args": {
             "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
             "epoch": "1",
-            "hostFingerprint": "ad7d07ced8169c675f609c88f3134b9542c71810f4fc17c6cba65ba16f7b5582",
-            "check": "05TW93R8"
+            "hostFingerprint": "ad7d07ced8169c675f609c88f3134b9542c71810f4fc17c6cba65ba16f7b5582"
           },
           "expect": {
             "json": {
@@ -1639,7 +1546,6 @@
               "pair": {
                 "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
                 "epoch": "2",
-                "check": "05TW93R8",
                 "partnerName": "woro-macbook",
                 "partnerKind": "desktop",
                 "hostId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
@@ -1707,7 +1613,6 @@
               "pair": {
                 "pairId": "5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60",
                 "epoch": "2",
-                "check": "05TW93R8",
                 "partnerName": "woro-macbook",
                 "partnerKind": "desktop",
                 "hostId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",

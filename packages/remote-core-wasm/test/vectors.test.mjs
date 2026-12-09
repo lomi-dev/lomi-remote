@@ -85,8 +85,6 @@ test('pairing vectors (contracts/pairing-vectors.json) give the same bytes as Ru
   }
   for (const c of v.cases) {
     assert.deepEqual(coreJson(0, 'pair.parseCode', { input: c.display }), { code: c.code, display: c.display }, c.name);
-    const args = { code: c.code, accountId: c.accountId, deviceFingerprint: c.deviceFingerprint, viewerHostFingerprint: c.viewerHostFingerprint };
-    assert.deepEqual(coreJson(0, 'pair.prepare', args), { lookup: c.lookup, deviceProof: c.deviceProof }, c.name);
   }
 });
 
@@ -100,23 +98,43 @@ test('pairing args are wiped after the call', () => {
 });
 
 // Keep last: it retires the instance.
-test('the viewer holds a code, cancels it and refuses a pair.created it cannot vouch for', () => {
+test('the viewer holds a code, retries a typo, and refuses a pair.created it cannot accept', () => {
   const { handle } = coreJson(0, 'directory.new', { accountId: '6f1c2b3a-4d5e-4f60-8a71-92b3c4d5e6f7', deviceId: 'd' });
   const nowMs = 1765031300000;
+  const fps = { deviceFingerprint: 'ab'.repeat(32), name: 'iPhone', hostId: null, nowMs };
   assert.deepEqual(coreJson(handle, 'directory.pairCodeState', { nowMs }), { open: false });
-  const offer = coreJson(handle, 'directory.pairCodeNew', { deviceFingerprint: 'ab'.repeat(32), nowMs });
+  const offer = coreJson(handle, 'directory.pairCodeNew', fps);
   assert.match(offer.code, /^[0-9A-HJKMNP-TV-Z]{8}$/);
-  assert.match(offer.lookup, /^[0-9a-f]{64}$/);
-  assert.match(offer.deviceProof, /^[0-9a-f]{64}$/);
+  assert.match(offer.request.sid, /^[0-9a-f]{32}$/);
+  assert.match(offer.request.ya, /^[0-9a-f]{64}$/);
+  assert.equal(offer.request.name, 'iPhone');
+  assert.equal(offer.request.hostId, null);
   assert.equal(offer.expiresAt, String(nowMs + 600000));
-  assert.equal(coreJson(handle, 'directory.pairCodeState', { nowMs }).code, offer.code);
+  const held = coreJson(handle, 'directory.pairCodeState', { nowMs });
+  assert.deepEqual([held.code, held.exchange], [offer.code, 1]);
   assert.deepEqual(coreJson(handle, 'directory.pairCodeState', { nowMs: nowMs + 600000 }), { open: false });
-  coreJson(handle, 'directory.pairCodeNew', { deviceFingerprint: 'ab'.repeat(32), nowMs });
-  const event = { seq: '1', pairId: '5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60', epoch: '1', you: 2,
+  const second = coreJson(handle, 'directory.pairCodeNew', fps);
+  const event = sid => ({ seq: '1', pairId: '5b0e6c1a-8f2d-4c3b-9a7e-1d2c3b4a5f60', epoch: '1', you: 2,
     partner: { slot: 1, kind: 'host', name: 'woro-server', deviceId: null, hostId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d',
-      deviceFingerprint: null, hostFingerprint: 'cd'.repeat(32), lastSeenAt: null }, hostProof: '00'.repeat(32) };
-  assert.equal(errorOf(() => coreCall(handle, 'directory.applyPairCreated', { data: event, nowMs })).code, 'proofMismatch');
-  assert.deepEqual(coreJson(handle, 'directory.pairCodeCancel'), { cancelled: false }, 'a failed attempt used the code up');
+      deviceFingerprint: null, hostFingerprint: 'cd'.repeat(32), lastSeenAt: null },
+    sid, yb: '00'.repeat(32), hostConfirm: '00'.repeat(32) });
+  const apply = (data, at = nowMs) => coreJson(handle, 'directory.applyPairCreated', { data, nowMs: at });
+  assert.deepEqual(apply(event('11'.repeat(16))), { outcome: 'ignored' });
+  const retry = apply(event(second.request.sid));
+  assert.equal(retry.outcome, 'retry');
+  assert.equal(retry.exchange, 2);
+  assert.equal(retry.code, second.code);
+  assert.notEqual(retry.retry.sid, second.request.sid);
+  assert.match(retry.retry.ya, /^[0-9a-f]{64}$/);
+  const retry3 = apply(event(retry.retry.sid));
+  assert.equal(retry3.exchange, 3);
+  assert.deepEqual(apply(event(retry3.retry.sid)), { outcome: 'failed', reason: 'exhausted',
+    message: 'The code did not match. Generate a new code.' });
+  assert.deepEqual(coreJson(handle, 'directory.pairCodeCancel'), { cancelled: false }, 'exhausted code is wiped');
+  assert.equal(errorOf(() => apply(event(retry3.retry.sid))).code, 'proofMismatch', 'no held code');
+  const third = coreJson(handle, 'directory.pairCodeNew', fps);
+  assert.equal(errorOf(() => apply({ ...event(third.request.sid), you: 1 })).code, 'proofMismatch');
+  assert.deepEqual(coreJson(handle, 'directory.pairCodeCancel'), { cancelled: false }, 'a refused event used the code up');
   coreFree(handle);
 });
 

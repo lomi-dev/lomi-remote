@@ -218,37 +218,46 @@ fd7a:115c:a1e0::/48 are dropped, and refused again when dialled).
 Directory: `directory.new {accountId, deviceId, pair?}`; `directory.open {accountId, deviceId, minKeyId}`;
 `directory.applySession` (payload = the 200 response body), `applyReadyState {state}`,
 `applyEvent {name, data}` (all return `{effect: unchanged | changed | revoked | pairRevoked}`), `setHostName`,
-`setWorkspaceName`, `snapshot` (`{wiped, pair, hosts}`; `pair` = `null` or `{pairId, epoch, check, partnerName,
+`setWorkspaceName`, `snapshot` (`{wiped, pair, hosts}`; `pair` = `null` or `{pairId, epoch, partnerName,
 partnerKind, hostId, hostFingerprint}`; Hosts each with `pinMismatch`, `pinFingerprint`, while mismatched
 `pendingFingerprint`, and `access` = `{preset, capabilities}` when known), `wipe` (returns `{pair}` for the next
 `directory.new`), `seal`.
 
-Pairing (`docs/specs/pairing.md`, `src/directory.rs`). This device is the **viewer**: it shows the code and the
-sharer redeems it. The directory lists **only the pair partner's Host** and pins its key **only from a pairing
-MAC**, never from the server:
+Pairing (`docs/specs/pairing.md` §5, `src/directory.rs`). This device is the **viewer**: it shows the code, runs
+the CPace exchange and verifies the sharer's key confirmation. The directory lists **only the pair partner's
+Host** and pins its key **only from a verified `hostConfirm`**, never from the server. The core does no HTTP:
+each result names the call the platform makes.
 
 * `pair.parseCode {input}` (stateless): a typed code (case, `-`, spaces, `O/I/L` mix-ups) → `{code, display}`;
   error `invalidCode`.
-* `pair.prepare {code, accountId, deviceFingerprint, viewerHostFingerprint?}` (stateless) → `{lookup,
-  deviceProof}` (hex): the derivation of `directory.pairCodeNew`, exposed for the shared vectors.
-* `directory.pairCodeNew {deviceFingerprint, viewerHostFingerprint?, nowMs}` → `{code, display, lookup,
-  deviceProof, expiresAt}` (`expiresAt`: decimal Unix ms string, `nowMs` + 10 minutes). Generates a code from the
-  OS CSPRNG and holds it in memory (never in `seal`); a new call replaces it. The platform sends `POST
-  /remote/pair/codes {lookup, deviceProof, name, hostId}` (Device auth); when that fails it calls
+* `directory.pairCodeNew {deviceFingerprint, viewerHostFingerprint?, name, hostId?, nowMs}` → `{code, display,
+  request: {sid, ya, name, hostId}, expiresAt}` (hex; `expiresAt`: decimal Unix ms string, `nowMs` + 10 minutes;
+  `hostId` null unless a desktop with an embedded Host; bad `name` is `badArgs`). Generates a code from the OS
+  CSPRNG and CPace exchange 1, and holds both in memory (never in `seal`); a new call replaces them. The
+  platform sends `POST /remote/pair/codes` with `request` (Device auth); when that fails it calls
   `directory.pairCodeCancel`. `viewerHostFingerprint` only on a desktop with an embedded Host.
-* `directory.pairCodeCancel` → `{cancelled}`; wipes the code, and when `cancelled` is true the platform sends
+* `directory.pairCodeCancel` -> `{cancelled}`; wipes the code, and when `cancelled` is true the platform sends
   `DELETE /remote/pair/codes`.
-* `directory.pairCodeState {nowMs}` → `{open: false}` or `{open: true, code, display, expiresAt}`; an expired
-  code is wiped.
-* `directory.applyPairCreated {data, nowMs}` (`data` = the `pair.created` device-feed event): verifies
-  `hostProof` over the sharer's fingerprints with the held code, pins the sharer's Host, wipes the code and
-  returns `{pairId, epoch, check, display, partnerName, partnerKind, hostId, hostFingerprint,
-  partnerDeviceFingerprint}` (hex; the device key is 64 zeros for a CLI sharer; a desktop viewer passes both to
-  its own Host with `pair.trust`). Error `proofMismatch` (also without a held or with an expired code, and for a
-  malformed event; the code is used up): nothing is adopted; call `DELETE /remote/pair` and ask for a new code.
-  A repeated event for the adopted pair changes nothing. `applyEvent` ignores `pair.created`.
-* `directory.trustPair {pairId, epoch, hostFingerprint?, check?}` (desktop only): the pair as the desktop's own
-  Host verified it (`PairView` from `pair.changed` over local IPC). The partner Host id is learned from the
+* `directory.pairCodeState {nowMs}` -> `{open: false}` or `{open: true, code, display, expiresAt, exchange}`
+  (`exchange` 1..3); an expired code is wiped.
+* `directory.applyPairCreated {data, nowMs}` (`data` = the `pair.created` device-feed event) -> `{outcome, ...}`:
+  * `{outcome: "ignored"}`: the event's `sid` is not the current exchange's (stale or missing), or it is for the
+    pair already adopted. Nothing changed.
+  * `{outcome: "paired", pairId, epoch, partnerName, partnerKind, hostId, hostFingerprint,
+    partnerDeviceFingerprint, confirm: {pairId, deviceConfirm}}`: `hostConfirm` verified, the sharer's Host key
+    pinned, the code wiped. The platform sends `POST /remote/pair/confirm` with `confirm`. Fingerprints are hex
+    (the device key is 64 zeros for a CLI sharer); a desktop viewer passes the fingerprints to its own Host with
+    `pair.trust`.
+  * `{outcome: "retry", exchange, message: "The code did not match", code, display, expiresAt, retry: {sid,
+    ya}}`: wrong confirmation (or a malformed `yb`) on exchange 1 or 2. The code stays on screen; the platform
+    sends `PUT /remote/pair/codes` with `retry` (which also revokes the failed pair on the server).
+  * `{outcome: "failed", reason: "exhausted", message: "The code did not match. Generate a new code."}`: wrong
+    confirmation on exchange 3. The code is wiped; the platform sends `DELETE /remote/pair`.
+  * Error `proofMismatch`: no held or an expired code, or a malformed event or member (the code is wiped); the
+    platform sends `DELETE /remote/pair` and asks for a new code.
+  `applyEvent` ignores `pair.created`.
+* `directory.trustPair {pairId, epoch, hostFingerprint?}` (desktop only) -> `{effect}`: the pair as the desktop's
+  own Host verified it (`PairView` from `pair.changed` over local IPC). The partner Host id is learned from the
   first server entry reporting that key. Within one pair a known key is never dropped.
 * The session's `pair` is authoritative: `null`/absent or another `pairId` ends ours (`pairRevoked`), as does
   the feed event `pair.revoked` with our `pairId` (`directory.applyEvent`). On `pairRevoked` close the tunnels
@@ -258,7 +267,7 @@ MAC**, never from the server:
 * Access: the session's `preset` + `capabilities` per Host, and the Host's `access.changed` on the `directory`
   stream (`directory.applyHostDirectory`, `{changed: true}`) update `hosts[].access` without touching the
   tunnel. The blob keeps the pair and access (optional keys, no version bump; pre-pairing `pins` are ignored).
-* Secret args: the code travels in `args` of `pair.parseCode` and `pair.prepare`; the core wipes its copies (the WASM `call` takes `args` by value) and the JS wrapper wipes the encoded args.
+* Secret args: the code travels in `args` of `pair.parseCode`; the core wipes its copies (the WASM `call` takes `args` by value) and the JS wrapper wipes the encoded args.
 
 Device identity (stateless, handle 0; the core has no RNG, so the platform supplies the seed bytes).
 `accountId` and `deviceId` are 32 hex chars. The seed blob is the 97-byte `tunnel.new` payload and goes to the
