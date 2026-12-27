@@ -231,7 +231,8 @@ impl Osc7Parser {
             return;
         };
         if self.signals.len() < 32
-            && report.len() <= 1024
+            // An OSC 7501 record may carry a title and a 2 KiB message in base64.
+            && report.len() <= 4096
             && matches!(report.split_once(';'), Some(("9" | "777" | "7501", _)))
         {
             self.signals.push(report.to_owned());

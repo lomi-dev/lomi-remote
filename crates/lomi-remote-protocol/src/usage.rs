@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 pub enum CliId {
     Codex,
     Agy,
-    Cursor,
     Claude,
     Gemini,
     Copilot,
@@ -28,6 +27,16 @@ pub enum CliId {
     Vibe,
     Kimi,
     Grok,
+    Dsh,
+    Openhands,
+    Cline,
+    Goose,
+    Aider,
+    Codewhale,
+    Continue,
+    Reasonix,
+    Crush,
+    Codebuff,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -35,8 +44,6 @@ pub enum CliId {
 pub enum CliUsageStatus {
     Ready,
     Unauthenticated,
-    /// The Host's Keychain must allow the read; the Host never prompts for it remotely.
-    KeychainAccessRequired,
     Unsupported,
     Error,
     RateLimited,
@@ -69,7 +76,7 @@ dto!(CliUsageReport {
 // running in the workspace's terminals and its running chat turns.
 dto!(CliUsageParams {
     context: WorkspaceContext,
-    clis: BoundedList<CliId, 16>
+    clis: BoundedList<CliId, 32>
 });
 dto!(CliUsageResult {
     reports: BoundedList<CliUsageReport, 64>
@@ -100,8 +107,8 @@ mod tests {
         );
         assert!(serde_json::from_value::<CliUsageReport>(report("claude", json!(1001))).is_err());
         assert!(serde_json::from_value::<CliUsageReport>(report("claude", json!(12.5))).is_err());
-        assert!(serde_json::from_value::<CliUsageReport>(report("aider", json!(5))).is_err());
-        let status = serde_json::to_value(CliUsageStatus::KeychainAccessRequired).unwrap();
-        assert_eq!(status, json!("keychain-access-required"));
+        assert!(serde_json::from_value::<CliUsageReport>(report("cursor", json!(5))).is_err());
+        let status = serde_json::to_value(CliUsageStatus::RateLimited).unwrap();
+        assert_eq!(status, json!("rate-limited"));
     }
 }

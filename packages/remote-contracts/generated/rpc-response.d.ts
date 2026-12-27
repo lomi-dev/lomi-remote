@@ -616,7 +616,6 @@ export type UsageAccountKey = string;
 export type CliId =
   | "codex"
   | "agy"
-  | "cursor"
   | "claude"
   | "gemini"
   | "copilot"
@@ -629,9 +628,18 @@ export type CliId =
   | "kiro"
   | "vibe"
   | "kimi"
-  | "grok";
-export type CliUsageStatus =
-  ("ready" | "unauthenticated" | "unsupported" | "error" | "rate-limited") | "keychain-access-required";
+  | "grok"
+  | "dsh"
+  | "openhands"
+  | "cline"
+  | "goose"
+  | "aider"
+  | "codewhale"
+  | "continue"
+  | "reasonix"
+  | "crush"
+  | "codebuff";
+export type CliUsageStatus = "ready" | "unauthenticated" | "unsupported" | "error" | "rate-limited";
 export type UsagePermille = number;
 /**
  * @maxItems 32

@@ -1246,6 +1246,34 @@ impl Store {
         Ok(())
     }
 
+    /// Models the CLI's last session listed, for agents that name them nowhere else.
+    pub fn cached_models(&self, cli: &str) -> Result<Vec<crate::cli::CliModel>, String> {
+        let list: Option<String> = self
+            .db
+            .query_row(
+                "SELECT list FROM command_cache WHERE key=?1",
+                [format!("models:{cli}")],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        Ok(list
+            .and_then(|l| serde_json::from_str(&l).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn cache_models(&self, cli: &str, list: &[crate::cli::CliModel]) -> Result<(), String> {
+        let list = serde_json::to_string(list).map_err(|e| e.to_string())?;
+        self.db
+            .execute(
+                "INSERT INTO command_cache(key, list) VALUES(?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET list=excluded.list",
+                [format!("models:{cli}"), list],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
     /// Threads owned by one workspace, newest first (legacy threads without an owner are not included).
     pub fn list_workspace(&self, workspace_id: &str) -> Result<Vec<ThreadSummary>, String> {
         let mut stmt = self

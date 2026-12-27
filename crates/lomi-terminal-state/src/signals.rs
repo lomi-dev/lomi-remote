@@ -3,16 +3,21 @@
 //! only sees the grid, so the Host keeps the last activity reports and counts notifications
 //! (their text is never kept). Clients validate the values again with their own parsers.
 
-/// Codex's OSC 7501 lifecycle status, at most this long (as the desktop parser accepts).
+/// A kept OSC 7501 status (`state`, `app`, `kind`), at most this long.
 const MAX_STATUS: usize = 256;
-const CLAUDE_NOTIFY: &str = "notify;Lomi;claude;";
+/// Lomi's own CLI hooks print `notify;Lomi;<cli>;<signal>`.
+const HOOK_NOTIFY: &str = "notify;Lomi;";
+/// A program asks whether the terminal knows OSC 7501. Without the answer most CLIs that can
+/// report their state (Claude Code, Antigravity, Grok, Pi, Vibe) stay silent.
+pub(crate) const STATUS_QUERY: &str = "7501;?";
+pub(crate) const STATUS_REPLY: &str = "\x1b]7501;?\x1b\\";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentSignals {
-    /// The last OSC 7501 body (`state=...`); `None` after `state=clear`.
+    /// The last OSC 7501 status (`state=...`) without its texts; `None` after `state=clear`.
     pub status: Option<String>,
-    /// The last activity report: an OSC 9;4 progress (`9;4;...`) or a Lomi Claude Code
-    /// notify (`777;notify;Lomi;claude;...`), with its OSC number.
+    /// The last activity report: an OSC 9;4 progress (`9;4;...`) or a Lomi hook notify
+    /// (`777;notify;Lomi;<cli>;...`), with its OSC number.
     pub signal: Option<String>,
     /// Counts `signal` reports, so a repeated one is seen again.
     pub signal_seq: u32,
@@ -27,8 +32,10 @@ impl AgentSignals {
             return;
         };
         match command {
-            "7501" if payload.len() <= MAX_STATUS && payload.starts_with("state=") => {
-                self.status = (payload != "state=clear").then(|| payload.to_owned());
+            "7501" => {
+                if let Some(status) = root_status(payload) {
+                    self.status = (status != "state=clear").then_some(status);
+                }
             }
             "9" if payload.starts_with("4;") && payload.len() <= 32 => self.signal(report),
             // OSC 9;<digit>;... are other ConEmu commands, never a notification (as on the desktop).
@@ -38,9 +45,7 @@ impl AgentSignals {
             {
                 self.notices = self.notices.wrapping_add(1);
             }
-            "777" if payload.starts_with(CLAUDE_NOTIFY) && payload.len() <= 64 => {
-                self.signal(report)
-            }
+            "777" if payload.starts_with(HOOK_NOTIFY) && payload.len() <= 64 => self.signal(report),
             _ => {}
         }
     }
@@ -51,6 +56,29 @@ impl AgentSignals {
     }
 }
 
+/// The `state`, `app` and `kind` fields of an OSC 7501 record, never its title or message.
+/// As the protocol asks, malformed pairs are skipped and the last value of a key wins.
+/// `None` without a state and for a record with an `id`: a sub-task, not the CLI's turn.
+fn root_status(payload: &str) -> Option<String> {
+    let (mut state, mut app, mut kind) = (None, None, None);
+    for (key, value) in payload.split(':').filter_map(|pair| pair.split_once('=')) {
+        match key {
+            "id" if !value.is_empty() => return None,
+            "state" => state = Some(value),
+            "app" => app = Some(value),
+            "kind" => kind = Some(value),
+            _ => {}
+        }
+    }
+    let mut status = format!("state={}", state?);
+    for (key, value) in [("app", app), ("kind", kind)] {
+        if let Some(value) = value {
+            status.push_str(&format!(":{key}={value}"));
+        }
+    }
+    (status.len() <= MAX_STATUS).then_some(status)
+}
+
 /// A leading braille spinner frame in the title: the CLI reports it is working (the
 /// desktop's `titleBusy`).
 pub(crate) fn title_busy(title: &str) -> bool {
@@ -58,6 +86,21 @@ pub(crate) fn title_busy(title: &str) -> bool {
     let mut chars = title.trim().chars();
     chars.next().is_some_and(|c| "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".contains(c))
         && chars.next().is_none_or(char::is_whitespace)
+}
+
+/// Gemini CLI reports no OSC 7501 status but marks its state in the title.
+pub(crate) fn title_status(title: &str) -> Option<&'static str> {
+    let mut chars = title.trim().chars();
+    let mark = chars.next()?;
+    if !chars.next().is_none_or(char::is_whitespace) {
+        return None;
+    }
+    match mark {
+        '✦' => Some("state=working:app=gemini"),
+        '✋' => Some("state=blocked:app=gemini:kind=permission"),
+        '◇' => Some("state=done:app=gemini"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -91,6 +134,23 @@ mod tests {
     }
 
     #[test]
+    fn any_cli_may_report_and_no_text_is_kept() {
+        let mut state = TerminalState::new(4, 20, 0).unwrap();
+        state
+            .feed(b"\x1b]7501;app=crush:state=blocked:kind=permission:progress=40:msg=c2VjcmV0\x07")
+            .unwrap();
+        state
+            .feed(b"\x1b]7501;state=working:app=crush:id=agent-2\x07\x1b]777;notify;Lomi;goose;finished\x07")
+            .unwrap();
+        let s = state.agent_signals();
+        assert_eq!(
+            s.status.as_deref(),
+            Some("state=blocked:app=crush:kind=permission")
+        );
+        assert_eq!(s.signal.as_deref(), Some("777;notify;Lomi;goose;finished"));
+    }
+
+    #[test]
     fn foreign_or_malformed_reports_are_ignored() {
         let mut state = TerminalState::new(4, 20, 0).unwrap();
         state
@@ -112,5 +172,40 @@ mod tests {
         assert!(!state.agent_busy());
         state.feed("\x1b]2;⠹ Working\x07".as_bytes()).unwrap();
         assert!(state.agent_busy());
+    }
+
+    #[test]
+    fn gemini_reports_through_its_title() {
+        let mut state = TerminalState::new(4, 20, 0).unwrap();
+        let mut at = |title: &str| {
+            state
+                .feed(format!("\x1b]0;{title}\x07").as_bytes())
+                .unwrap();
+            state.agent_title_status()
+        };
+        assert_eq!(at("✦  Working… (lomi)"), Some("state=working:app=gemini"));
+        assert_eq!(
+            at("✋  Action Required (lomi)"),
+            Some("state=blocked:app=gemini:kind=permission")
+        );
+        assert_eq!(at("◇  Ready (lomi)"), Some("state=done:app=gemini"));
+        assert_eq!(at("✦star"), None);
+    }
+
+    #[test]
+    fn the_status_query_is_answered_once_and_is_no_report() {
+        let mut state = TerminalState::new(4, 20, 0).unwrap();
+        state.feed(b"\x1b]7501;?\x1b\\").unwrap();
+        assert_eq!(state.take_replies(), ["\x1b]7501;?\x1b\\"]);
+        assert_eq!(state.agent_signals(), &AgentSignals::default());
+        // Last value wins and a broken pair does not lose the report.
+        state
+            .feed(b"\x1b]7501;state=working:app=pi:broken:state=done\x07")
+            .unwrap();
+        assert_eq!(
+            state.agent_signals().status.as_deref(),
+            Some("state=done:app=pi")
+        );
+        assert!(state.take_replies().is_empty());
     }
 }

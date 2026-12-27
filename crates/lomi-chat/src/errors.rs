@@ -95,6 +95,7 @@ pub fn classify(message: &str, now_ms: u64) -> (ErrorKind, Option<u64>) {
             "http 401",
             "unauthorized",
             "login required",
+            "authentication required",
         ],
     ) {
         ErrorKind::Auth

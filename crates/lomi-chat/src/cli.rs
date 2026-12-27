@@ -2,7 +2,8 @@
 //! probes, and the child process wrapper. Never starts a login flow.
 use crate::settings::Permissions;
 use crate::store::{Activity, ActivityDiff, ActivityKind, ActivityStatus, DETAIL_CAP, Usage};
-use serde::Serialize;
+use lomi_cli_usage::catalog::{Access, CATALOG, Chat, TitleCli};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -16,34 +17,68 @@ use tokio::{
     task::JoinHandle,
 };
 
-pub const CLIS: [&str; 4] = ["claude", "codex", "kimi", "agy"];
 /// Longest accepted stdout line; longer lines are dropped whole.
 const LINE_CAP: usize = 1024 * 1024;
 const STDERR_CAP: usize = 64 * 1024;
 const STDERR_SHOWN: usize = 2000;
 const MAX_MODELS: usize = 500;
-/// kimi and agy take the prompt as an argument; bound it well below the OS argv limit.
-const ARG_PROMPT_CAP: usize = 100 * 1024;
+
+/// Ids of the CLIs that can run a chat.
+pub fn chat_clis() -> impl Iterator<Item = &'static str> {
+    CATALOG
+        .iter()
+        .filter(|entry| !matches!(entry.chat, Chat::None(_)))
+        .map(|entry| entry.id)
+}
 
 /// Binary lookup only; never spawns.
 pub fn installed_clis() -> Vec<String> {
-    CLIS.into_iter()
+    chat_clis()
         .filter(|id| crate::cli_bin::resolve(id).is_some())
         .map(String::from)
         .collect()
 }
 
 pub fn supported(cli: &str) -> bool {
-    CLIS.contains(&cli)
+    chat_clis().any(|id| id == cli)
 }
 
 pub fn display_name(cli: &str) -> &'static str {
-    match cli {
-        "claude" => "Claude Code",
-        "codex" => "Codex",
-        "kimi" => "Kimi Code",
-        _ => "Antigravity",
+    TitleCli::from_id(cli).map_or("This CLI", TitleCli::name)
+}
+
+/// How the CLI runs behind a chat.
+pub fn protocol(cli: &str) -> Chat {
+    TitleCli::from_id(cli).map_or(Chat::None("Unsupported CLI."), |cli| cli.spec().chat)
+}
+
+/// Whether the CLI itself, not only Lomi's answers to its questions, keeps a read-only
+/// thread from changing anything.
+pub fn read_only_enforced(cli: &str) -> bool {
+    match protocol(cli) {
+        Chat::Claude | Chat::Codex => true,
+        Chat::Acp(acp) => matches!(acp.read_only, Access::Mode(_)),
+        Chat::None(_) => false,
     }
+}
+
+/// Refuses a thread whose permissions the CLI has no way to respect.
+pub fn check_access(cli: &str, permissions: Permissions) -> Result<(), String> {
+    let Chat::Acp(acp) = protocol(cli) else {
+        return Ok(());
+    };
+    let (access, name) = match permissions {
+        Permissions::ReadOnly => (acp.read_only, "read-only access"),
+        Permissions::Edit => (acp.edit, "asking before changes"),
+        Permissions::Full => return Ok(()),
+    };
+    if access == Access::Unlimited {
+        return Err(format!(
+            "{} does not support {name}. Give this chat more access to use it.",
+            display_name(cli)
+        ));
+    }
+    Ok(())
 }
 
 /// Model and session IDs become argv values: reject anything an option parser could read as a flag.
@@ -57,7 +92,7 @@ pub fn valid_arg_id(id: &str, max: usize) -> bool {
 /// Fallback model id meaning "omit the model flag"; real model ids are never this bare word.
 pub const DEFAULT_MODEL: &str = "default";
 
-/// Codex, Kimi and agy may list nothing yet (e.g. right after login); offer the CLI default.
+/// Most CLIs list nothing before their first session; offer the CLI default.
 fn with_default_model(mut list: Vec<CliModel>) -> Vec<CliModel> {
     if list.is_empty() {
         list.push(CliModel {
@@ -79,16 +114,6 @@ pub fn valid_model(id: &str) -> Result<(), String> {
 
 pub fn valid_session(id: &str) -> bool {
     valid_arg_id(id, 128)
-}
-
-pub fn check_prompt(cli: &str, text: &str) -> Result<(), String> {
-    if matches!(cli, "kimi" | "agy") && text.len() > ARG_PROMPT_CAP {
-        return Err(format!(
-            "This message is too long for {}.",
-            display_name(cli)
-        ));
-    }
-    Ok(())
 }
 
 // ---- argv ------------------------------------------------------------
@@ -892,6 +917,8 @@ pub struct Spec {
     /// Keep stdin open for the caller (see [`Proc::stdin`]) when there is no payload.
     pub interactive: bool,
     pub cwd: PathBuf,
+    /// Added to the inherited environment.
+    pub env: Option<(&'static str, &'static str)>,
 }
 
 /// A running CLI in its own process group; dropping it kills the group.
@@ -940,6 +967,7 @@ impl Proc {
         if let Some(path) = path_env(&spec.bin) {
             cmd.env("PATH", path);
         }
+        cmd.envs(spec.env);
         #[cfg(unix)]
         cmd.process_group(0);
         #[cfg(windows)]
@@ -1032,12 +1060,14 @@ pub struct CliStatus {
     pub binary_path: Option<String>,
     pub version: Option<String>,
     pub signed_in: Option<bool>,
+    /// The command the user runs to sign in.
+    pub login: &'static str,
     /// Subscription plan name, e.g. "Max 5x" or "ChatGPT Plus".
     pub plan: Option<String>,
     pub error: Option<String>,
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CliModel {
     pub id: String,
     pub label: String,
@@ -1234,6 +1264,7 @@ pub async fn status(cli: &str) -> CliStatus {
         binary_path: None,
         version: None,
         signed_in: None,
+        login: TitleCli::from_id(cli).map_or("", |cli| cli.spec().login),
         plan: None,
         error: None,
     };
@@ -1266,11 +1297,13 @@ pub async fn status(cli: &str) -> CliStatus {
         }
         "kimi" => out.signed_in = kimi_has_credentials().then_some(true),
         // No status command: a successful model listing needs a valid session.
-        _ => {
+        "agy" => {
             if let Some((true, text)) = probe(&bin, &["models"], 10).await {
                 out.signed_in = (!parse_agy_models(&text).is_empty()).then_some(true);
             }
         }
+        // Unknown until the first message: the agent then answers or asks to sign in.
+        _ => {}
     }
     out
 }
@@ -1377,13 +1410,14 @@ async fn listed_models(cli: &str, access_token: AccessToken) -> Vec<CliModel> {
                 .map(|t| parse_kimi_models(&t))
                 .unwrap_or_default()
         }
-        _ => match crate::cli_bin::resolve(cli) {
+        "agy" => match crate::cli_bin::resolve(cli) {
             Some(bin) => match probe(&bin, &["models"], 10).await {
                 Some((true, text)) => parse_agy_models(&text),
                 _ => vec![],
             },
             None => vec![],
         },
+        _ => vec![],
     };
     if cli == "claude" {
         list
@@ -2103,15 +2137,24 @@ not json"#,
     }
 
     #[test]
-    fn argument_prompts_are_capped() {
-        let long = "x".repeat(ARG_PROMPT_CAP + 1);
+    fn chats_need_a_cli_that_respects_their_access() {
+        use Permissions::*;
+        for cli in chat_clis() {
+            assert!(check_access(cli, Full).is_ok(), "{cli}");
+        }
+        for cli in ["claude", "codex", "kimi", "agy", "grok"] {
+            assert!(check_access(cli, ReadOnly).is_ok(), "{cli}");
+            assert!(check_access(cli, Edit).is_ok(), "{cli}");
+        }
         assert_eq!(
-            check_prompt("kimi", &long),
-            Err("This message is too long for Kimi Code.".into())
+            check_access("kiro", ReadOnly),
+            Err(
+                "Kiro CLI does not support read-only access. Give this chat more access to use it."
+                    .into()
+            )
         );
-        assert!(check_prompt("agy", &long).is_err());
-        assert!(check_prompt("claude", &long).is_ok());
-        assert!(check_prompt("kimi", &long[1..]).is_ok());
+        assert!(!supported("aider") && !supported("nope"));
+        assert!(read_only_enforced("kimi") && !read_only_enforced("grok"));
     }
 
     #[test]
@@ -2123,6 +2166,7 @@ not json"#,
                 stdin: None,
                 interactive: false,
                 cwd: std::env::temp_dir(),
+                env: None,
             };
             let e = Proc::spawn(&spec).err().unwrap();
             assert!(e.contains("installed"), "{e}");
@@ -2249,6 +2293,7 @@ not json"#,
             stdin: stdin.map(Into::into),
             interactive: false,
             cwd: std::env::temp_dir(),
+            env: None,
         }
     }
 

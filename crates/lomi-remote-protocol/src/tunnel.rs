@@ -950,7 +950,7 @@ pub struct DirectoryAgent {
     pub cli: Option<crate::CliId>,
     /// The title starts with a spinner frame.
     pub busy: bool,
-    /// The last OSC 7501 body (`state=...`) from the foreground CLI.
+    /// The last OSC 7501 status (`state=...`, without texts) from the foreground CLI.
     pub status: Option<DisplayText>,
     /// The last OSC 9;4 or Lomi OSC 777 body from the foreground CLI, OSC number first.
     pub signal: Option<DisplayText>,

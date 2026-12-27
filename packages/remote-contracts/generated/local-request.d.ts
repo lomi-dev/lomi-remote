@@ -740,7 +740,6 @@ export type ChatDecision = ("allow" | "deny") | "allow_session";
 export type CliId =
   | "codex"
   | "agy"
-  | "cursor"
   | "claude"
   | "gemini"
   | "copilot"
@@ -753,9 +752,19 @@ export type CliId =
   | "kiro"
   | "vibe"
   | "kimi"
-  | "grok";
+  | "grok"
+  | "dsh"
+  | "openhands"
+  | "cline"
+  | "goose"
+  | "aider"
+  | "codewhale"
+  | "continue"
+  | "reasonix"
+  | "crush"
+  | "codebuff";
 /**
- * @maxItems 16
+ * @maxItems 32
  */
 export type BoundedList13 = CliId[];
 export type RequestId = string;

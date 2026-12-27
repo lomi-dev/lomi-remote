@@ -2235,6 +2235,7 @@ version = "0.4.2"
 dependencies = [
  "base64 0.22.1",
  "libc",
+ "lomi-cli-usage",
  "regex",
  "reqwest",
  "ring",

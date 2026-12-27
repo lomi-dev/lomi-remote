@@ -1,10 +1,10 @@
-//! One long-lived Agent Client Protocol agent per thread (`agy acp`, `kimi acp`:
+//! One long-lived Agent Client Protocol agent per thread (`agy acp`, `qwen --acp`:
 //! JSON-RPC 2.0, newline-delimited over stdio). Turns go in as `session/prompt`,
 //! tool permissions arrive as `session/request_permission` and are answered
 //! through [`AcpSession::respond`]. The turn loop lives in the engine; this
 //! module owns the message builders, the update mapping and the session.
-//! Nothing here is agent specific: the launch command and the mode table are
-//! the only per-CLI facts.
+//! Nothing here is agent specific: the launch command and the modes come from
+//! the CLI catalog.
 use crate::{
     attachments,
     cli::{self, Ev},
@@ -15,6 +15,7 @@ use crate::{
     },
 };
 use base64::Engine as _;
+use lomi_cli_usage::catalog::{Access, Acp};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -40,6 +41,8 @@ pub struct Params {
     /// None for the CLI's own default model.
     pub model: Option<String>,
     pub permissions: Permissions,
+    /// The agent's launch and mode facts.
+    pub agent: Acp,
     pub prompt: String,
     /// Absolute paths of attached images.
     pub images: Vec<String>,
@@ -47,25 +50,110 @@ pub struct Params {
     pub attach_dir: String,
 }
 
-/// Mode ids to try, best first, per Lomi permission. The descriptions the CLIs
-/// report (Antigravity 1.5.16, Kimi Code 2.7.2): `plan` is read-only planning,
-/// `default` asks before edits and commands, `yolo` (Kimi) approves everything,
-/// `auto` approves safe operations (Antigravity's most permissive mode).
-fn mode_preference(p: Permissions) -> &'static [&'static str] {
-    match p {
-        Permissions::ReadOnly => &["plan"],
-        Permissions::Edit => &["default"],
-        Permissions::Full => &["yolo", "auto"],
+/// Something the session lets the client choose: its mode or its model.
+struct Choice {
+    /// Set through `session/set_config_option` with this id instead of the older method.
+    config: Option<String>,
+    current: Option<String>,
+    /// Ids and names; None when the agent did not list them.
+    listed: Option<Vec<(String, String)>>,
+}
+
+impl Choice {
+    /// `kind` is `mode` or `model`. Agents report it as a `modes`/`models` table, as one
+    /// of their `configOptions`, or both.
+    fn new(info: &Value, kind: &str) -> Self {
+        let pairs = |list: &Value, id: &str| {
+            list.as_array().map(|l| {
+                l.iter()
+                    // Options may come in named groups.
+                    .flat_map(|o| match o["options"].as_array() {
+                        Some(group) => group.iter().collect(),
+                        None => vec![o],
+                    })
+                    .filter_map(|o| {
+                        let value = cli::str_at(o, &[id])?;
+                        let name = cli::str_at(o, &["name"]).filter(|n| !n.is_empty());
+                        Some((value.to_string(), name.unwrap_or(value).to_string()))
+                    })
+                    .collect()
+            })
+        };
+        let (table, available, current, id) = if kind == "mode" {
+            ("modes", "availableModes", "currentModeId", "id")
+        } else {
+            ("models", "availableModels", "currentModelId", "modelId")
+        };
+        let option = info["configOptions"].as_array().and_then(|options| {
+            let is = |key: &str| options.iter().find(|o| o[key] == kind);
+            is("category").or_else(|| is("id"))
+        });
+        match option.filter(|_| !info[table].is_object()) {
+            Some(o) => Self {
+                config: cli::str_at(o, &["id"]).map(String::from),
+                current: cli::str_at(o, &["currentValue"]).map(String::from),
+                listed: pairs(&o["options"], "value"),
+            },
+            None => Self {
+                config: None,
+                current: cli::str_at(&info[table], &[current]).map(String::from),
+                listed: pairs(&info[table][available], id),
+            },
+        }
+    }
+
+    fn lists(&self, id: &str) -> Option<bool> {
+        Some(self.listed.as_ref()?.iter().any(|(value, _)| value == id))
+    }
+
+    /// The method and parameters that choose `id`.
+    fn request(&self, session: &str, kind: &str, id: &str) -> (&'static str, Value) {
+        match (&self.config, kind) {
+            (Some(config), _) => (
+                "session/set_config_option",
+                json!({"sessionId": session, "configId": config, "value": id}),
+            ),
+            (None, "mode") => (
+                "session/set_mode",
+                json!({"sessionId": session, "modeId": id}),
+            ),
+            _ => (
+                "session/set_model",
+                json!({"sessionId": session, "modelId": id}),
+            ),
+        }
     }
 }
 
-/// The mode to set; `available` is None when the agent did not list its modes.
-pub fn pick_mode(p: Permissions, available: Option<&[String]>) -> Option<&'static str> {
-    let prefs = mode_preference(p);
-    match available {
-        None => prefs.first().copied(),
-        Some(a) => prefs.iter().copied().find(|m| a.iter().any(|x| x == m)),
-    }
+/// What the thread's permissions ask of the agent's mode.
+#[derive(Debug, PartialEq)]
+enum Mode {
+    Set(&'static str),
+    /// The agent needs none for these permissions.
+    Keep,
+    /// The mode the permissions rely on is missing.
+    Missing,
+}
+
+fn pick_mode(agent: &Acp, permissions: Permissions, modes: &Choice) -> Mode {
+    let ids = match permissions {
+        Permissions::Full => agent.full,
+        Permissions::ReadOnly | Permissions::Edit => {
+            let access = if permissions == Permissions::ReadOnly {
+                agent.read_only
+            } else {
+                agent.edit
+            };
+            match access {
+                Access::Asks([]) => return Mode::Keep,
+                Access::Mode(ids) | Access::Asks(ids) => ids,
+                Access::Unlimited => return Mode::Missing,
+            }
+        }
+    };
+    ids.iter()
+        .find(|id| modes.lists(id).unwrap_or(true))
+        .map_or(Mode::Missing, |id| Mode::Set(id))
 }
 
 impl Params {
@@ -450,6 +538,8 @@ pub struct AcpSession {
     images: AtomicBool,
     /// Slash commands from the agent's last `available_commands_update`.
     commands: Mutex<Vec<ThreadCommand>>,
+    /// Models the agent offered when the session started.
+    models: Mutex<Vec<cli::CliModel>>,
     /// Prefix of the request ids shown to the UI: a stale answer cannot hit a later process.
     generation: u64,
 }
@@ -463,7 +553,7 @@ impl std::ops::Deref for AcpSession {
 }
 
 impl AcpSession {
-    /// Starts `spec` (`<cli> acp`); [`start`] performs the handshake.
+    /// Starts `spec`; [`start`] performs the handshake.
     /// Must run inside a Tokio runtime.
     pub fn spawn<G: Send + 'static>(
         spec: &cli::Spec,
@@ -486,6 +576,7 @@ impl AcpSession {
             native: Mutex::new(None),
             images: AtomicBool::new(false),
             commands: Mutex::new(Vec::new()),
+            models: Mutex::new(Vec::new()),
             generation: next_generation(),
         }))
     }
@@ -508,6 +599,10 @@ impl AcpSession {
 
     pub fn commands(&self) -> Vec<ThreadCommand> {
         self.commands.lock().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    pub fn models(&self) -> Vec<cli::CliModel> {
+        self.models.lock().map(|m| m.clone()).unwrap_or_default()
     }
 
     pub fn accepts_images(&self) -> bool {
@@ -596,6 +691,11 @@ async fn call(s: &AcpSession, rx: &mut Rx, method: &str, params: Value) -> Resul
                 }
             } else if v["id"] == id {
                 return match v.get("error") {
+                    // The protocol's code for a missing sign-in, whatever the wording.
+                    Some(e) if method == "session/new" && e["code"] == -32000 => Err(format!(
+                        "Login required. {}",
+                        e["message"].as_str().unwrap_or_default()
+                    )),
                     Some(e) => Err(e["message"]
                         .as_str()
                         .unwrap_or("The CLI refused the request.")
@@ -608,6 +708,24 @@ async fn call(s: &AcpSession, rx: &mut Rx, method: &str, params: Value) -> Resul
     tokio::time::timeout(CALL_TIMEOUT, wait)
         .await
         .map_err(|_| "The CLI did not answer in time.".to_string())?
+}
+
+/// Opens a session with the attachment folder where the agent takes extra folders.
+/// Reasonix refuses the whole request over a folder it cannot add (one that does not
+/// exist yet, or that lies inside another root), so a refusal is retried without it.
+async fn open_session(
+    s: &AcpSession,
+    rx: &mut Rx,
+    method: &str,
+    p: &Params,
+    native: Option<&str>,
+    dirs: bool,
+) -> Result<Value, String> {
+    let opened = call(s, rx, method, p.session_params(native, dirs)).await;
+    if dirs && opened.is_err() {
+        return call(s, rx, method, p.session_params(native, false)).await;
+    }
+    opened
 }
 
 /// Handshake of a fresh process: `initialize`, then the session. A native
@@ -643,7 +761,7 @@ pub async fn start(
     let mut reset = None;
     if let Some(id) = native {
         match method {
-            Some(m) => match call(s, rx, m, p.session_params(Some(id), dirs)).await {
+            Some(m) => match open_session(s, rx, m, p, Some(id), dirs).await {
                 Ok(r) => started = Some((id.to_string(), r)),
                 Err(e) => reset = Some(e),
             },
@@ -653,48 +771,53 @@ pub async fn start(
     let (id, info) = match started {
         Some(x) => x,
         None => {
-            let r = call(s, rx, "session/new", p.session_params(None, dirs)).await?;
+            let r = open_session(s, rx, "session/new", p, None, dirs).await?;
             let id = cli::str_at(&r, &["sessionId"]).ok_or("The CLI returned no session.")?;
             (id.to_string(), r)
         }
     };
-    if let Some(m) = &p.model {
-        let models = &info["models"];
-        if cli::str_at(models, &["currentModelId"]) != Some(m) {
-            let listed = models["availableModels"].as_array();
-            if listed.is_some_and(|l| !l.iter().any(|x| x["modelId"] == m.as_str())) {
-                return Err(format!("The CLI does not offer the model {m}."));
-            }
-            let set = json!({"sessionId": id, "modelId": m});
-            call(s, rx, "session/set_model", set).await?;
-        }
+    let models = Choice::new(&info, "model");
+    if let (Some(listed), Ok(mut slot)) = (&models.listed, s.models.lock()) {
+        *slot = listed
+            .iter()
+            .filter(|(id, _)| cli::valid_model(id).is_ok())
+            .map(|(id, label)| cli::CliModel {
+                id: id.clone(),
+                label: label.clone(),
+                efforts: vec![],
+            })
+            .collect();
     }
-    let modes = &info["modes"];
-    let listed = modes["availableModes"].as_array().map(|l| {
-        l.iter()
-            .filter_map(|m| cli::str_at(m, &["id"]).map(String::from))
-            .collect::<Vec<_>>()
-    });
+    if let Some(m) = p
+        .model
+        .as_ref()
+        .filter(|m| models.current.as_ref() != Some(m))
+    {
+        if models.lists(m) == Some(false) {
+            return Err(format!("The CLI does not offer the model {m}."));
+        }
+        let (method, set) = models.request(&id, "model", m);
+        call(s, rx, method, set).await?;
+    }
+    let modes = Choice::new(&info, "mode");
     // Read-only and edit rely on the agent's own mode, so a refusal fails the start;
     // full access may run in whatever mode the agent is in.
-    let refused = || match p.permissions {
-        Permissions::ReadOnly => Some("read-only"),
-        Permissions::Edit => Some("edit"),
-        Permissions::Full => None,
+    let accepted = match pick_mode(&p.agent, p.permissions, &modes) {
+        Mode::Keep => true,
+        Mode::Set(mode) if modes.current.as_deref() == Some(mode) => true,
+        Mode::Set(mode) => {
+            let (method, set) = modes.request(&id, "mode", mode);
+            call(s, rx, method, set).await.is_ok()
+        }
+        Mode::Missing => false,
     };
-    match pick_mode(p.permissions, listed.as_deref()) {
-        Some(mode) if cli::str_at(modes, &["currentModeId"]) == Some(mode) => {}
-        Some(mode) => {
-            let set = json!({"sessionId": id, "modeId": mode});
-            if let (Err(_), Some(name)) = (call(s, rx, "session/set_mode", set).await, refused()) {
-                return Err(format!("This agent did not accept the {name} mode."));
-            }
-        }
-        None => {
-            if let Some(name) = refused() {
-                return Err(format!("This agent did not accept the {name} mode."));
-            }
-        }
+    if !accepted && p.permissions != Permissions::Full {
+        let name = if p.permissions == Permissions::ReadOnly {
+            "read-only"
+        } else {
+            "edit"
+        };
+        return Err(format!("This agent did not accept the {name} mode."));
     }
     if let Ok(mut n) = s.native.lock() {
         *n = Some(id.clone());
@@ -706,11 +829,19 @@ pub async fn start(
 mod tests {
     use super::*;
 
+    fn agent(cli: &str) -> Acp {
+        match cli::protocol(cli) {
+            lomi_cli_usage::catalog::Chat::Acp(acp) => acp,
+            _ => panic!("{cli} is not an ACP agent"),
+        }
+    }
+
     fn params(permissions: Permissions) -> Params {
         Params {
             cwd: "/w".into(),
             model: Some("m-1".into()),
             permissions,
+            agent: agent("kimi"),
             prompt: "hi".into(),
             images: vec![],
             attach_dir: "/a".into(),
@@ -776,18 +907,112 @@ mod tests {
 
     #[test]
     fn modes_follow_the_reported_tables() {
-        let ids = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let agy = ids(&["default", "accept-edits", "auto", "plan"]);
-        let kimi = ids(&["default", "plan", "auto", "yolo"]);
-        let pick = |p, l: &[String]| pick_mode(p, Some(l));
-        assert_eq!(pick(Permissions::ReadOnly, &agy), Some("plan"));
-        assert_eq!(pick(Permissions::Edit, &agy), Some("default"));
-        assert_eq!(pick(Permissions::Full, &agy), Some("auto"));
-        assert_eq!(pick(Permissions::ReadOnly, &kimi), Some("plan"));
-        assert_eq!(pick(Permissions::Edit, &kimi), Some("default"));
-        assert_eq!(pick(Permissions::Full, &kimi), Some("yolo"));
-        assert_eq!(pick(Permissions::ReadOnly, &ids(&["default"])), None);
-        assert_eq!(pick_mode(Permissions::Full, None), Some("yolo"));
+        use Permissions::*;
+        // As each agent's `session/new` reported them.
+        let table = |ids: &[&str]| {
+            let modes: Vec<Value> = ids.iter().map(|id| json!({"id": id})).collect();
+            Choice::new(&json!({"modes": {"availableModes": modes}}), "mode")
+        };
+        let options = |ids: &[&str]| {
+            let values: Vec<Value> = ids.iter().map(|id| json!({"value": id})).collect();
+            Choice::new(
+                &json!({"configOptions": [{"id": "mode", "category": "mode", "options": values}]}),
+                "mode",
+            )
+        };
+        let pick =
+            |cli: &str, permissions, modes: &Choice| pick_mode(&agent(cli), permissions, modes);
+        for (cli, modes, read_only, edit, full) in [
+            (
+                "agy",
+                table(&["default", "accept-edits", "auto", "plan"]),
+                "plan",
+                "default",
+                "auto",
+            ),
+            (
+                "kimi",
+                table(&["default", "plan", "auto", "yolo"]),
+                "plan",
+                "default",
+                "yolo",
+            ),
+            (
+                "gemini",
+                table(&["default", "autoEdit", "yolo", "plan"]),
+                "plan",
+                "default",
+                "yolo",
+            ),
+            (
+                "qwen",
+                table(&["plan", "default", "auto-edit", "auto", "yolo"]),
+                "plan",
+                "default",
+                "yolo",
+            ),
+            (
+                "crush",
+                table(&["normal", "yolo", "sysadmin"]),
+                "normal",
+                "normal",
+                "yolo",
+            ),
+            (
+                "opencode",
+                options(&["build", "plan"]),
+                "plan",
+                "build",
+                "build",
+            ),
+            (
+                "kilo",
+                options(&["code", "ask", "debug", "orchestrator", "plan"]),
+                "ask",
+                "code",
+                "code",
+            ),
+        ] {
+            assert_eq!(pick(cli, ReadOnly, &modes), Mode::Set(read_only), "{cli}");
+            assert_eq!(pick(cli, Edit, &modes), Mode::Set(edit), "{cli}");
+            assert_eq!(pick(cli, Full, &modes), Mode::Set(full), "{cli}");
+        }
+        assert_eq!(pick("kimi", ReadOnly, &table(&["default"])), Mode::Missing);
+        let unlisted = Choice::new(&json!({}), "mode");
+        assert_eq!(pick("kimi", Full, &unlisted), Mode::Set("yolo"));
+        // Grok lists no modes and asks on its own; Kiro promises nothing.
+        assert_eq!(pick("grok", ReadOnly, &unlisted), Mode::Keep);
+        assert_eq!(pick("kiro", ReadOnly, &unlisted), Mode::Missing);
+        let goose = table(&["auto", "approve", "smart_approve"]);
+        assert_eq!(pick("goose", Edit, &goose), Mode::Set("approve"));
+        assert_eq!(pick("goose", Full, &goose), Mode::Set("auto"));
+    }
+
+    #[test]
+    fn choices_use_the_interface_the_agent_reports() {
+        let info = json!({
+            "modes": {"currentModeId": "agent", "availableModes": [{"id": "agent"}]},
+            "configOptions": [
+                {"id": "mode", "category": "mode", "options": [{"value": "x"}]},
+                {"id": "llm", "category": "model", "currentValue": "a", "options": [
+                    {"group": "g", "name": "G", "options": [{"value": "a", "name": "A"}]},
+                    {"value": "b"},
+                ]},
+            ],
+        });
+        let modes = Choice::new(&info, "mode");
+        assert_eq!(modes.current.as_deref(), Some("agent"));
+        assert_eq!(modes.request("S", "mode", "agent").0, "session/set_mode");
+        let models = Choice::new(&info, "model");
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(models.listed, Some(vec![pair("a", "A"), pair("b", "b")]));
+        assert_eq!(
+            models.request("S", "model", "b"),
+            (
+                "session/set_config_option",
+                json!({"sessionId": "S", "configId": "llm", "value": "b"})
+            )
+        );
     }
 
     #[test]

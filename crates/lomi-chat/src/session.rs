@@ -310,6 +310,7 @@ impl Wire {
             stdin: None,
             interactive: true,
             cwd: spec.cwd.clone(),
+            env: spec.env,
         })?;
         let guard = track(proc.pgid());
         let mut stdin = proc.stdin.take().ok_or("Cannot write to the CLI.")?;
@@ -663,6 +664,7 @@ mod tests {
             stdin: None,
             interactive: true,
             cwd: "/tmp".into(),
+            env: None,
         };
         let (wire, mut lines) = Wire::start(&spec, spec.args.clone(), None, |_| ()).unwrap();
         let closed = tokio::time::timeout(Duration::from_secs(5), async {
@@ -691,6 +693,7 @@ mod tests {
             stdin: None,
             interactive: true,
             cwd: "/tmp".into(),
+            env: None,
         };
         let (wire, mut lines) = Wire::start(&spec, spec.args.clone(), None, |_| ()).unwrap();
         let end = tokio::time::timeout(Duration::from_secs(10), async {
@@ -709,6 +712,7 @@ mod tests {
             stdin: None,
             interactive: true,
             cwd: "/w".into(),
+            env: None,
         };
         assert_eq!(Key::new(&spec("a")), Key::new(&spec("a")));
         assert_ne!(Key::new(&spec("a")), Key::new(&spec("b")));

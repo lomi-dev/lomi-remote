@@ -39,8 +39,6 @@ pub struct CliUsage {
     /// separate caches doubled the requests to providers that rate-limit their usage APIs.
     cache: &'static Mutex<UsageCache>,
     network_slots: Arc<Semaphore>,
-    /// One intentional Keychain authorization at a time (desktop only).
-    pub cursor_authorization: Semaphore,
     client: OnceLock<reqwest::Client>,
 }
 
@@ -52,7 +50,6 @@ impl Default for CliUsage {
                 CACHE.get_or_init(|| Mutex::new(UsageCache::default()))
             },
             network_slots: Arc::new(Semaphore::new(4)),
-            cursor_authorization: Semaphore::new(1),
             client: OnceLock::new(),
         }
     }
@@ -78,7 +75,6 @@ impl CliUsage {
 pub enum UsageStatus {
     Ready,
     Unauthenticated,
-    KeychainAccessRequired,
     Unsupported,
     Error,
     RateLimited,
@@ -123,9 +119,6 @@ pub struct UsageResponse {
     pub entries: Vec<UsageEntry>,
 }
 
-pub const CURSOR_KEYCHAIN_GUIDANCE: &str =
-    "macOS needs your permission for Lomi to read Cursor's saved sign-in.";
-
 /// Where usage targets run. Terminal targets name a live process; chat targets
 /// (`chat:<id>`, pid 0) are CLIs the caller spawns with its own environment.
 pub trait UsageTargets: Send + Sync + 'static {
@@ -150,17 +143,6 @@ pub async fn inspect(
     let entries =
         map_bounded_ordered(list, |target| inspect_target(targets, state, target, force)).await;
     Ok(UsageResponse { entries })
-}
-
-pub fn cursor_keychain_authorization_eligible(cli: TitleCli, paths: &UsageProcessPaths) -> bool {
-    cfg!(target_os = "macos")
-        && cli == TitleCli::Cursor
-        && !paths.has_auth_argument_override
-        && !paths.has_cursor_api_key
-        && !paths.has_cursor_custom_backend
-        && !paths.has_cursor_custom_config_dir
-        && cursor_store(paths) == CursorStore::Default
-        && process_home_matches(paths)
 }
 
 async fn map_bounded_ordered<I, F, Fut, R>(items: I, map: F) -> Vec<R>
@@ -190,9 +172,9 @@ pub async fn inspect_target(
         );
     }
 
-    if !supports_usage(target.process.cli) {
+    if !target.process.cli.spec().usage {
         let message = unsupported_message(target.process.cli);
-        let source = Some(source_name(target.process.cli));
+        let source = Some(target.process.cli.id().to_owned());
         return empty_entry(target, UsageStatus::Unsupported, message, source);
     }
 
@@ -207,7 +189,7 @@ pub async fn inspect_target(
                 target,
                 UsageStatus::Error,
                 "Cannot safely read this CLI's native account credentials.",
-                Some(source_name(process.cli)),
+                Some(process.cli.id().to_owned()),
             );
         }
     };
@@ -228,7 +210,7 @@ pub async fn inspect_target(
                 target,
                 UsageStatus::Error,
                 "Cannot safely read this CLI's native account environment.",
-                Some(source_name(process.cli)),
+                Some(process.cli.id().to_owned()),
             );
         }
     };
@@ -245,7 +227,7 @@ pub async fn inspect_target(
                 target,
                 UsageStatus::Error,
                 message,
-                Some(source_name(process.cli)),
+                Some(process.cli.id().to_owned()),
             );
         }
         Err(_) => {
@@ -253,7 +235,7 @@ pub async fn inspect_target(
                 target,
                 UsageStatus::Error,
                 "Cannot safely read this CLI's native account settings.",
-                Some(source_name(process.cli)),
+                Some(process.cli.id().to_owned()),
             );
         }
     };
@@ -269,7 +251,7 @@ pub async fn inspect_target(
                 target,
                 UsageStatus::Error,
                 "Cannot safely read this CLI's native account credentials.",
-                Some(source_name(process.cli)),
+                Some(process.cli.id().to_owned()),
             );
         }
     };
@@ -291,7 +273,7 @@ pub async fn inspect_target(
             message,
         } => {
             invalidate_namespace_if_generation(state, &namespace, observed_generation).await;
-            return empty_entry(target, status, message, Some(source_name(process.cli)));
+            return empty_entry(target, status, message, Some(process.cli.id().to_owned()));
         }
     };
 
@@ -305,7 +287,7 @@ pub async fn inspect_target(
             target,
             UsageStatus::Error,
             "CLI account credentials changed while usage was being checked. Try again.",
-            Some(source_name(process.cli)),
+            Some(process.cli.id().to_owned()),
         );
     };
     let request_lock = request_lock(state, &key).await;
@@ -319,7 +301,7 @@ pub async fn inspect_target(
             target,
             UsageStatus::Error,
             "CLI account credentials changed while usage was being checked. Try again.",
-            Some(source_name(process.cli)),
+            Some(process.cli.id().to_owned()),
         );
     }
 
@@ -335,7 +317,7 @@ pub async fn inspect_target(
             target,
             UsageStatus::Error,
             "CLI account credentials changed while usage was being checked. Try again.",
-            Some(source_name(process.cli)),
+            Some(process.cli.id().to_owned()),
         );
     }
 
@@ -357,7 +339,7 @@ pub async fn inspect_target(
                     target,
                     UsageStatus::Error,
                     "CLI account credentials changed while usage was being checked. Try again.",
-                    Some(source_name(process.cli)),
+                    Some(process.cli.id().to_owned()),
                 ),
             };
         }
@@ -370,7 +352,7 @@ pub async fn inspect_target(
             target,
             UsageStatus::Error,
             "CLI account credentials changed while usage was being checked. Try again.",
-            Some(source_name(process.cli)),
+            Some(process.cli.id().to_owned()),
         );
     }
     if !mark_request_started(state, &key, force, generation).await {
@@ -378,7 +360,7 @@ pub async fn inspect_target(
             target,
             UsageStatus::Error,
             "CLI account credentials changed while usage was being checked. Try again.",
-            Some(source_name(process.cli)),
+            Some(process.cli.id().to_owned()),
         );
     }
     let result = fetch_usage(state.client(), &credential).await;
@@ -403,7 +385,7 @@ pub async fn inspect_target(
                 updated_at: Some(now_ms()),
                 retry_at: None,
                 message: None,
-                source: Some(source_name(process.cli)),
+                source: Some(process.cli.id().to_owned()),
                 next_retry: None,
                 last_success: Some(Instant::now()),
                 last_forced: force.then(Instant::now),
@@ -415,7 +397,7 @@ pub async fn inspect_target(
                     target,
                     UsageStatus::Error,
                     "CLI account credentials changed while usage was being checked. Try again.",
-                    Some(source_name(process.cli)),
+                    Some(process.cli.id().to_owned()),
                 );
             }
             entry_from_snapshot(target, snapshot, account_key.as_deref())
@@ -429,7 +411,7 @@ pub async fn inspect_target(
                     target,
                     failure.status,
                     failure.message,
-                    Some(source_name(process.cli)),
+                    Some(process.cli.id().to_owned()),
                 );
                 entry.account_key = account_key;
                 return entry;
@@ -449,7 +431,7 @@ pub async fn inspect_target(
                     target,
                     UsageStatus::Error,
                     "CLI account credentials changed while usage was being checked. Try again.",
-                    Some(source_name(process.cli)),
+                    Some(process.cli.id().to_owned()),
                 ),
             }
         }
@@ -471,7 +453,7 @@ async fn inspect_agy_target(
                 target,
                 UsageStatus::Error,
                 "Cannot safely read Antigravity CLI account settings.",
-                Some(source_name(TitleCli::Agy)),
+                Some(TitleCli::Agy.id().to_owned()),
             );
         }
     };
@@ -490,7 +472,7 @@ async fn inspect_agy_target(
             target,
             UsageStatus::Error,
             "Antigravity account context changed while usage was being checked. Try again.",
-            Some(source_name(TitleCli::Agy)),
+            Some(TitleCli::Agy.id().to_owned()),
         );
     };
     if let Some(message) = context.unsupported_message {
@@ -498,17 +480,13 @@ async fn inspect_agy_target(
             target,
             UsageStatus::Unsupported,
             message,
-            Some(source_name(TitleCli::Agy)),
+            Some(TitleCli::Agy.id().to_owned()),
         );
     }
 
     // Authentication is CLI-managed, so only identical native report contexts share a row.
-    let account_key = opaque_account_key(
-        TitleCli::Agy,
-        &format!("report:{}", context.identity),
-        None,
-        None,
-    );
+    let account_key =
+        opaque_account_key(TitleCli::Agy, &format!("report:{}", context.identity), None);
     let request_lock = request_lock(state, &key).await;
     let _guard = request_lock.lock().await;
     if !terminal_process_is_current(targets, &target.id, process)
@@ -519,7 +497,7 @@ async fn inspect_agy_target(
             target,
             UsageStatus::Error,
             "Antigravity account context changed while usage was being checked. Try again.",
-            Some(source_name(TitleCli::Agy)),
+            Some(TitleCli::Agy.id().to_owned()),
         );
     }
     if let Some(cached) = cached_snapshot(state, &key, force).await {
@@ -534,7 +512,7 @@ async fn inspect_agy_target(
             target,
             UsageStatus::Error,
             "Antigravity account context changed while usage was being checked. Try again.",
-            Some(source_name(TitleCli::Agy)),
+            Some(TitleCli::Agy.id().to_owned()),
         );
     }
 
@@ -559,7 +537,7 @@ async fn inspect_agy_target(
                     target,
                     UsageStatus::Error,
                     "Antigravity account context changed while usage was being checked. Try again.",
-                    Some(source_name(TitleCli::Agy)),
+                    Some(TitleCli::Agy.id().to_owned()),
                 ),
             };
         }
@@ -572,7 +550,7 @@ async fn inspect_agy_target(
             target,
             UsageStatus::Error,
             "Antigravity account context changed while usage was being checked. Try again.",
-            Some(source_name(TitleCli::Agy)),
+            Some(TitleCli::Agy.id().to_owned()),
         );
     }
     if !mark_request_started(state, &key, force, generation).await {
@@ -580,7 +558,7 @@ async fn inspect_agy_target(
             target,
             UsageStatus::Error,
             "Antigravity account context changed while usage was being checked. Try again.",
-            Some(source_name(TitleCli::Agy)),
+            Some(TitleCli::Agy.id().to_owned()),
         );
     }
     let version_context = context.clone();
@@ -602,7 +580,7 @@ async fn inspect_agy_target(
             target,
             UsageStatus::Error,
             "Antigravity account context changed while usage was being checked. Try again.",
-            Some(source_name(TitleCli::Agy)),
+            Some(TitleCli::Agy.id().to_owned()),
         );
     }
     let result = match version_result {
@@ -635,7 +613,7 @@ async fn inspect_agy_target(
                 updated_at: Some(now_ms()),
                 retry_at: None,
                 message: None,
-                source: Some(source_name(TitleCli::Agy)),
+                source: Some(TitleCli::Agy.id().to_owned()),
                 next_retry: None,
                 last_success: Some(Instant::now()),
                 last_forced: force.then(Instant::now),
@@ -647,7 +625,7 @@ async fn inspect_agy_target(
                     target,
                     UsageStatus::Error,
                     "Antigravity account context changed while usage was being checked. Try again.",
-                    Some(source_name(TitleCli::Agy)),
+                    Some(TitleCli::Agy.id().to_owned()),
                 );
             }
             entry_from_snapshot(target, snapshot, account_key.as_deref())
@@ -659,7 +637,7 @@ async fn inspect_agy_target(
                     target,
                     UsageStatus::Error,
                     "Antigravity account context changed while usage was being checked. Try again.",
-                    Some(source_name(TitleCli::Agy)),
+                    Some(TitleCli::Agy.id().to_owned()),
                 ),
             }
         }
@@ -711,30 +689,10 @@ async fn verify_agy_context_current(
     (generation == expected_generation).then_some(generation)
 }
 
-fn supports_usage(cli: TitleCli) -> bool {
-    matches!(
-        cli,
-        TitleCli::Codex | TitleCli::Claude | TitleCli::Cursor | TitleCli::Kimi | TitleCli::Agy
-    )
-}
-
-fn source_name(cli: TitleCli) -> String {
-    match cli {
-        TitleCli::Codex => "codex",
-        TitleCli::Claude => "claude",
-        TitleCli::Cursor => "cursor",
-        TitleCli::Kimi => "kimi",
-        TitleCli::Agy => "agy",
-        _ => "cli",
-    }
-    .to_owned()
-}
-
 fn unsupported_message(cli: TitleCli) -> &'static str {
     match cli {
         TitleCli::Gemini => "Gemini CLI does not expose a quota check that Lomi can safely call.",
         TitleCli::Agy => "Antigravity CLI usage is not available for this account or version.",
-        TitleCli::Cursor => "Cursor account usage is not available for this account or plan.",
         TitleCli::Claude => {
             "Claude Code account usage is not available for this authentication mode."
         }
@@ -824,7 +782,6 @@ struct NativeCredential {
     identity: String,
     token: String,
     account_id: Option<String>,
-    team_id: Option<String>,
     usage_endpoint: Option<&'static str>,
 }
 
@@ -833,12 +790,7 @@ fn credential_account_key(credential: &NativeCredential) -> Option<String> {
         .then(|| codex_account_identity(credential))
         .flatten()
         .unwrap_or_else(|| format!("credential:{}", credential.identity));
-    opaque_account_key(
-        credential.cli,
-        &identity,
-        credential.team_id.as_deref(),
-        credential.usage_endpoint,
-    )
+    opaque_account_key(credential.cli, &identity, credential.usage_endpoint)
 }
 
 fn codex_account_identity(credential: &NativeCredential) -> Option<String> {
@@ -882,7 +834,6 @@ fn codex_account_identity(credential: &NativeCredential) -> Option<String> {
 fn opaque_account_key(
     cli: TitleCli,
     identity: &str,
-    team_id: Option<&str>,
     usage_endpoint: Option<&str>,
 ) -> Option<String> {
     // Keep grouping keys private to this app process without changing credential cache identities.
@@ -900,7 +851,6 @@ fn opaque_account_key(
         "lomi-cli-usage-account-v1",
         provider.as_str(),
         identity,
-        team_id.unwrap_or_default(),
         usage_endpoint.unwrap_or_default(),
     ] {
         fingerprint.update(&(part.len() as u64).to_be_bytes());
@@ -909,7 +859,7 @@ fn opaque_account_key(
     Some(hex_digest(fingerprint.sign().as_ref()))
 }
 
-type ProviderAuth = (String, Option<String>, Option<String>, Option<&'static str>);
+type ProviderAuth = (String, Option<String>, Option<&'static str>);
 
 enum NativeCredentialResult {
     Ready(NativeCredential),
@@ -923,7 +873,6 @@ enum NativeCredentialResult {
 #[derive(Debug)]
 enum AuthReadError {
     Missing,
-    KeychainAccessRequired,
     Unsupported(&'static str),
     Error(&'static str),
 }
@@ -960,22 +909,6 @@ fn native_namespace(
                 None => "claude-keychain-default".to_owned(),
             }
         }
-        TitleCli::Cursor
-            if paths.has_auth_argument_override
-                || paths.has_cursor_api_key
-                || paths.has_cursor_custom_backend =>
-        {
-            "cursor-override".to_owned()
-        }
-        TitleCli::Cursor if paths.has_cursor_custom_config_dir => "cursor-custom-config".to_owned(),
-        TitleCli::Cursor => match cursor_store(paths) {
-            CursorStore::File => format!("cursor-file-{}", cursor_config_scope(paths)),
-            CursorStore::Memory => format!("cursor-memory-{}", cursor_config_scope(paths)),
-            CursorStore::Default if cfg!(target_os = "macos") => {
-                format!("cursor-keychain-{}", cursor_config_scope(paths))
-            }
-            CursorStore::Default => format!("cursor-file-{}", cursor_config_scope(paths)),
-        },
         TitleCli::Kimi => format!("kimi-{}", kimi_config_scope(paths)?),
         _ => "unsupported".to_owned(),
     };
@@ -996,14 +929,6 @@ fn path_fingerprint(path: &Path) -> String {
     #[cfg(not(unix))]
     hasher.update(path.to_string_lossy().as_bytes());
     hex_digest(&hasher.finalize()[..8])
-}
-
-fn cursor_config_scope(paths: &UsageProcessPaths) -> String {
-    paths
-        .cursor_config_dir
-        .as_deref()
-        .map(path_fingerprint)
-        .unwrap_or_else(|| "default".to_owned())
 }
 
 fn kimi_config_scope(paths: &UsageProcessPaths) -> Result<String, &'static str> {
@@ -1048,25 +973,19 @@ fn resolve_native_credentials(
     let result = match cli {
         TitleCli::Codex => resolve_codex(&paths, &namespace),
         TitleCli::Claude => resolve_claude(&paths, &namespace),
-        TitleCli::Cursor => resolve_cursor(&paths, &namespace),
         TitleCli::Kimi => resolve_kimi(&paths, &namespace),
         _ => Err(AuthReadError::Unsupported(
             "Lomi does not have a verified account usage reader for this CLI yet.",
         )),
     };
     match result {
-        Ok(Some((token, account_id, team_id, usage_endpoint))) => NativeCredentialResult::Ready(
-            make_credential(cli, namespace, token, account_id, team_id, usage_endpoint),
+        Ok(Some((token, account_id, usage_endpoint))) => NativeCredentialResult::Ready(
+            make_credential(cli, namespace, token, account_id, usage_endpoint),
         ),
         Ok(None) | Err(AuthReadError::Missing) => NativeCredentialResult::Status {
             namespace,
             status: UsageStatus::Unauthenticated,
             message: unauthenticated_message(cli),
-        },
-        Err(AuthReadError::KeychainAccessRequired) => NativeCredentialResult::Status {
-            namespace,
-            status: UsageStatus::KeychainAccessRequired,
-            message: CURSOR_KEYCHAIN_GUIDANCE,
         },
         Err(AuthReadError::Unsupported(message)) => NativeCredentialResult::Status {
             namespace,
@@ -1085,7 +1004,6 @@ fn unauthenticated_message(cli: TitleCli) -> &'static str {
     match cli {
         TitleCli::Codex => "Sign in to Codex with a ChatGPT account to see account usage.",
         TitleCli::Claude => "Sign in to Claude Code with a Claude account to see account usage.",
-        TitleCli::Cursor => "Sign in to Cursor with an account to see plan usage.",
         TitleCli::Kimi => "Sign in to Kimi Code with an account to see account usage.",
         _ => "Sign in to the CLI with an account to see account usage.",
     }
@@ -1096,7 +1014,6 @@ fn make_credential(
     namespace: UsageNamespace,
     token: String,
     account_id: Option<String>,
-    team_id: Option<String>,
     usage_endpoint: Option<&'static str>,
 ) -> NativeCredential {
     let mut hasher = Sha256::new();
@@ -1105,10 +1022,6 @@ fn make_credential(
     if let Some(account_id) = &account_id {
         hasher.update(account_id.as_bytes());
     }
-    hasher.update([0]);
-    if let Some(team_id) = &team_id {
-        hasher.update(team_id.as_bytes());
-    }
     let identity = hex_digest(hasher.finalize().as_slice());
     NativeCredential {
         cli,
@@ -1116,7 +1029,6 @@ fn make_credential(
         identity,
         token,
         account_id,
-        team_id,
         usage_endpoint,
     }
 }
@@ -1186,7 +1098,6 @@ fn resolve_codex(
     Ok(Some((
         token,
         tokens.account_id.filter(|account| !account.is_empty()),
-        None,
         None,
     )))
 }
@@ -1395,7 +1306,7 @@ fn resolve_claude(
             "This Claude Code login does not grant access to account usage details.",
         ));
     }
-    Ok(Some((token, None, None, None)))
+    Ok(Some((token, None, None)))
 }
 
 // Claude Code rewrites its Keychain item through /usr/bin/security on every
@@ -1506,102 +1417,6 @@ fn claude_keychain_account(paths: &UsageProcessPaths) -> String {
         .to_owned()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CursorStore {
-    Default,
-    File,
-    Memory,
-}
-
-fn cursor_store(paths: &UsageProcessPaths) -> CursorStore {
-    match paths.cursor_credential_store.as_deref() {
-        Some("file") => CursorStore::File,
-        Some("memory") => CursorStore::Memory,
-        _ => CursorStore::Default,
-    }
-}
-
-fn read_cursor_keychain() -> Result<Option<String>, AuthReadError> {
-    let result = crate::keychain::get_password(
-        crate::keychain::CURSOR_SERVICE,
-        crate::keychain::CURSOR_ACCOUNT,
-        MAX_CREDENTIAL_BYTES,
-    );
-    decode_cursor_keychain(result)
-}
-
-fn decode_cursor_keychain(
-    result: keyring::Result<String>,
-) -> Result<Option<String>, AuthReadError> {
-    if result
-        .as_ref()
-        .err()
-        .is_some_and(crate::keychain::is_keychain_permission_denied)
-    {
-        return Err(AuthReadError::KeychainAccessRequired);
-    }
-    decode_native_keychain(result)
-}
-
-fn resolve_cursor(
-    paths: &UsageProcessPaths,
-    namespace: &UsageNamespace,
-) -> Result<Option<ProviderAuth>, AuthReadError> {
-    if paths.has_auth_argument_override
-        || paths.has_cursor_api_key
-        || paths.has_cursor_custom_backend
-    {
-        return Err(AuthReadError::Unsupported(
-            "Cursor is using an API key or custom endpoint, so plan usage is unavailable.",
-        ));
-    }
-    if paths.has_cursor_custom_config_dir {
-        return Err(AuthReadError::Unsupported(
-            "Cursor uses a custom configuration directory, so Lomi cannot match its saved account safely.",
-        ));
-    }
-    let store = cursor_store(paths);
-    if store == CursorStore::Memory {
-        return Err(AuthReadError::Unsupported(
-            "Cursor uses session-only credentials that Lomi cannot read for account usage.",
-        ));
-    }
-    let use_file = store == CursorStore::File || !cfg!(target_os = "macos");
-    let token = if use_file {
-        let document = read_optional_json(&namespace.directory.join("auth.json"))?;
-        let Some(document) = document else {
-            return Ok(None);
-        };
-        if document
-            .get("apiKey")
-            .and_then(Value::as_str)
-            .is_some_and(|api_key| !api_key.is_empty())
-        {
-            return Err(AuthReadError::Unsupported(
-                "Cursor is using API-key authentication, so account plan usage is unavailable.",
-            ));
-        }
-        document
-            .get("accessToken")
-            .and_then(Value::as_str)
-            .filter(|token| !token.trim().is_empty())
-            .ok_or(AuthReadError::Missing)?
-            .to_owned()
-    } else {
-        if !process_home_matches(paths) {
-            return Err(AuthReadError::Unsupported(
-                "Cursor uses the current macOS keychain with a custom process home, so Lomi cannot match the right account safely.",
-            ));
-        }
-        let Some(token) = read_cursor_keychain()? else {
-            return Ok(None);
-        };
-        token
-    };
-    let team_id = read_cursor_active_team(paths)?;
-    Ok(Some((token, None, team_id, None)))
-}
-
 const KIMI_MAINLAND_BASE_URL: &str = "https://api.kimi.com/coding/v1";
 const KIMI_GLOBAL_BASE_URL: &str = "https://api.kimi.ai/coding/v1";
 const KIMI_MAINLAND_OAUTH_HOST: &str = "https://auth.kimi.com";
@@ -1669,7 +1484,7 @@ fn resolve_kimi(
     if expires_at <= now + 30.0 {
         return Err(AuthReadError::Missing);
     }
-    Ok(Some((token, None, None, Some(selection.usage_endpoint))))
+    Ok(Some((token, None, Some(selection.usage_endpoint))))
 }
 
 fn resolve_kimi_selection(paths: &UsageProcessPaths) -> Result<KimiSelection, AuthReadError> {
@@ -1870,33 +1685,6 @@ fn kimi_scoped_oauth_key(oauth_host: &str, base_url: &str) -> String {
     let serialized = format!(r#"{{"oauthHost":"{oauth_host}","baseUrl":"{base_url}"}}"#);
     let digest = Sha256::digest(serialized.as_bytes());
     format!("oauth/kimi-code-env-{}", hex_digest(&digest[..8]))
-}
-
-fn process_home_matches(paths: &UsageProcessPaths) -> bool {
-    let Some(process_home) = paths.home.as_ref() else {
-        return false;
-    };
-    let Some(host_home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return false;
-    };
-    canonical_or_original(process_home) == canonical_or_original(&host_home)
-}
-
-fn read_cursor_active_team(paths: &UsageProcessPaths) -> Result<Option<String>, AuthReadError> {
-    let directory = paths.cursor_cli_config_directory().map_err(|_| {
-        AuthReadError::Error("Cursor account settings could not be located safely.")
-    })?;
-    let Some(document) = read_optional_json(&directory.join("cli-config.json"))? else {
-        return Ok(None);
-    };
-    let team_id = document
-        .get("authInfo")
-        .and_then(Value::as_object)
-        .and_then(|auth| auth.get("activeTeamId"))
-        .and_then(Value::as_u64)
-        .filter(|team| (1..=9_007_199_254_740_991).contains(team))
-        .map(|team| team.to_string());
-    Ok(team_id)
 }
 
 fn read_optional_json(path: &Path) -> Result<Option<Value>, AuthReadError> {
@@ -2184,7 +1972,7 @@ async fn mark_request_started(
                 updated_at: None,
                 retry_at: None,
                 message: None,
-                source: Some(source_name(key.namespace.cli)),
+                source: Some(key.namespace.cli.id().to_owned()),
                 next_retry: None,
                 last_success: None,
                 last_forced: force.then(Instant::now),
@@ -2287,7 +2075,7 @@ async fn failed_snapshot_with_policy(
         updated_at: None,
         retry_at: None,
         message: None,
-        source: Some(source_name(key.namespace.cli)),
+        source: Some(key.namespace.cli.id().to_owned()),
         next_retry: None,
         last_success: None,
         last_forced: None,
@@ -2364,12 +2152,6 @@ async fn fetch_usage(
         TitleCli::Claude => client
             .get("https://api.anthropic.com/api/oauth/usage")
             .header("anthropic-beta", "oauth-2025-04-20"),
-        TitleCli::Cursor => client
-            .post("https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage")
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header("connect-protocol-version", "1")
-            .header("x-cursor-client-type", "cli")
-            .body("{}"),
         TitleCli::Kimi => {
             let Some(endpoint) = credential.usage_endpoint else {
                 return Err(FetchFailure {
@@ -2393,9 +2175,6 @@ async fn fetch_usage(
     .bearer_auth(&credential.token);
     if let Some(account_id) = &credential.account_id {
         request = request.header("ChatGPT-Account-Id", account_id);
-    }
-    if let Some(team_id) = &credential.team_id {
-        request = request.header("x-cursor-team-id", team_id);
     }
     let response = request.send().await.map_err(|_| FetchFailure {
         status: UsageStatus::Error,
@@ -2440,7 +2219,6 @@ async fn fetch_usage(
     match credential.cli {
         TitleCli::Codex => parse_codex_usage(&value),
         TitleCli::Claude => parse_claude_usage(&value),
-        TitleCli::Cursor => parse_cursor_usage(&value),
         TitleCli::Kimi => parse_kimi_usage(&value),
         _ => unreachable!("unsupported providers return before parsing"),
     }
@@ -2624,33 +2402,6 @@ fn parse_claude_usage(value: &Value) -> Result<Vec<UsageWindow>, FetchFailure> {
         return Err(unrecognized_response());
     }
     Ok(windows)
-}
-
-fn parse_cursor_usage(value: &Value) -> Result<Vec<UsageWindow>, FetchFailure> {
-    let Some(plan_usage) = value.get("planUsage").and_then(Value::as_object) else {
-        return Err(FetchFailure {
-            status: UsageStatus::Unsupported,
-            message: "Cursor does not provide usage details for this account or plan.",
-            retry_after: None,
-        });
-    };
-    let Some(used_percent) =
-        number_any(plan_usage, &["totalPercentUsed"]).filter(|value| *value >= 0.0)
-    else {
-        return Err(unrecognized_response());
-    };
-    let resets_at = value
-        .as_object()
-        .and_then(|object| epoch_millis_any(object, &["billingCycleEnd"]));
-    Ok(vec![UsageWindow {
-        label: "Billing cycle".into(),
-        remaining_percent: Some(remaining_percent(used_percent)),
-        used: None,
-        limit: None,
-        unit: None,
-        resets_at,
-        window_seconds: None,
-    }])
 }
 
 fn parse_kimi_usage(value: &Value) -> Result<Vec<UsageWindow>, FetchFailure> {

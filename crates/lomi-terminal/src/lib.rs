@@ -568,12 +568,19 @@ impl Batch {
         if self.bytes.is_empty() {
             return Ok(());
         }
-        let before = (core.model.agent_signals().clone(), core.model.agent_busy());
+        let agent = |model: &TerminalState| {
+            (
+                model.agent_signals().clone(),
+                model.agent_busy(),
+                model.agent_title_status(),
+            )
+        };
+        let before = agent(&core.model);
         let fed = core.model.feed(&self.bytes);
         self.bytes.clear();
         self.flushed = Some(now);
         fed.map_err(|_| Error::StateFailed)?;
-        if before.0 != *core.model.agent_signals() || before.1 != core.model.agent_busy() {
+        if before != agent(&core.model) {
             #[cfg(unix)]
             {
                 core.agent_group = core.pty.foreground_group();
@@ -1796,6 +1803,9 @@ impl TerminalService {
         let core = session.core.lock().map_err(|_| Error::StateFailed)?;
         let foreground_group = core.pty.foreground_group();
         let mut signals = core.model.agent_signals().clone();
+        if signals.status.is_none() {
+            signals.status = core.model.agent_title_status().map(str::to_owned);
+        }
         if core.agent_group != foreground_group {
             signals.status = None;
             signals.signal = None;

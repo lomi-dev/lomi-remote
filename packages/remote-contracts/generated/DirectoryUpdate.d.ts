@@ -81,7 +81,6 @@ export type TabId = string;
 export type CliId =
   | "codex"
   | "agy"
-  | "cursor"
   | "claude"
   | "gemini"
   | "copilot"
@@ -94,7 +93,17 @@ export type CliId =
   | "kiro"
   | "vibe"
   | "kimi"
-  | "grok";
+  | "grok"
+  | "dsh"
+  | "openhands"
+  | "cline"
+  | "goose"
+  | "aider"
+  | "codewhale"
+  | "continue"
+  | "reasonix"
+  | "crush"
+  | "codebuff";
 export type SessionEpoch = string;
 export type PaneState = "starting" | "publishing" | "running" | "exited" | "stopped" | "lost";
 
@@ -187,7 +196,7 @@ export interface DirectoryAgent {
    */
   signalSeq: number;
   /**
-   * The last OSC 7501 body (`state=...`) from the foreground CLI.
+   * The last OSC 7501 status (`state=...`, without texts) from the foreground CLI.
    */
   status?: DisplayText | null;
 }

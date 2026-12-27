@@ -56,7 +56,7 @@
       "items": {
         "$ref": "#/$defs/CliId"
       },
-      "maxItems": 16,
+      "maxItems": 32,
       "type": "array"
     },
     "ChatActivityId": {
@@ -769,7 +769,6 @@
       "enum": [
         "codex",
         "agy",
-        "cursor",
         "claude",
         "gemini",
         "copilot",
@@ -782,7 +781,17 @@
         "kiro",
         "vibe",
         "kimi",
-        "grok"
+        "grok",
+        "dsh",
+        "openhands",
+        "cline",
+        "goose",
+        "aider",
+        "codewhale",
+        "continue",
+        "reasonix",
+        "crush",
+        "codebuff"
       ],
       "type": "string"
     },

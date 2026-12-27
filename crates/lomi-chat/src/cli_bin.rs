@@ -1,5 +1,6 @@
 //! Locates CLI binaries already installed on the system. Never spawns.
 
+use lomi_cli_usage::catalog::TitleCli;
 use std::path::{Path, PathBuf};
 
 fn executable(path: &Path) -> bool {
@@ -13,28 +14,38 @@ fn executable(path: &Path) -> bool {
     meta.is_file() && mode_ok
 }
 
-fn resolve_in(cli: &str, mut dirs: Vec<PathBuf>, home: Option<&Path>) -> Option<PathBuf> {
-    if cli.is_empty() || cli.contains(['/', '\\', '\0']) {
+fn resolve_in(
+    command: &str,
+    mut dirs: Vec<PathBuf>,
+    home: Option<&Path>,
+    home_bin: Option<&str>,
+) -> Option<PathBuf> {
+    if command.is_empty() || command.contains(['/', '\\', '\0']) {
         return None;
     }
     if let Some(home) = home {
         dirs.push(home.join(".local/bin"));
     }
     dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    if let (Some(home), "kimi") = (home, cli) {
-        dirs.push(home.join(".kimi-code/bin"));
+    if let (Some(home), Some(bin)) = (home, home_bin) {
+        dirs.push(home.join(bin));
     }
     dirs.into_iter()
-        .map(|dir| dir.join(cli))
+        .map(|dir| dir.join(command))
         .find(|path| executable(path))
 }
 
+/// The executable of a catalog CLI, by its id.
 pub fn resolve(cli: &str) -> Option<PathBuf> {
-    let dirs = std::env::var_os("PATH")
+    let entry = TitleCli::from_id(cli)?.spec();
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    resolve_in(cli, dirs, home.as_deref())
+    entry
+        .commands
+        .iter()
+        .find_map(|command| resolve_in(command, dirs.clone(), home.as_deref(), entry.home_bin))
 }
 
 #[cfg(all(test, unix))]
@@ -49,10 +60,19 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let kimi = bin.join("kimi");
         std::fs::write(&kimi, "#!/bin/sh\n").unwrap();
-        assert_eq!(resolve_in("kimi", vec![], Some(home.path())), None);
+        assert_eq!(
+            resolve_in("kimi", vec![], Some(home.path()), Some(".kimi-code/bin")),
+            None
+        );
         std::fs::set_permissions(&kimi, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(resolve_in("kimi", vec![], Some(home.path())), Some(kimi));
-        assert_eq!(resolve_in("codex", vec![], Some(home.path())), None);
-        assert_eq!(resolve_in("../kimi", vec![], Some(home.path())), None);
+        assert_eq!(
+            resolve_in("kimi", vec![], Some(home.path()), Some(".kimi-code/bin")),
+            Some(kimi)
+        );
+        assert_eq!(resolve_in("codex", vec![], Some(home.path()), None), None);
+        assert_eq!(
+            resolve_in("../kimi", vec![], Some(home.path()), Some(".kimi-code/bin")),
+            None
+        );
     }
 }

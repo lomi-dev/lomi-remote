@@ -1429,7 +1429,6 @@
       "enum": [
         "codex",
         "agy",
-        "cursor",
         "claude",
         "gemini",
         "copilot",
@@ -1442,7 +1441,17 @@
         "kiro",
         "vibe",
         "kimi",
-        "grok"
+        "grok",
+        "dsh",
+        "openhands",
+        "cline",
+        "goose",
+        "aider",
+        "codewhale",
+        "continue",
+        "reasonix",
+        "crush",
+        "codebuff"
       ],
       "type": "string"
     },
@@ -1529,23 +1538,14 @@
       "type": "object"
     },
     "CliUsageStatus": {
-      "oneOf": [
-        {
-          "enum": [
-            "ready",
-            "unauthenticated",
-            "unsupported",
-            "error",
-            "rate-limited"
-          ],
-          "type": "string"
-        },
-        {
-          "const": "keychain-access-required",
-          "description": "The Host's Keychain must allow the read; the Host never prompts for it remotely.",
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "ready",
+        "unauthenticated",
+        "unsupported",
+        "error",
+        "rate-limited"
+      ],
+      "type": "string"
     },
     "CliUsageWindow": {
       "additionalProperties": false,

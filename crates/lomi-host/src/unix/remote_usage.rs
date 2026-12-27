@@ -191,7 +191,6 @@ fn report(entry: UsageEntry, pane_id: Option<PaneId>) -> Option<CliUsageReport> 
         status: match entry.status {
             UsageStatus::Ready => CliUsageStatus::Ready,
             UsageStatus::Unauthenticated => CliUsageStatus::Unauthenticated,
-            UsageStatus::KeychainAccessRequired => CliUsageStatus::KeychainAccessRequired,
             UsageStatus::Unsupported => CliUsageStatus::Unsupported,
             UsageStatus::Error => CliUsageStatus::Error,
             UsageStatus::RateLimited => CliUsageStatus::RateLimited,

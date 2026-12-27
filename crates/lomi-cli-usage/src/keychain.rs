@@ -20,25 +20,6 @@ fn disable_keychain_ui() -> keyring::Result<()> {
     Ok(())
 }
 
-/// Whether this process has already turned Keychain dialogs off for good.
-#[cfg(target_os = "macos")]
-pub fn keychain_ui_disabled() -> bool {
-    NO_KEYCHAIN_UI.get().is_some()
-}
-
-pub const CURSOR_SERVICE: &str = "cursor-access-token";
-pub const CURSOR_ACCOUNT: &str = "cursor-user";
-pub fn is_keychain_permission_denied(error: &keyring::Error) -> bool {
-    #[cfg(target_os = "macos")]
-    if let keyring::Error::PlatformFailure(cause) | keyring::Error::NoStorageAccess(cause) = error {
-        return cause
-            .downcast_ref::<Error>()
-            .is_some_and(|error| matches!(error.code(), -25293 | -25308));
-    }
-    let _ = error;
-    false
-}
-
 pub fn entry(service: &str, account: &str) -> keyring::Result<keyring::Entry> {
     #[cfg(target_os = "macos")]
     disable_keychain_ui()?;

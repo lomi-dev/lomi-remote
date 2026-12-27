@@ -82,7 +82,6 @@
       "enum": [
         "codex",
         "agy",
-        "cursor",
         "claude",
         "gemini",
         "copilot",
@@ -95,7 +94,17 @@
         "kiro",
         "vibe",
         "kimi",
-        "grok"
+        "grok",
+        "dsh",
+        "openhands",
+        "cline",
+        "goose",
+        "aider",
+        "codewhale",
+        "continue",
+        "reasonix",
+        "crush",
+        "codebuff"
       ],
       "type": "string"
     },
@@ -157,7 +166,7 @@
               "type": "null"
             }
           ],
-          "description": "The last OSC 7501 body (`state=...`) from the foreground CLI."
+          "description": "The last OSC 7501 status (`state=...`, without texts) from the foreground CLI."
         }
       },
       "required": [

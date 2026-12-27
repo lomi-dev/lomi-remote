@@ -1414,7 +1414,7 @@ impl Ctx {
                 continue;
             }
             let (models, logged_in) = if ctx.probe {
-                let models = cli::models(&p.cli, claude_access_token).await;
+                let models = ctx.engine.cli_models(&p.cli, claude_access_token).await;
                 (models, cli::status(&p.cli).await.signed_in)
             } else {
                 (Vec::new(), None)
@@ -1451,8 +1451,7 @@ impl Ctx {
                             .collect(),
                     ),
                     logged_in,
-                    // Kimi only has an agent-file restriction; the rest get hardened argv.
-                    read_only_enforced: p.cli != "kimi",
+                    read_only_enforced: cli::read_only_enforced(&p.cli),
                 })
             })();
             if let Ok(provider) = provider {
@@ -1580,8 +1579,7 @@ fn serve(
     let router = Arc::new(Router::default());
     let owned = watch.is_none();
     // Takes the data-root owner lock now and installs the detected CLI providers.
-    let installed: Vec<String> = cli::CLIS
-        .into_iter()
+    let installed: Vec<String> = cli::chat_clis()
         .filter(|id| resolve(id).is_some())
         .map(str::to_owned)
         .collect();

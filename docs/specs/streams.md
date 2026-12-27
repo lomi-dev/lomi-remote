@@ -37,11 +37,11 @@ removing a whole workspace entry, so the device needs no diff logic. A `Snapshot
   session), `lastActivityAt` (Unix ms of last input or output, rounded to 1 s, 0 without a
   live session), `agent` (only with `terminal.observe`; none for a plain shell): `cli` (the
   recognized foreground CLI, as `cli.usage` finds it), `busy` (the title starts with a braille
-  spinner frame), `status` (last OSC 7501 body), `signal` (last OSC 9;4 or
-  `777;notify;Lomi;claude;*` body, OSC number first), `signalSeq` and `notices` (wrapping
+  spinner frame), `status` (`state`, `app` and `kind` of the last OSC 7501 record without an
+  `id`), `signal` (last OSC 9;4 or `777;notify;Lomi;<cli>;*` body, OSC number first), `signalSeq` and `notices` (wrapping
   counters of `signal` reports and of freeform OSC 9 notifications, whose text is never
   kept). The Host scans the PTY output for them (`lomi-terminal-state` `AgentSignals`);
-  `status` and `signal` are dropped once the process group that wrote them leaves the
+  The Host's terminal answers the `OSC 7501;?` support query itself. `status` and `signal` are dropped once the process group that wrote them leaves the
   foreground. Clients parse them as they parse the same sequences in a local terminal and
   turn counter changes (never the first values seen) into notifications.
 - `chats[]`: `threadId`, `title`, `provider`, `model`, `mode`, `state` (`Idle|Generating|Error`;

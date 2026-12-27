@@ -1818,7 +1818,6 @@
             "enum": [
               "codex",
               "agy",
-              "cursor",
               "claude",
               "gemini",
               "copilot",
@@ -1831,7 +1830,17 @@
               "kiro",
               "vibe",
               "kimi",
-              "grok"
+              "grok",
+              "dsh",
+              "openhands",
+              "cline",
+              "goose",
+              "aider",
+              "codewhale",
+              "continue",
+              "reasonix",
+              "crush",
+              "codebuff"
             ],
             "type": "string"
           },
@@ -1924,7 +1933,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "The last OSC 7501 body (`state=...`) from the foreground CLI."
+                "description": "The last OSC 7501 status (`state=...`, without texts) from the foreground CLI."
               }
             },
             "required": [
@@ -2600,7 +2609,6 @@
             "enum": [
               "codex",
               "agy",
-              "cursor",
               "claude",
               "gemini",
               "copilot",
@@ -2613,7 +2621,17 @@
               "kiro",
               "vibe",
               "kimi",
-              "grok"
+              "grok",
+              "dsh",
+              "openhands",
+              "cline",
+              "goose",
+              "aider",
+              "codewhale",
+              "continue",
+              "reasonix",
+              "crush",
+              "codebuff"
             ],
             "type": "string"
           },
@@ -2706,7 +2724,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "The last OSC 7501 body (`state=...`) from the foreground CLI."
+                "description": "The last OSC 7501 status (`state=...`, without texts) from the foreground CLI."
               }
             },
             "required": [
@@ -3269,7 +3287,6 @@
             "enum": [
               "codex",
               "agy",
-              "cursor",
               "claude",
               "gemini",
               "copilot",
@@ -3282,7 +3299,17 @@
               "kiro",
               "vibe",
               "kimi",
-              "grok"
+              "grok",
+              "dsh",
+              "openhands",
+              "cline",
+              "goose",
+              "aider",
+              "codewhale",
+              "continue",
+              "reasonix",
+              "crush",
+              "codebuff"
             ],
             "type": "string"
           },
@@ -3344,7 +3371,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "The last OSC 7501 body (`state=...`) from the foreground CLI."
+                "description": "The last OSC 7501 status (`state=...`, without texts) from the foreground CLI."
               }
             },
             "required": [
@@ -7136,7 +7163,7 @@
             "items": {
               "$ref": "#/components/schemas/LocalRequest/$defs/CliId"
             },
-            "maxItems": 16,
+            "maxItems": 32,
             "type": "array"
           },
           "BoundedList2": {
@@ -7942,7 +7969,6 @@
             "enum": [
               "codex",
               "agy",
-              "cursor",
               "claude",
               "gemini",
               "copilot",
@@ -7955,7 +7981,17 @@
               "kiro",
               "vibe",
               "kimi",
-              "grok"
+              "grok",
+              "dsh",
+              "openhands",
+              "cline",
+              "goose",
+              "aider",
+              "codewhale",
+              "continue",
+              "reasonix",
+              "crush",
+              "codebuff"
             ],
             "type": "string"
           },
@@ -14498,7 +14534,6 @@
             "enum": [
               "codex",
               "agy",
-              "cursor",
               "claude",
               "gemini",
               "copilot",
@@ -14511,7 +14546,17 @@
               "kiro",
               "vibe",
               "kimi",
-              "grok"
+              "grok",
+              "dsh",
+              "openhands",
+              "cline",
+              "goose",
+              "aider",
+              "codewhale",
+              "continue",
+              "reasonix",
+              "crush",
+              "codebuff"
             ],
             "type": "string"
           },
@@ -14598,23 +14643,14 @@
             "type": "object"
           },
           "CliUsageStatus": {
-            "oneOf": [
-              {
-                "enum": [
-                  "ready",
-                  "unauthenticated",
-                  "unsupported",
-                  "error",
-                  "rate-limited"
-                ],
-                "type": "string"
-              },
-              {
-                "const": "keychain-access-required",
-                "description": "The Host's Keychain must allow the read; the Host never prompts for it remotely.",
-                "type": "string"
-              }
-            ]
+            "enum": [
+              "ready",
+              "unauthenticated",
+              "unsupported",
+              "error",
+              "rate-limited"
+            ],
+            "type": "string"
           },
           "CliUsageWindow": {
             "additionalProperties": false,
@@ -24875,7 +24911,7 @@
             "items": {
               "$ref": "#/components/schemas/RpcEnvelope/$defs/CliId"
             },
-            "maxItems": 16,
+            "maxItems": 32,
             "type": "array"
           },
           "ChatActivityId": {
@@ -25588,7 +25624,6 @@
             "enum": [
               "codex",
               "agy",
-              "cursor",
               "claude",
               "gemini",
               "copilot",
@@ -25601,7 +25636,17 @@
               "kiro",
               "vibe",
               "kimi",
-              "grok"
+              "grok",
+              "dsh",
+              "openhands",
+              "cline",
+              "goose",
+              "aider",
+              "codewhale",
+              "continue",
+              "reasonix",
+              "crush",
+              "codebuff"
             ],
             "type": "string"
           },
@@ -28251,7 +28296,7 @@
             "items": {
               "$ref": "#/components/schemas/RpcRequest/$defs/CliId"
             },
-            "maxItems": 16,
+            "maxItems": 32,
             "type": "array"
           },
           "ChatActivityId": {
@@ -28964,7 +29009,6 @@
             "enum": [
               "codex",
               "agy",
-              "cursor",
               "claude",
               "gemini",
               "copilot",
@@ -28977,7 +29021,17 @@
               "kiro",
               "vibe",
               "kimi",
-              "grok"
+              "grok",
+              "dsh",
+              "openhands",
+              "cline",
+              "goose",
+              "aider",
+              "codewhale",
+              "continue",
+              "reasonix",
+              "crush",
+              "codebuff"
             ],
             "type": "string"
           },
@@ -32944,7 +32998,6 @@
             "enum": [
               "codex",
               "agy",
-              "cursor",
               "claude",
               "gemini",
               "copilot",
@@ -32957,7 +33010,17 @@
               "kiro",
               "vibe",
               "kimi",
-              "grok"
+              "grok",
+              "dsh",
+              "openhands",
+              "cline",
+              "goose",
+              "aider",
+              "codewhale",
+              "continue",
+              "reasonix",
+              "crush",
+              "codebuff"
             ],
             "type": "string"
           },
@@ -33044,23 +33107,14 @@
             "type": "object"
           },
           "CliUsageStatus": {
-            "oneOf": [
-              {
-                "enum": [
-                  "ready",
-                  "unauthenticated",
-                  "unsupported",
-                  "error",
-                  "rate-limited"
-                ],
-                "type": "string"
-              },
-              {
-                "const": "keychain-access-required",
-                "description": "The Host's Keychain must allow the read; the Host never prompts for it remotely.",
-                "type": "string"
-              }
-            ]
+            "enum": [
+              "ready",
+              "unauthenticated",
+              "unsupported",
+              "error",
+              "rate-limited"
+            ],
+            "type": "string"
           },
           "CliUsageWindow": {
             "additionalProperties": false,
@@ -37359,7 +37413,6 @@
             "enum": [
               "codex",
               "agy",
-              "cursor",
               "claude",
               "gemini",
               "copilot",
@@ -37372,7 +37425,17 @@
               "kiro",
               "vibe",
               "kimi",
-              "grok"
+              "grok",
+              "dsh",
+              "openhands",
+              "cline",
+              "goose",
+              "aider",
+              "codewhale",
+              "continue",
+              "reasonix",
+              "crush",
+              "codebuff"
             ],
             "type": "string"
           },
@@ -37459,23 +37522,14 @@
             "type": "object"
           },
           "CliUsageStatus": {
-            "oneOf": [
-              {
-                "enum": [
-                  "ready",
-                  "unauthenticated",
-                  "unsupported",
-                  "error",
-                  "rate-limited"
-                ],
-                "type": "string"
-              },
-              {
-                "const": "keychain-access-required",
-                "description": "The Host's Keychain must allow the read; the Host never prompts for it remotely.",
-                "type": "string"
-              }
-            ]
+            "enum": [
+              "ready",
+              "unauthenticated",
+              "unsupported",
+              "error",
+              "rate-limited"
+            ],
+            "type": "string"
           },
           "CliUsageWindow": {
             "additionalProperties": false,

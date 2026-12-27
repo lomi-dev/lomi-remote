@@ -14,6 +14,7 @@ use crate::{
     storage::Owner,
     store::{self, *},
 };
+use lomi_cli_usage::catalog::Chat;
 use serde_json::json;
 use std::{
     collections::{HashMap, HashSet},
@@ -378,6 +379,26 @@ impl Engine {
             let (chat, id) = (self.clone(), thread_id.to_string());
             std::thread::spawn(move || chat.with(|i| i.store.cache_commands(&id, &list)));
         }
+    }
+
+    fn keep_models(&self, cli: &str, list: Vec<cli::CliModel>) {
+        if !list.is_empty() {
+            let (chat, cli) = (self.clone(), cli.to_string());
+            std::thread::spawn(move || chat.with(|i| i.store.cache_models(&cli, &list)));
+        }
+    }
+
+    /// The CLI's models. Agents that name them only inside a session offer the CLI's
+    /// default first and, after their first session, the models it listed.
+    pub async fn cli_models(&self, cli: &str, token: cli::AccessToken) -> Vec<cli::CliModel> {
+        let mut list = cli::models(cli, token).await;
+        if list.iter().all(|m| m.id == cli::DEFAULT_MODEL) {
+            let (chat, cli) = (self.clone(), cli.to_string());
+            let known =
+                tokio::task::spawn_blocking(move || chat.with(|i| i.store.cached_models(&cli)));
+            list.extend(known.await.ok().and_then(Result::ok).unwrap_or_default());
+        }
+        list
     }
 
     /// Records the commands a protocol line carries, if any.
@@ -1033,7 +1054,7 @@ impl Engine {
                             return Err("This provider is disabled.".into());
                         }
                         cli::valid_model(&request.model)?;
-                        cli::check_prompt(&p.cli, &request.text)?;
+                        cli::check_access(&p.cli, t.permissions)?;
                         if t.cwd
                             .as_deref()
                             .is_some_and(|c| !std::path::Path::new(c).is_dir())
@@ -1303,9 +1324,13 @@ fn cli_job(
         .collect();
     let mut prompt = cli::attach_prompt(&accepted.user.content, &listed);
     let attach_dir = files_dir.to_string_lossy();
-    let live = cli_id == "claude";
-    let server = cli_id == "codex";
-    let agent = matches!(cli_id, "agy" | "kimi");
+    let protocol = cli::protocol(cli_id);
+    let live = protocol == Chat::Claude;
+    let server = protocol == Chat::Codex;
+    let agent = match protocol {
+        Chat::Acp(agent) => Some(agent),
+        _ => None,
+    };
     let rewinding = rewind.is_some();
     let (mut resume_at, mut revert_before, mut replay) = (None, None, None);
     let mut session = session;
@@ -1341,8 +1366,14 @@ fn cli_job(
         (cli::claude_session_argv(&inv), None)
     } else if server {
         (cli::codex_server_argv(inv.permissions), None)
-    } else if agent {
-        (vec!["acp".into()], None)
+    } else if let Some(agent) = &agent {
+        let held = match inv.permissions {
+            Permissions::ReadOnly => agent.read_only_args,
+            Permissions::Edit => agent.edit_args,
+            Permissions::Full => &[],
+        };
+        let args = held.iter().chain(agent.args);
+        (args.map(|a| a.to_string()).collect(), None)
     } else {
         cli::argv(&inv)
     };
@@ -1356,11 +1387,17 @@ fn cli_job(
         images: images.clone(),
         compact: !rewinding && files.is_empty() && accepted.user.content.trim() == "/compact",
     });
-    let acp = agent.then(|| {
+    // The agent of some CLIs is a second program next to the command.
+    let bin = match agent.and_then(|agent| agent.program) {
+        Some(program) => bin.with_file_name(program),
+        None => bin,
+    };
+    let acp = agent.map(|agent| {
         Box::new(acp::Params {
             cwd: inv.cwd.into(),
             model: (inv.model != cli::DEFAULT_MODEL).then(|| inv.model.into()),
             permissions: inv.permissions,
+            agent,
             prompt: prompt.clone(),
             images: images.clone(),
             attach_dir: attach_dir.clone().into_owned(),
@@ -1372,8 +1409,11 @@ fn cli_job(
             bin,
             args,
             stdin,
-            interactive: live || server || agent,
+            interactive: live || server || agent.is_some(),
             cwd,
+            env: agent
+                .filter(|_| thread.permissions != Permissions::Full)
+                .and_then(|agent| agent.ask_env),
         },
         session,
         codex,
@@ -2903,7 +2943,10 @@ async fn run_acp(
                 r = acp::start(&session, rx, p, run.session.as_deref()) => Some(r),
             };
             match started {
-                Some(Ok(started)) => started,
+                Some(Ok(started)) => {
+                    chat.keep_models(&run.cli, session.models());
+                    started
+                }
                 Some(Err(m)) => {
                     chat.drop_acp(&job.thread_id, &session);
                     return Outcome::failed(http::redact(&m, None), String::new(), 0);
@@ -3042,7 +3085,8 @@ async fn run_acp(
     if let Some(message) = failure {
         return acc.failed(message);
     }
-    if acc.content.is_empty() {
+    // Several agents end the turn without a word after a denied tool call.
+    if acc.content.is_empty() && acc.activity.is_empty() {
         return acc.failed("The CLI returned no response.".into());
     }
     let stop_reason = match end {
@@ -3888,6 +3932,52 @@ read -r never
             rejected.contains(r#""id":9"#) && rejected.contains(r#""optionId":"r1""#),
             "{rejected}"
         );
+        engine.kill_cli_groups();
+    }
+
+    /// Reasonix refuses a folder it cannot add; Crush, Kilo and Qwen say nothing after a denial.
+    #[tokio::test]
+    async fn acp_refused_folder_and_silent_denial_are_not_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = r#"
+read -r init
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{"sessionCapabilities":{"additionalDirectories":{}}}}}'
+read -r with
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"this folder cannot be added"}}'
+read -r without
+printf '%s\n' "$with" "$without" > opened.txt
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"S1","models":{"currentModelId":"m"}}}'
+read -r mode
+printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}'
+read -r prompt
+printf '%s\n' '{"jsonrpc":"2.0","id":9,"method":"session/request_permission","params":{"toolCall":{"toolCallId":"E1","title":"Edit a.txt","kind":"edit"},"options":[{"optionId":"r1","name":"Deny","kind":"reject_once"}]}}'
+read -r rejected
+printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}'
+read -r never
+"#;
+        let (engine, thread) = setup_cli("reasonix", body, dir.path(), false);
+        let (_, mut rx) = send_as(
+            "reasonix",
+            &engine,
+            &thread.thread_id,
+            thread.revision,
+            "s1",
+        )
+        .await;
+        let (_, message) = final_of(&mut rx).await;
+        let opened = std::fs::read_to_string(dir.path().join("opened.txt")).unwrap();
+        let sent: Vec<bool> = opened
+            .lines()
+            .map(|l| l.contains("additionalDirectories"))
+            .collect();
+        assert_eq!(sent, [true, false], "{opened}");
+        assert_eq!(
+            message.state,
+            MessageState::Completed,
+            "{:?}",
+            message.error
+        );
+        assert!(message.content.is_empty());
         engine.kill_cli_groups();
     }
 
@@ -6024,6 +6114,50 @@ mod real_cli {
             message.error
         );
         assert!(message.content.contains("Rust"), "{}", message.content);
+        engine.forget_session(&tid);
+    }
+
+    /// `LOMI_ACP_CLI=crush cargo test -p lomi-chat real_acp -- --ignored`: the agent named
+    /// there asks before it writes, and a denial leaves the folder unchanged.
+    #[tokio::test]
+    #[ignore = "runs one turn of the local agent named in LOMI_ACP_CLI"]
+    async fn real_acp_agent_asks_before_it_writes() {
+        let cli = std::env::var("LOMI_ACP_CLI").expect("LOMI_ACP_CLI");
+        let dir = tempfile::tempdir().unwrap();
+        let read_only = std::env::var("LOMI_ACP_ACCESS").is_ok_and(|level| level == "read-only");
+        let level = if read_only {
+            Permissions::ReadOnly
+        } else {
+            Permissions::Edit
+        };
+        let (engine, thread) = real_engine(&cli, dir.path(), level);
+        let tid = thread.thread_id.clone();
+        let text = "Create the file made.txt with the text hello.";
+        let mut rx = real_send(&engine, &thread, cli::DEFAULT_MODEL, text).await;
+        let mut asked = 0;
+        let message = loop {
+            match rx.recv().await.expect("final") {
+                ThreadStreamEvent::Activity { activity, .. } => {
+                    let pending = activity
+                        .approval
+                        .filter(|a| a.state == ApprovalState::Pending);
+                    if let Some(approval) = pending {
+                        asked += 1;
+                        engine
+                            .respond(&tid, &approval.request_id, Decision::Deny)
+                            .unwrap();
+                    }
+                }
+                ThreadStreamEvent::Final { message, .. } => break message,
+                _ => {}
+            }
+        };
+        println!("{cli}: {:?} {:?}", message.state, message.error);
+        let models = engine.with(|i| i.store.cached_models(&cli)).unwrap();
+        println!("models: {:?}", models);
+        println!("activity: {:?}", message.activity);
+        assert_eq!(asked > 0, !read_only);
+        assert!(!dir.path().join("made.txt").exists());
         engine.forget_session(&tid);
     }
 }

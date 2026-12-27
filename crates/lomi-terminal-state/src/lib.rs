@@ -270,7 +270,12 @@ impl TerminalState {
             self.working_directory = Some(path);
         }
         for report in self.cwd_parser.signals.drain(..) {
-            self.agent.observe(&report);
+            if report == signals::STATUS_QUERY {
+                let mut replies = self.listener.0.lock().expect("reply lock");
+                HostEventListener::push(&mut replies, signals::STATUS_REPLY.to_owned());
+            } else {
+                self.agent.observe(&report);
+            }
         }
         self.parser.advance(&mut self.term, bytes);
         self.sequence = sequence;
@@ -295,6 +300,10 @@ impl TerminalState {
         self.term
             .checkpoint_title()
             .is_some_and(signals::title_busy)
+    }
+    /// The status a CLI without OSC 7501 marks in its title, in the same form.
+    pub fn agent_title_status(&self) -> Option<&'static str> {
+        self.term.checkpoint_title().and_then(signals::title_status)
     }
     /// The owner must schedule this monotonic deadline even when the PTY is
     /// idle. Taking an observer snapshot must never flush the parser itself.

@@ -1,5 +1,7 @@
 //! Identifies CLI agents in a process group and reads the account environment of a
 //! running (or Lomi-spawned) CLI, without reading credentials.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::catalog::CATALOG;
 pub use crate::catalog::TitleCli;
 use serde::{Deserialize, Serialize};
 #[cfg(target_os = "linux")]
@@ -23,47 +25,45 @@ pub struct TitleProcess {
 pub fn identify(executable: &Path, argv: &[&[u8]]) -> Option<TitleCli> {
     use std::os::unix::ffi::OsStrExt;
     match executable.file_name()?.to_str()? {
-        "codex" => Some(TitleCli::Codex),
-        "agy" => Some(TitleCli::Agy),
-        "claude" | "claude.exe" => Some(TitleCli::Claude),
-        "cursor-agent" | "cursor-agent-sea" => Some(TitleCli::Cursor),
         "node" | "nodejs" | "bun" => {
-            // Only match the executable name or the first script passed to Node/Bun.
-            // Never search prompt text, later arguments, or shell command contents.
+            // Only match the name the process was started with (or gave itself) or the
+            // first script passed to Node/Bun. Never search prompt text, later arguments,
+            // or shell command contents.
             let invoked = Path::new(std::ffi::OsStr::from_bytes(argv.first()?));
-            if invoked.file_name().is_some_and(|name| name == "claude") {
-                return Some(TitleCli::Claude);
+            if let Some(cli) = invoked
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(identify_name)
+            {
+                return Some(cli);
             }
             let script = node_script(argv.get(1..)?, executable.file_name()?)?;
-            identify_node_script(
-                executable,
-                Path::new(std::ffi::OsStr::from_bytes(script.script)),
-            )
+            identify_script(Path::new(std::ffi::OsStr::from_bytes(script.script)))
         }
         name if python_runtime(name) => identify_python(argv),
-        // Native Claude installations use the version number as the binary filename.
-        _ if executable.parent()?.ends_with("claude/versions") => Some(TitleCli::Claude),
-        name => identify_name(name),
+        // Some installers name the binary by its version or platform.
+        name => identify_name(name).or_else(|| {
+            let folder = executable.parent()?;
+            CATALOG
+                .iter()
+                .find(|entry| {
+                    entry
+                        .process
+                        .folders
+                        .iter()
+                        .any(|end| folder.ends_with(end))
+                })
+                .map(|entry| entry.cli)
+        }),
     }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn identify_name(name: &str) -> Option<TitleCli> {
-    Some(match name {
-        "gemini" => TitleCli::Gemini,
-        "copilot" => TitleCli::Copilot,
-        "opencode" => TitleCli::Opencode,
-        "openclaw" => TitleCli::Openclaw,
-        "hermes" => TitleCli::Hermes,
-        "pi" => TitleCli::Pi,
-        "kilo" | "kilocode" => TitleCli::Kilo,
-        "qwen" => TitleCli::Qwen,
-        "kiro-cli" => TitleCli::Kiro,
-        "vibe" => TitleCli::Vibe,
-        "kimi" => TitleCli::Kimi,
-        "grok" => TitleCli::Grok,
-        _ => return None,
-    })
+    CATALOG
+        .iter()
+        .find(|entry| entry.commands.contains(&name) || entry.process.executables.contains(&name))
+        .map(|entry| entry.cli)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -80,45 +80,16 @@ pub fn identify_script(script: &Path) -> Option<TitleCli> {
     {
         return Some(cli);
     }
-    for (suffix, cli) in [
-        ("@google/gemini-cli/dist/index.js", TitleCli::Gemini),
-        ("@google/gemini-cli/bundle/gemini.js", TitleCli::Gemini),
-        ("@github/copilot/index.js", TitleCli::Copilot),
-        ("opencode-ai/bin/opencode", TitleCli::Opencode),
-        ("opencode/bin/opencode", TitleCli::Opencode),
-        ("openclaw/openclaw.mjs", TitleCli::Openclaw),
-        ("@mariozechner/pi-coding-agent/dist/cli.js", TitleCli::Pi),
-        (
-            "@earendil-works/pi-coding-agent/dist/bundle/cli.js",
-            TitleCli::Pi,
-        ),
-        ("@qwen-code/qwen-code/dist/index.js", TitleCli::Qwen),
-        ("@qwen-code/qwen-code/cli-entry.js", TitleCli::Qwen),
-        ("qwen-code/lib/cli.js", TitleCli::Qwen),
-        ("@kilocode/cli/bin/kilo", TitleCli::Kilo),
-    ] {
-        if script.ends_with(suffix) {
-            return Some(cli);
-        }
-    }
-    None
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn identify_node_script(executable: &Path, script: &Path) -> Option<TitleCli> {
-    if script.ends_with("@anthropic-ai/claude-code/cli.js") {
-        return Some(TitleCli::Claude);
-    }
-    if script.ends_with("@openai/codex/bin/codex.js") {
-        return Some(TitleCli::Codex);
-    }
-    if script.file_name().is_some_and(|name| name == "index.js")
-        && script.parent() == executable.parent()
-        && executable.with_file_name("cursor-agent").is_file()
-    {
-        return Some(TitleCli::Cursor);
-    }
-    identify_script(script)
+    CATALOG
+        .iter()
+        .find(|entry| {
+            entry
+                .process
+                .scripts
+                .iter()
+                .any(|suffix| script.ends_with(suffix))
+        })
+        .map(|entry| entry.cli)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -161,11 +132,11 @@ pub fn python_invocation<'a>(argv: &'a [&'a [u8]]) -> Option<PythonInvocation<'a
         match arg {
             b"-m" => {
                 let module = argv.get(index + 1).copied()?;
-                let cli = match module {
-                    b"hermes_cli" | b"hermes_cli.main" => TitleCli::Hermes,
-                    b"kimi_cli" | b"kimi_code" => TitleCli::Kimi,
-                    _ => return None,
-                };
+                let module = std::str::from_utf8(module).ok()?;
+                let cli = CATALOG
+                    .iter()
+                    .find(|entry| entry.process.modules.contains(&module))?
+                    .cli;
                 return Some(PythonInvocation {
                     cli,
                     arguments: &argv[index + 2..],
@@ -599,17 +570,11 @@ pub struct UsageProcessPaths {
     pub claude_config_dir: Option<PathBuf>,
     pub claude_secure_storage_config_dir: Option<PathBuf>,
     pub claude_secure_storage_config_dir_set: bool,
-    pub cursor_config_dir: Option<PathBuf>,
     pub kimi_code_home: Option<PathBuf>,
-    pub xdg_config_home: Option<PathBuf>,
     pub user: Option<String>,
     pub has_openai_api_key: bool,
     pub has_openai_custom_base_url: bool,
     pub has_claude_auth_override: bool,
-    pub has_cursor_api_key: bool,
-    pub has_cursor_custom_backend: bool,
-    pub has_cursor_custom_config_dir: bool,
-    pub cursor_credential_store: Option<String>,
     pub kimi_code_base_url: Option<String>,
     pub kimi_code_oauth_host: Option<String>,
     pub kimi_oauth_host: Option<String>,
@@ -644,9 +609,7 @@ impl UsageProcessPaths {
             claude_secure_storage_config_dir_set: entries
                 .iter()
                 .any(|entry| entry.starts_with(b"CLAUDE_SECURESTORAGE_CONFIG_DIR=")),
-            cursor_config_dir: path(b"CURSOR_CONFIG_DIR="),
             kimi_code_home: path(b"KIMI_CODE_HOME="),
-            xdg_config_home: path(b"XDG_CONFIG_HOME="),
             user: string(b"USER="),
             has_openai_api_key: environment_value(entries, b"OPENAI_API_KEY=").is_some(),
             has_openai_custom_base_url: [
@@ -676,22 +639,6 @@ impl UsageProcessPaths {
                 ]
                 .iter()
                 .any(|name| enabled(name)),
-            has_cursor_custom_config_dir: environment_value(entries, b"CURSOR_CONFIG_DIR=")
-                .is_some(),
-            cursor_credential_store: string(b"AGENT_CLI_CREDENTIAL_STORE="),
-            has_cursor_api_key: [
-                b"CURSOR_API_KEY=".as_slice(),
-                b"CURSOR_AUTH_TOKEN=".as_slice(),
-            ]
-            .iter()
-            .any(|name| environment_value(entries, name).is_some()),
-            has_cursor_custom_backend: [
-                b"CURSOR_BASE_URL=".as_slice(),
-                b"CURSOR_API_BASE_URL=".as_slice(),
-                b"CURSOR_API_ENDPOINT=".as_slice(),
-            ]
-            .iter()
-            .any(|name| environment_value(entries, name).is_some()),
             kimi_code_base_url: string(b"KIMI_CODE_BASE_URL="),
             kimi_code_oauth_host: string(b"KIMI_CODE_OAUTH_HOST="),
             kimi_oauth_host: string(b"KIMI_OAUTH_HOST="),
@@ -716,23 +663,6 @@ impl UsageProcessPaths {
                 .clone()
                 .or_else(|| self.home.as_ref().map(|path| path.join(".claude")))
                 .ok_or("Cannot locate the running Claude Code configuration directory.")?,
-            TitleCli::Cursor => self
-                .home
-                .as_ref()
-                .map(|home| {
-                    #[cfg(target_os = "macos")]
-                    {
-                        home.join(".cursor")
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    {
-                        self.xdg_config_home
-                            .as_ref()
-                            .map(|path| path.join("cursor"))
-                            .unwrap_or_else(|| home.join(".config/cursor"))
-                    }
-                })
-                .ok_or("Cannot locate the running Cursor configuration directory.")?,
             TitleCli::Kimi => self
                 .kimi_code_home
                 .clone()
@@ -747,23 +677,6 @@ impl UsageProcessPaths {
         };
         if !path.is_absolute() {
             return Err("The running CLI configuration directory is not absolute.".into());
-        }
-        Ok(path)
-    }
-
-    pub fn cursor_cli_config_directory(&self) -> Result<PathBuf, String> {
-        let path = self
-            .cursor_config_dir
-            .clone()
-            .or_else(|| {
-                self.xdg_config_home
-                    .as_ref()
-                    .map(|path| path.join("cursor"))
-            })
-            .or_else(|| self.home.as_ref().map(|path| path.join(".cursor")))
-            .ok_or("Cannot locate the running Cursor configuration directory.")?;
-        if !path.is_absolute() {
-            return Err("The running Cursor configuration directory is not absolute.".into());
         }
         Ok(path)
     }
@@ -869,10 +782,6 @@ pub fn usage_auth_argument_override(cli: TitleCli, arguments: &[&[u8]]) -> bool 
                 flag,
                 b"--settings" | b"--setting-sources" | b"--api-key" | b"--auth-token"
             ),
-            TitleCli::Cursor => matches!(
-                flag,
-                b"--api-key" | b"--auth-token" | b"--endpoint" | b"-e" | b"--team-id"
-            ),
             TitleCli::Kimi => matches!(flag, b"--model" | b"-m"),
             _ => false,
         }
@@ -940,7 +849,7 @@ pub fn cli_arguments<'a>(
             )
             .ok_or("Cannot safely determine the running CLI argument boundary.")?;
             let script = Path::new(std::ffi::OsStr::from_bytes(invocation.script));
-            if identify_node_script(executable, script) != Some(cli) {
+            if identify_script(script) != Some(cli) {
                 return Err("Cannot safely determine the running CLI argument boundary.".into());
             }
             Ok(invocation.arguments)
@@ -952,5 +861,56 @@ pub fn cli_arguments<'a>(
             Ok(invocation.arguments)
         }
         _ => Ok(argv.get(1..).unwrap_or_default()),
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_known_launch_shape_names_its_cli() {
+        let node = Path::new("/usr/bin/node");
+        let python = Path::new("/usr/bin/python3.12");
+        for entry in &CATALOG {
+            for name in entry.commands.iter().chain(entry.process.executables) {
+                let path = format!("/x/bin/{name}");
+                assert_eq!(
+                    identify(Path::new(&path), &[b"x"]),
+                    Some(entry.cli),
+                    "{name}"
+                );
+                // The same command as a Node package's bin link and a Python entry point.
+                let argv: [&[u8]; 2] = [b"node", path.as_bytes()];
+                assert_eq!(identify(node, &argv), Some(entry.cli), "node {name}");
+            }
+            for script in entry.process.scripts {
+                let path = format!("/x/lib/node_modules/{script}");
+                let argv: [&[u8]; 2] = [b"node", path.as_bytes()];
+                assert_eq!(identify(node, &argv), Some(entry.cli), "{script}");
+            }
+            for module in entry.process.modules {
+                let argv: [&[u8]; 3] = [b"python3", b"-m", module.as_bytes()];
+                assert_eq!(identify(python, &argv), Some(entry.cli), "{module}");
+            }
+        }
+        let aider: [&[u8]; 2] = [b"python3", b"/x/venv/bin/aider"];
+        assert_eq!(identify(python, &aider), Some(TitleCli::Aider));
+    }
+
+    #[test]
+    fn versioned_binaries_are_known_by_their_folder_only() {
+        let at = |path: &str| identify(Path::new(path), &[b"x"]);
+        assert_eq!(
+            at("/Users/a/.grok/downloads/agent-host-2.0.25-macos-aarch64"),
+            Some(TitleCli::Grok)
+        );
+        assert_eq!(
+            at("/Users/a/.local/share/claude/versions/2.1.358"),
+            Some(TitleCli::Claude)
+        );
+        // A tool a CLI ships next to itself is not that CLI.
+        assert_eq!(at("/Users/a/.pi/agent/bin/rg"), None);
+        assert_eq!(at("/Users/a/.codex/packages/standalone/rg"), None);
     }
 }
