@@ -8,6 +8,7 @@
 use crate::{
     attachments,
     cli::{self, Ev},
+    pi,
     session::{Answer, Key, NOT_PENDING, Rx, Wire, line, next_generation},
     settings::{Permissions, valid_effort},
     store::{
@@ -563,7 +564,19 @@ impl AcpSession {
         p: &Params,
         track: impl FnOnce(Option<u32>) -> G,
     ) -> Result<Arc<Self>, String> {
-        let (wire, lines) = Wire::start(spec, spec.args.clone(), None, track)?;
+        let line_cap = if p.agent.pi_rpc {
+            pi::LINE_CAP
+        } else {
+            cli::LINE_CAP
+        };
+        let (mut wire, mut lines) = Wire::start(spec, spec.args.clone(), None, line_cap, track)?;
+        if p.agent.pi_rpc {
+            let (engine, to_pi) = wire.intercept();
+            let (tx, translated) = unbounded_channel();
+            let from_pi = std::mem::replace(&mut lines, translated);
+            let guarded = p.permissions != Permissions::Full;
+            tokio::spawn(pi::translate(engine, from_pi, tx, to_pi, guarded));
+        }
         let (answers, answers_rx) = unbounded_channel();
         Ok(Arc::new(Self {
             key: Key::with(spec, p.key_args()),

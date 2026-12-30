@@ -160,6 +160,8 @@ pub enum Chat {
 pub struct Acp {
     /// The agent's own executable, when it is not the CLI's command.
     pub program: Option<&'static str>,
+    /// The agent speaks Pi's RPC mode; `lomi-chat` translates it and loads its approvals.
+    pub pi_rpc: bool,
     /// Arguments that start the agent on stdio.
     pub args: &'static [&'static str],
     /// Options before `args` in a read-only thread, and in one that asks before changes:
@@ -196,6 +198,7 @@ const NAMED: Process = Process {
 /// The common ACP agent; entries override what differs.
 const ACP: Acp = Acp {
     program: None,
+    pi_rpc: false,
     args: &["acp"],
     read_only_args: &[],
     edit_args: &[],
@@ -599,7 +602,16 @@ pub static CATALOG: [Cli; 25] = [
         notification_setup: false,
         titles: false,
         usage: false,
-        chat: Chat::None("Pi has no Agent Client Protocol mode."),
+        chat: Chat::Acp(Acp {
+            pi_rpc: true,
+            args: &["--mode", "rpc"],
+            // Adds only: a session keeps its tools, so one that lost its shell and editor
+            // here would miss them after a change to more access.
+            read_only_args: &["--tools", "+grep,+find,+ls"],
+            read_only: Access::Asks(&[]),
+            edit: Access::Asks(&[]),
+            ..ACP
+        }),
     },
     Cli {
         cli: TitleCli::Vibe,

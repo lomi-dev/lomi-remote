@@ -302,6 +302,7 @@ impl Wire {
         spec: &cli::Spec,
         args: Vec<String>,
         init: Option<String>,
+        line_cap: usize,
         track: impl FnOnce(Option<u32>) -> G,
     ) -> Result<(Self, UnboundedReceiver<String>), String> {
         let mut proc = cli::Proc::spawn(&cli::Spec {
@@ -332,7 +333,7 @@ impl Wire {
         let (exit_w, dead_w) = (exit.clone(), dead.clone());
         tokio::spawn(async move {
             let _guard = guard;
-            let (mut split, mut buf) = (cli::LineSplitter::default(), [0u8; 8192]);
+            let (mut split, mut buf) = (cli::LineSplitter::with_cap(line_cap), [0u8; 8192]);
             let mut drain_until: Option<tokio::time::Instant> = None;
             let mut oversize = false;
             loop {
@@ -389,6 +390,13 @@ impl Wire {
             used: Mutex::new(Instant::now()),
         };
         Ok((wire, lines))
+    }
+
+    /// Puts a translator before the process: returns what the engine writes from now on and
+    /// the sender that reaches the process.
+    pub fn intercept(&mut self) -> (UnboundedReceiver<String>, UnboundedSender<String>) {
+        let (out, engine) = unbounded_channel();
+        (engine, std::mem::replace(&mut self.out, out))
     }
 
     pub fn alive(&self) -> bool {
@@ -465,7 +473,13 @@ impl ClaudeSession {
                 args.extend(["--resume-session-at".into(), at.into()]);
             }
         }
-        let (wire, lines) = Wire::start(spec, args, Some(request("initialize")), track)?;
+        let (wire, lines) = Wire::start(
+            spec,
+            args,
+            Some(request("initialize")),
+            cli::LINE_CAP,
+            track,
+        )?;
         let (answers, answers_rx) = unbounded_channel();
         Ok(Arc::new(Self {
             key: Key::new(spec),
@@ -666,7 +680,8 @@ mod tests {
             cwd: "/tmp".into(),
             env: None,
         };
-        let (wire, mut lines) = Wire::start(&spec, spec.args.clone(), None, |_| ()).unwrap();
+        let (wire, mut lines) =
+            Wire::start(&spec, spec.args.clone(), None, cli::LINE_CAP, |_| ()).unwrap();
         let closed = tokio::time::timeout(Duration::from_secs(5), async {
             let mut got = vec![];
             while let Some(l) = lines.recv().await {
@@ -695,7 +710,8 @@ mod tests {
             cwd: "/tmp".into(),
             env: None,
         };
-        let (wire, mut lines) = Wire::start(&spec, spec.args.clone(), None, |_| ()).unwrap();
+        let (wire, mut lines) =
+            Wire::start(&spec, spec.args.clone(), None, cli::LINE_CAP, |_| ()).unwrap();
         let end = tokio::time::timeout(Duration::from_secs(10), async {
             while lines.recv().await.is_some() {}
         })

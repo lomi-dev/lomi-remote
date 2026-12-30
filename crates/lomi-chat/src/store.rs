@@ -858,7 +858,7 @@ fn fit_context(history: &mut Vec<Turn>, tail: usize) {
     history.drain(..drop);
 }
 
-fn new_id() -> Result<String, String> {
+pub(crate) fn new_id() -> Result<String, String> {
     let mut bytes = [0u8; 16];
     ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
         .map_err(|_| "Cannot create an identifier.")?;

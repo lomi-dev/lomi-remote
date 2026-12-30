@@ -636,7 +636,7 @@ impl CodexSession {
         p: &Params,
         track: impl FnOnce(Option<u32>) -> G,
     ) -> Result<Arc<Self>, String> {
-        let (wire, lines) = Wire::start(spec, spec.args.clone(), None, track)?;
+        let (wire, lines) = Wire::start(spec, spec.args.clone(), None, cli::LINE_CAP, track)?;
         let (answers, answers_rx) = unbounded_channel();
         Ok(Arc::new(Self {
             key: Key::with(spec, p.key_args()),

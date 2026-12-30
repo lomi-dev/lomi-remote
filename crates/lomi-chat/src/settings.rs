@@ -924,7 +924,7 @@ mod tests {
         assert_eq!(s.validated().unwrap().cli_providers[0].label, "Codex");
         s.cli_providers[0].instance_id = "claude".into();
         assert!(s.validated().is_err());
-        s.cli_providers = vec![cli("pi")];
+        s.cli_providers = vec![cli("aider")];
         assert!(s.validated().is_err());
         s.cli_providers = vec![cli("codex"), cli("codex")];
         assert!(s.validated().is_err());

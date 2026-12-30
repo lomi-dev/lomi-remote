@@ -8,7 +8,7 @@ use crate::{
     checkpoint::{self, UndoReport},
     cli,
     codex_server::{self, CodexSession},
-    http,
+    http, pi,
     session::{self, ClaudeSession},
     settings::{self, *},
     storage::Owner,
@@ -447,7 +447,11 @@ impl Engine {
             .await
             .map_err(|e| e.to_string())?;
         // An agent that knows no read-only access gets no prompt here either.
-        let spec = agent_spec(agent, bin, Permissions::ReadOnly, cwd.clone());
+        let mut spec = agent_spec(agent, bin, Permissions::ReadOnly, cwd.clone());
+        if agent.pi_rpc {
+            let own = pi::args(&self.0.root, Permissions::ReadOnly, None);
+            spec.args.extend(own);
+        }
         let p = acp::Params {
             cwd: cwd.to_string_lossy().into_owned(),
             model: cli::DEFAULT_MODEL.into(),
@@ -1493,7 +1497,17 @@ fn cli_job(
     CliJob {
         cli: cli_id.into(),
         spec: match &agent {
-            Some(agent) => agent_spec(agent, bin, thread.permissions, cwd),
+            Some(agent) => {
+                let mut spec = agent_spec(agent, bin, thread.permissions, cwd);
+                if agent.pi_rpc {
+                    // Named from the first turn on, so the next one finds the same process.
+                    let id = session.clone().or_else(|| store::new_id().ok());
+                    let root = files_dir.parent().unwrap_or(files_dir);
+                    spec.args
+                        .extend(pi::args(root, thread.permissions, id.as_deref()));
+                }
+                spec
+            }
             None => cli::Spec {
                 bin,
                 args,

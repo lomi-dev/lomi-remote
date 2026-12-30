@@ -8,6 +8,7 @@ pub mod codex_server;
 pub mod engine;
 pub mod errors;
 pub mod http;
+pub mod pi;
 pub mod session;
 pub mod settings;
 pub mod storage;

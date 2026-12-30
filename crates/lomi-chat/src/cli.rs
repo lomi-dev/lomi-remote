@@ -18,7 +18,7 @@ use tokio::{
 };
 
 /// Longest accepted stdout line; longer lines are dropped whole.
-const LINE_CAP: usize = 1024 * 1024;
+pub(crate) const LINE_CAP: usize = 1024 * 1024;
 const STDERR_CAP: usize = 64 * 1024;
 const STDERR_SHOWN: usize = 2000;
 pub(crate) const MAX_MODELS: usize = 500;
@@ -856,22 +856,37 @@ impl Parser {
     }
 }
 
-/// Splits a byte stream into lines, dropping lines longer than `LINE_CAP`.
-#[derive(Default)]
+/// Splits a byte stream into lines, dropping lines longer than `cap`.
 pub struct LineSplitter {
+    cap: usize,
     buf: Vec<u8>,
     skipping: bool,
     dropped: bool,
 }
 
+impl Default for LineSplitter {
+    fn default() -> Self {
+        Self::with_cap(LINE_CAP)
+    }
+}
+
 impl LineSplitter {
+    pub fn with_cap(cap: usize) -> Self {
+        Self {
+            cap,
+            buf: Vec::new(),
+            skipping: false,
+            dropped: false,
+        }
+    }
+
     pub fn push(&mut self, bytes: &[u8]) -> Vec<String> {
         let mut lines = Vec::new();
         for part in bytes.split_inclusive(|b| *b == b'\n') {
             let ends = part.last() == Some(&b'\n');
             if !self.skipping {
                 self.buf.extend_from_slice(part);
-                if self.buf.len() > LINE_CAP + 1 {
+                if self.buf.len() > self.cap + 1 {
                     self.buf.clear();
                     self.dropped = true;
                     self.skipping = !ends;
