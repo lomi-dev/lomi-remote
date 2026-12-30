@@ -2022,6 +2022,30 @@ PRAGMA user_version=6;",
         }
         outcome
     }
+    /// The Host key was already replaced by a revoked record although no revoke was pending here
+    /// (the key format was retired by an update). Forget the old cloud authorization, so a new
+    /// sign-in can start; workspaces stay as they are.
+    pub fn settle_revoked_authorization(
+        &mut self,
+        expected_generation: u64,
+    ) -> Result<AuthorizationState> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut state = checked_authorization_generation(&tx, expected_generation)?;
+        if state.pending_cloud_revoke {
+            return Err(StoreError::Fenced);
+        }
+        state.locked = true;
+        save_authorization_state(&tx, state)?;
+        save_cloud_history(&tx, false)?;
+        tx.execute(
+            "DELETE FROM metadata WHERE key IN ('authorization_verified_generation',?1,?2)",
+            params![AUTHORIZATION_REJECTION_KEY, HOST_SELF_RETIREMENT_KEY],
+        )?;
+        tx.commit()?;
+        Ok(state)
+    }
     /// Trusted verified-login completion only; never restores workspace consent.
     pub fn enable_authorization(&mut self, expected_generation: u64) -> Result<AuthorizationState> {
         let outcome = (|| {

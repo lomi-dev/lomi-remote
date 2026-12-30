@@ -410,12 +410,17 @@ impl<'a, S: SecretStorage + ?Sized> HostAuth<'a, S> {
             StorageState::Locked => return Err(Error::Storage(secrets::Error::Locked)),
             StorageState::Unavailable => return Err(Error::Storage(secrets::Error::Unavailable)),
         }
-        let record = storage
-            .load()
-            .map_err(Error::Storage)?
-            .map(|bundle| decode(&bundle, &config))
-            .transpose()?;
-        if record.as_ref().is_some_and(|r| now < r.observed_at) {
+        let bundle = storage.load().map_err(Error::Storage)?;
+        let retired = bundle.as_ref().and_then(|b| retired_format(b, &config));
+        let record = match &retired {
+            Some(_) => None,
+            None => bundle.map(|b| decode(&b, &config)).transpose()?,
+        };
+        let observed_at = match &retired {
+            Some(r) => Some(r.observed_at),
+            None => record.as_ref().map(|r| r.observed_at),
+        };
+        if observed_at.is_some_and(|at| now < at) {
             return Err(Error::ClockRollback);
         }
         let mut auth = Self {
@@ -430,6 +435,9 @@ impl<'a, S: SecretStorage + ?Sized> HostAuth<'a, S> {
                 std::time::Instant::now(),
             )),
         };
+        if let Some(retired) = retired {
+            auth.commit(auth.fresh_record(retired.account, retired.lifecycle)?)?;
+        }
         if let Some(mut legacy) = auth.record.as_ref().filter(|r| r.version < 3).cloned() {
             // decode validated all old proof/intent/key material before migration.
             // V1 has no cadence reservation, so wait a full interval from open.
@@ -532,21 +540,25 @@ impl<'a, S: SecretStorage + ?Sized> HostAuth<'a, S> {
         if self.storage.load().map_err(Error::Storage)?.is_some() {
             return Err(Error::InvalidState);
         }
+        self.commit(self.fresh_record(None, State::PendingInit {})?)
+    }
+    /// A record with a new key pair, still pinned to `account` when it is known.
+    fn fresh_record(&self, account: Option<AccountId>, lifecycle: State) -> Result<Record> {
         let pending = crypto(PendingHostIdentity::generate(
             self.config.host.to_bytes(),
             1,
         ))?;
         let commitment = crypto(pending.signed_commitment())?;
         let pin = crypto(commitment.descriptor.commitment())?;
-        self.commit(Record {
+        Ok(Record {
             version: 3,
             observed_at: self.observed.get(),
             config: self.config.clone(),
             seed: Seed(crypto(pending.export_secret_seed_blob())?),
             commitment,
             pin,
-            account_pin: Some(AccountPin { account: None }),
-            lifecycle: State::PendingInit {},
+            account_pin: Some(AccountPin { account }),
+            lifecycle,
         })
     }
     pub fn init_request(&self) -> Result<EnrollmentInitiateParams> {
@@ -1917,6 +1929,60 @@ fn encode(r: &Record) -> Result<SecretBundle> {
     serde_json::to_writer(&mut out, r).map_err(|_| Error::InvalidBundle)?;
     SecretBundle::new(std::mem::take(&mut *out.0)).map_err(Error::Storage)
 }
+struct Retired {
+    observed_at: u64,
+    account: Option<AccountId>,
+    lifecycle: State,
+}
+/// A record written by Host 0.4.2 or older: its Ed25519-only keys (seed tag 1) cannot be used
+/// any more, and the service deleted every Host that had them. The Host keeps its account and
+/// asks for a new sign-in, exactly as after an acknowledged revocation.
+fn retired_format(b: &SecretBundle, config: &Config) -> Option<Retired> {
+    #[derive(Deserialize)]
+    struct Old {
+        observed_at: u64,
+        config: Config,
+        seed: Seed,
+        account_pin: Option<AccountPin>,
+        lifecycle: OldState,
+    }
+    #[derive(Deserialize)]
+    struct OldState {
+        account: Option<AccountId>,
+        approval: Option<OldApproval>,
+        epoch: Option<u64>,
+        acknowledged_epoch: Option<u64>,
+    }
+    #[derive(Deserialize)]
+    struct OldApproval {
+        account: AccountId,
+    }
+    if b.expose().len() > MAX_BUNDLE_BYTES {
+        return None;
+    }
+    let old: Old = serde_json::from_slice(b.expose()).ok()?;
+    if old.seed.0[0] != 1 || &old.config != config {
+        return None;
+    }
+    let state = old.lifecycle;
+    let account = state
+        .account
+        .or(state.approval.map(|a| a.account))
+        .or(old.account_pin.and_then(|pin| pin.account));
+    let epoch = state.acknowledged_epoch.or(state.epoch).unwrap_or(1).max(1);
+    Some(Retired {
+        observed_at: old.observed_at,
+        account,
+        lifecycle: match account {
+            Some(account) => State::Revoked {
+                account,
+                prior_epoch: epoch,
+                acknowledged_epoch: epoch,
+            },
+            None => State::PendingInit {},
+        },
+    })
+}
 fn decode(b: &SecretBundle, config: &Config) -> Result<Record> {
     if b.expose().is_empty() || b.expose().len() > MAX_BUNDLE_BYTES {
         return Err(Error::InvalidBundle);
@@ -2032,6 +2098,53 @@ mod self_retirement_tests {
         };
         let bytes = encode(&record).unwrap().expose().to_vec();
         MemoryStorage(Rc::new(RefCell::new(Some(bytes))))
+    }
+
+    /// `ready-record-0.4.2.json` was written by the v0.4.2 code with throwaway test keys.
+    #[test]
+    fn a_record_of_the_retired_key_format_asks_for_a_new_sign_in() {
+        let config = test_config();
+        let old = include_bytes!("../testdata/ready-record-0.4.2.json").to_vec();
+        let mut storage = MemoryStorage(Rc::new(RefCell::new(Some(old.clone()))));
+        let auth = HostAuth::open(&mut storage, config.clone(), NOW + 5).unwrap();
+        assert_eq!(auth.status(), Status::Revoked);
+        assert_eq!(
+            auth.revocation_acknowledgement().unwrap().host_access_epoch,
+            DecimalU64(2)
+        );
+        drop(auth);
+        let replaced = storage.0.borrow().clone();
+
+        // The replacement is durable: a second open keeps the new key.
+        let mut auth = HostAuth::open(&mut storage, config.clone(), NOW + 6).unwrap();
+        assert_eq!(auth.status(), Status::Revoked);
+        let pin = auth
+            .current()
+            .unwrap()
+            .account_pin
+            .as_ref()
+            .unwrap()
+            .account;
+        assert_eq!(pin, Some(AccountId::try_from(ACCOUNT.to_owned()).unwrap()));
+        auth.restart_after_revocation(NOW + 7).unwrap();
+        assert_eq!(auth.status(), Status::PendingInit);
+        auth.init_request().unwrap();
+        drop(auth);
+        assert_ne!(replaced.as_ref(), Some(&old));
+
+        // Another Host's old record, a clock rollback and a damaged current record still fail.
+        let text = String::from_utf8(old.clone()).unwrap();
+        let foreign = text.replace(HOST, "99999999-9999-4999-8999-999999999999");
+        let damaged = text.replacen("\"seed\":[1,", "\"seed\":[2,", 1);
+        for (bytes, now) in [
+            (foreign.into_bytes(), NOW + 5),
+            (old, NOW - 1),
+            (damaged.into_bytes(), NOW + 5),
+        ] {
+            let mut storage = MemoryStorage(Rc::new(RefCell::new(Some(bytes.clone()))));
+            assert!(HostAuth::open(&mut storage, config.clone(), now).is_err());
+            assert_eq!(storage.0.borrow().as_ref(), Some(&bytes));
+        }
     }
 
     #[test]

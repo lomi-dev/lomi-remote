@@ -1257,6 +1257,21 @@ impl SharedOwner {
         .map(AuthorizationSuspendWrite)
     }
 
+    pub(super) fn begin_settle_revoked_authorization<'d, 'o>(
+        &'d self,
+        operation: &'o Operation<'o>,
+        generation: u64,
+    ) -> Result<AuthorizationSuspendWrite<'d, 'o>, Error> {
+        self.begin_classified_store_turn(
+            operation,
+            WriterClass::Remote,
+            Intent::Mutation,
+            move |store| store.settle_revoked_authorization(generation),
+            expected_auth_generation,
+        )
+        .map(AuthorizationSuspendWrite)
+    }
+
     pub(super) fn begin_local_logout<'d, 'o>(
         &'d self,
         operation: &'o Operation<'o>,
@@ -6320,12 +6335,14 @@ mod worker_ready_retry_tests {
         }
     }
 
-    /// Runs the real auth worker loop with a Ready auth, injects one `StoreFailure` after the gate
-    /// opened and returns the loop's event log once the gate is open again. The first
-    /// `failing_reopens` re-opens of the provider fail like an unreadable store.
-    fn recovery_loop_events(failing_reopens: usize) -> Vec<String> {
-        use super::super::auth::start_with_hooks;
-        use std::sync::atomic::{AtomicUsize, Ordering};
+    /// A Host signed in with a Ready auth, before its auth worker starts.
+    fn ready_loop_host() -> (
+        TestDirectory,
+        Arc<super::super::platform::OwnerEndpoint>,
+        Arc<SharedOwner>,
+        Arc<Mutex<Option<Vec<u8>>>>,
+        lomi_remote_protocol::HostId,
+    ) {
         let directory = TestDirectory::new();
         let now = wall_now();
         let mut store =
@@ -6392,10 +6409,19 @@ mod worker_ready_retry_tests {
             )
             .unwrap(),
         );
+        (directory, endpoint, owner, data, identity.host_id)
+    }
+
+    /// Runs the real auth worker loop with a Ready auth, injects one `StoreFailure` after the gate
+    /// opened and returns the loop's event log once the gate is open again. The first
+    /// `failing_reopens` re-opens of the provider fail like an unreadable store.
+    fn recovery_loop_events(failing_reopens: usize) -> Vec<String> {
+        use super::super::auth::start_with_hooks;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (_directory, endpoint, owner, data, host_id) = ready_loop_host();
         let opens = Arc::new(AtomicUsize::new(0));
         let rotations = Arc::new(AtomicUsize::new(0));
         let (provider_opens, provider_data) = (opens.clone(), data.clone());
-        let host_id = identity.host_id;
         let rotation_count = rotations.clone();
         let hooks = Arc::new(super::super::auth::LoopHooks {
             provider: Box::new(move || {
@@ -6482,6 +6508,75 @@ mod worker_ready_retry_tests {
             ],
             "{events:?}"
         );
+    }
+
+    /// Update from Host 0.4.2: its key format is gone, so the Host must ask for a new sign-in
+    /// (Locked) and start it with a new key, instead of staying Unavailable for good.
+    #[test]
+    fn auth_loop_turns_a_key_of_a_retired_format_into_a_new_sign_in() {
+        use super::super::auth::start_with_hooks;
+        use lomi_remote_protocol::ipc::{LocalAuthPhase, LocalCall, LocalLoginStart, LocalResult};
+        use std::sync::atomic::Ordering;
+        let (_directory, endpoint, owner, data, _) = ready_loop_host();
+        let stored = |data: &Mutex<Option<Vec<u8>>>| -> serde_json::Value {
+            serde_json::from_slice(data.lock().unwrap().as_ref().unwrap()).unwrap()
+        };
+        let mut old = stored(&data);
+        old["seed"][0] = 1.into();
+        *data.lock().unwrap() = Some(serde_json::to_vec(&old).unwrap());
+        let cancelled = AtomicBool::new(false);
+        let operation = Operation::new(Instant::now() + Duration::from_secs(30), &cancelled);
+        // A real sign-in records this before its first exchange.
+        let generation = owner
+            .auth_history(&operation)
+            .unwrap()
+            .authorization
+            .generation;
+        owner
+            .begin_mark_cloud_authorization_possible(&operation, generation)
+            .unwrap()
+            .try_commit()
+            .unwrap();
+
+        let provider_data = data.clone();
+        let hooks = Arc::new(super::super::auth::LoopHooks {
+            provider: Box::new(move || Ok(Box::new(MemoryStorage(provider_data.clone())))),
+            ready_http: Arc::new(|_| panic!("the old credentials must not be used")),
+            fail_once: AtomicBool::new(false),
+            events: Mutex::new(Vec::new()),
+        });
+        let stopping = Arc::new(AtomicBool::new(false));
+        let (handle, worker) = start_with_hooks(endpoint, owner.clone(), stopping.clone(), hooks);
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < deadline, "never reached: {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait("Locked", &|| {
+            matches!(handle.dispatch(&operation, LocalCall::LoginStatus {}),
+                Ok(LocalResult::LoginStatus(status)) if status.phase == LocalAuthPhase::Locked)
+        });
+        assert!(handle.gate_closed());
+        assert_eq!(
+            owner.auth_history(&operation).unwrap().cloud_may_exist,
+            Some(false)
+        );
+        handle
+            .dispatch(
+                &operation,
+                LocalCall::LoginStart(LocalLoginStart {
+                    operation_id: OperationId::from_bytes([77; 16]).unwrap(),
+                }),
+            )
+            .unwrap();
+        wait("a new enrollment", &|| {
+            stored(&data)["lifecycle"]["state"] == "PendingInit"
+        });
+        assert_eq!(stored(&data)["seed"][0], 2);
+        stopping.store(true, Ordering::Release);
+        worker.join().unwrap();
     }
 
     fn drive<S: SecretStorage + ?Sized>(

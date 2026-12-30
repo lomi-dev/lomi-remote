@@ -2504,6 +2504,18 @@ fn qualify_cloud_history(runtime: Runtime<'_>, status: Status) -> Result<(), Ste
         Status::ExchangePrepared | Status::Unconfirmed | Status::Ready | Status::Rotating => {
             mark_cloud_possible(runtime, history.authorization.generation)
         }
+        // `HostAuth::open` replaced a key of a retired format; the store still names the old one.
+        Status::Revoked
+            if history.cloud_may_exist != Some(false)
+                && !history.authorization.pending_cloud_revoke =>
+        {
+            let mut turn = runtime.owner.begin_settle_revoked_authorization(
+                runtime.operation,
+                history.authorization.generation,
+            )?;
+            commit_worker_turn!(turn, runtime)?;
+            Ok(())
+        }
         Status::Revoked => Ok(()),
         _ if history.cloud_may_exist == Some(false) => Ok(()),
         _ => Err(StepError::Rejected),
