@@ -671,6 +671,8 @@ fn execute_process_captured(
     let mut command = Command::new(program);
     command
         .args(["--no-pager", "--git-dir=.git", "--work-tree=."])
+        // Background maintenance outlives Git and would look like an abandoned process.
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .env_clear()
         .envs(&environment.0)
