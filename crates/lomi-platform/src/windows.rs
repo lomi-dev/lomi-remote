@@ -862,7 +862,8 @@ impl Listener {
         if unsafe { ConnectNamedPipe(pipe.0, &mut overlap.state) } == 0 {
             match unsafe { GetLastError() } {
                 ERROR_IO_PENDING => {}
-                ERROR_PIPE_CONNECTED => {
+                // NO_DATA: the client connected and left already; accept() drops it.
+                ERROR_PIPE_CONNECTED | ERROR_NO_DATA => {
                     connected = true;
                     unsafe {
                         SetEvent(overlap.state.hEvent);
@@ -1056,6 +1057,8 @@ impl OwnerEndpoint {
         }
         // Install the next instance even when this peer disconnected early.
         // A failed connect/identity check cannot leave a permanently ready slot.
+        // From there on a failure is this peer's alone (gone, or elevated and
+        // unreadable): PermissionDenied, since the Host stops on other errors.
         let next = Listener::new(&self.name, &self.lock.profile.sid, false)?;
         let mut old = guard.replace(next).ok_or(Error::InvalidEndpoint)?;
         let mut completed = 0;
@@ -1063,10 +1066,11 @@ impl OwnerEndpoint {
         if !old.connected
             && unsafe { GetOverlappedResult(old.pipe.0, &ov.state, &mut completed, 0) } == 0
         {
-            return Err(io::Error::last_os_error().into());
+            return Err(Error::PermissionDenied);
         }
         old.overlap.take();
-        let (process, _) = peer_process(old.pipe.0, false, &self.lock.profile.sid)?;
+        let (process, _) = peer_process(old.pipe.0, false, &self.lock.profile.sid)
+            .map_err(|_| Error::PermissionDenied)?;
         self.active.fetch_add(1, Ordering::AcqRel);
         Ok(Some(PipeStream {
             pipe: old.pipe.clone(),
@@ -1953,5 +1957,56 @@ impl LocalClient {
         } else {
             Err(Error::InvalidFrame)
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set_process_dacl(sddl: &str) {
+        let sd = Security::new(sddl).unwrap();
+        check(unsafe {
+            SetKernelObjectSecurity(
+                GetCurrentProcess(),
+                DACL_SECURITY_INFORMATION,
+                sd.attributes.lpSecurityDescriptor,
+            )
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_peer_the_host_may_not_open_is_refused_and_the_next_one_accepted() {
+        let directory = tempfile::tempdir().unwrap();
+        // The profile path must be canonical; TEMP can differ from it in case.
+        let root = directory.path().canonicalize().unwrap();
+        let bytes = || Uuid::new_v4().into_bytes();
+        let endpoint = OwnerEndpoint::bind(
+            OwnerLock::acquire(&root.join("profile")).unwrap(),
+            LocalDiscovery {
+                version: LocalIpcVersion::CURRENT,
+                profile_id: IpcProfileId::from_bytes(bytes()).unwrap(),
+                host_id: HostId::from_bytes(bytes()).unwrap(),
+                runtime_id: RuntimeId::from_bytes(bytes()).unwrap(),
+                build_id: "accept-tests".to_owned(),
+            },
+        )
+        .unwrap();
+        let connect = || {
+            let client = File::options().read(true).write(true).open(&endpoint.name);
+            assert!(endpoint.wait(Duration::from_secs(5)).unwrap());
+            client.unwrap()
+        };
+
+        // An empty DACL denies OpenProcess, as an elevated client's process does.
+        // (Not in a shell with SeDebugPrivilege enabled, which skips the DACL.)
+        set_process_dacl("D:P");
+        let _refused = connect();
+        let refused = endpoint.accept();
+        set_process_dacl(&format!("D:P(A;;GA;;;{})", current_sid().unwrap()));
+        assert!(matches!(refused, Err(Error::PermissionDenied)));
+
+        let _accepted = connect();
+        assert!(endpoint.accept().unwrap().is_some());
     }
 }
