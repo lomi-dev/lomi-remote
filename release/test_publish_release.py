@@ -188,6 +188,8 @@ class AssembleTests(PublisherFixture):
         signed = trust.loads(raw)["signed"]["targets"]
         for name in (trust.HOST_MANIFEST, trust.HOST_MANIFEST + ".pqsig"):
             self.assertEqual(signed[name]["hashes"]["sha256"], digest((self.output / name).read_bytes()))
+        # The gateway serves only listed paths, and TUF clients ask for targets/<name>.
+        self.assertLessEqual({"targets/" + name for name in signed}, index["files"].keys())
 
     def test_missing_pq_key_blocks_release(self):
         with mock.patch.dict(os.environ):
@@ -401,6 +403,16 @@ class RefreshTests(PublisherFixture):
                     sign.assert_not_called()
                     publish_index.assert_not_called()
                 self.assertFalse(any(refreshed_output.iterdir()))
+
+    def test_refresh_moves_a_release_manifest_listed_outside_targets(self):
+        name = trust.HOST_MANIFEST + ".pqsig"
+        broken = json.loads(json.dumps(self.index))
+        broken["files"][name] = broken["files"].pop("targets/" + name)
+        with mock.patch.object(publish_release, "previous_index", return_value=(broken, "release-index.json")), \
+                mock.patch.object(publish_release, "gh_download", side_effect=self.mock_downloads()):
+            refreshed = publish_release.refresh(TAG, self.base / "moved", self.private, self.public)
+        self.assertNotIn(name, refreshed["files"])
+        self.assertEqual(refreshed["files"]["targets/" + name], self.index["files"]["targets/" + name])
 
     def test_refresh_does_not_read_optional_detached_index_signature(self):
         calls = []

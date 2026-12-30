@@ -264,7 +264,7 @@ def assemble(bundles: Path, output: Path, tag: str, revision: str, key_dir: Path
     with tempfile.TemporaryDirectory(prefix="lomi-pq-manifest-") as scratch:
         manifest_path, signature_path = trust.write_host_manifest(Path(scratch), tag[1:], host_artifacts)
         for source in (manifest_path, signature_path):
-            record = copy(source, source.name)
+            record = copy(source, "targets/" + source.name)
             targets[source.name] = {"length": record["size"], "hashes": {"sha256": record["sha256"]}}
     version = int(time.time())
     save_chain(output, files, metadata_chain(targets, root, key_dir, version))
@@ -314,6 +314,10 @@ def refresh(tag: str, output: Path, key_dir: Path, public_dir: Path, state: dict
         signed = trust.verify_metadata(document, root["signed"], "targets")
         version = max(int(time.time()), signed["version"] + 1)
         files = dict(index["files"])
+        # 0.4.3 listed the release manifest outside targets/, where no client asks for it.
+        for name in (trust.HOST_MANIFEST, trust.HOST_MANIFEST + ".pqsig"):
+            if name in files:
+                files["targets/" + name] = files.pop(name)
         save_chain(output, files, metadata_chain(signed["targets"], root, key_dir, version))
         return write_index(output, files, index["platforms"], tag, config, key_dir)
 
