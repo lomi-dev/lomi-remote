@@ -216,6 +216,15 @@ pub async fn inspect_target(
             );
         }
     };
+    // The native report needs a Unix pseudo-terminal.
+    if process.cli == TitleCli::Agy && !cfg!(unix) {
+        return empty_entry(
+            target,
+            UsageStatus::Unsupported,
+            unsupported_message(process.cli),
+            Some(process.cli.id().to_owned()),
+        );
+    }
     if process.cli == TitleCli::Agy {
         return inspect_agy_target(targets, state, target, paths, force).await;
     }
@@ -1341,7 +1350,7 @@ fn read_claude_keychain_via_security(
 /// Runs `command` with stdin and stderr closed and reads at most `limit + 1` bytes of its stdout
 /// while it runs, so output above the pipe buffer cannot stall the child (audit D3-14). `None`:
 /// it did not start, did not end within `deadline` (it is killed), or printed invalid UTF-8.
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(all(test, unix), target_os = "macos"))]
 fn run_capturing_stdout(
     mut command: std::process::Command,
     limit: usize,

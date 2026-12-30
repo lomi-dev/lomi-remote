@@ -1,9 +1,11 @@
 //! Identifies CLI agents in a process group and reads the account environment of a
 //! running (or Lomi-spawned) CLI, without reading credentials.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use crate::catalog::CATALOG;
 pub use crate::catalog::TitleCli;
 use serde::{Deserialize, Serialize};
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use std::borrow::Cow;
 #[cfg(target_os = "linux")]
 use std::fs;
 #[cfg(target_os = "linux")]
@@ -21,24 +23,21 @@ pub struct TitleProcess {
     pub pid: u32,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn identify(executable: &Path, argv: &[&[u8]]) -> Option<TitleCli> {
-    use std::os::unix::ffi::OsStrExt;
-    match executable.file_name()?.to_str()? {
+    match program_name(executable)?.as_ref() {
         "node" | "nodejs" | "bun" => {
             // Only match the name the process was started with (or gave itself) or the
             // first script passed to Node/Bun. Never search prompt text, later arguments,
             // or shell command contents.
-            let invoked = Path::new(std::ffi::OsStr::from_bytes(argv.first()?));
-            if let Some(cli) = invoked
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(identify_name)
+            let invoked = os_string_from_bytes(argv.first()?);
+            if let Some(cli) =
+                program_name(Path::new(&invoked)).and_then(|name| identify_name(&name))
             {
                 return Some(cli);
             }
             let script = node_script(argv.get(1..)?, executable.file_name()?)?;
-            identify_script(Path::new(std::ffi::OsStr::from_bytes(script.script)))
+            identify_script(Path::new(&os_string_from_bytes(script.script)))
         }
         name if python_runtime(name) => identify_python(argv),
         // Some installers name the binary by its version or platform.
@@ -58,7 +57,18 @@ pub fn identify(executable: &Path, argv: &[&[u8]]) -> Option<TitleCli> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn program_name(path: &Path) -> Option<Cow<'_, str>> {
+    let name = path.file_name()?.to_str()?;
+    if !cfg!(windows) {
+        return Some(name.into());
+    }
+    // Windows file names ignore case, and programs carry an `.exe` suffix.
+    let name = name.to_ascii_lowercase();
+    Some(name.strip_suffix(".exe").unwrap_or(&name).to_owned().into())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn identify_name(name: &str) -> Option<TitleCli> {
     CATALOG
         .iter()
@@ -66,17 +76,14 @@ pub fn identify_name(name: &str) -> Option<TitleCli> {
         .map(|entry| entry.cli)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn identify_script(script: &Path) -> Option<TitleCli> {
     // Installed console entrypoints may be passed through a runtime unchanged.
     if script
         .parent()
         .and_then(Path::file_name)
         .is_some_and(|name| name == "bin" || name == ".bin")
-        && let Some(cli) = script
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(identify_name)
+        && let Some(cli) = program_name(script).and_then(|name| identify_name(&name))
     {
         return Some(cli);
     }
@@ -92,7 +99,7 @@ pub fn identify_script(script: &Path) -> Option<TitleCli> {
         .map(|entry| entry.cli)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn python_runtime(name: &str) -> bool {
     let normalized = name.to_ascii_lowercase();
     let name = normalized.as_str();
@@ -105,28 +112,26 @@ pub fn python_runtime(name: &str) -> bool {
         })
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn needs_arguments(executable: &Path) -> bool {
-    executable
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| matches!(name, "node" | "nodejs" | "bun") || python_runtime(name))
+    program_name(executable).is_some_and(|name| {
+        matches!(name.as_ref(), "node" | "nodejs" | "bun") || python_runtime(&name)
+    })
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn identify_python(argv: &[&[u8]]) -> Option<TitleCli> {
     python_invocation(argv).map(|invocation| invocation.cli)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub struct PythonInvocation<'a> {
     cli: TitleCli,
     arguments: &'a [&'a [u8]],
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn python_invocation<'a>(argv: &'a [&'a [u8]]) -> Option<PythonInvocation<'a>> {
-    use std::os::unix::ffi::OsStrExt;
     let mut index = 1;
     while let Some(arg) = argv.get(index).copied() {
         match arg {
@@ -152,7 +157,7 @@ pub fn python_invocation<'a>(argv: &'a [&'a [u8]]) -> Option<PythonInvocation<'a
             }
             b"--" => {
                 let script = argv.get(index + 1).copied()?;
-                let cli = identify_script(Path::new(std::ffi::OsStr::from_bytes(script)))?;
+                let cli = identify_script(Path::new(&os_string_from_bytes(script)))?;
                 return Some(PythonInvocation {
                     cli,
                     arguments: &argv[index + 2..],
@@ -160,7 +165,7 @@ pub fn python_invocation<'a>(argv: &'a [&'a [u8]]) -> Option<PythonInvocation<'a
             }
             _ if arg.starts_with(b"-") => return None,
             _ => {
-                let cli = identify_script(Path::new(std::ffi::OsStr::from_bytes(arg)))?;
+                let cli = identify_script(Path::new(&os_string_from_bytes(arg)))?;
                 return Some(PythonInvocation {
                     cli,
                     arguments: &argv[index + 1..],
@@ -171,18 +176,18 @@ pub fn python_invocation<'a>(argv: &'a [&'a [u8]]) -> Option<PythonInvocation<'a
     None
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub struct NodeInvocation<'a> {
     script: &'a [u8],
     arguments: &'a [&'a [u8]],
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn node_script<'a>(
     args: &'a [&'a [u8]],
     runtime: &std::ffi::OsStr,
 ) -> Option<NodeInvocation<'a>> {
-    let is_bun = runtime == "bun";
+    let is_bun = program_name(Path::new(runtime)).is_some_and(|name| name == "bun");
     let mut index = usize::from(is_bun && args.first().is_some_and(|arg| *arg == b"run"));
     while let Some(arg) = args.get(index).copied() {
         if arg == b"--" {
@@ -285,6 +290,321 @@ pub fn process_in_group(group: u32) -> Option<TitleProcess> {
 #[cfg(target_os = "macos")]
 pub fn process_in_group(group: u32) -> Option<TitleProcess> {
     macos_process::process_in_group(group)
+}
+
+/// The first CLI at or below `root`, breadth-first: Windows has no foreground process group.
+#[cfg(windows)]
+pub fn process_in_tree(root: u32) -> Option<TitleProcess> {
+    windows_process::process_in_tree(root)
+}
+
+#[cfg(windows)]
+mod windows_process {
+    use super::{LIMIT, TitleProcess, identify, needs_arguments, parse_environment_block};
+    use std::{
+        collections::{HashSet, VecDeque},
+        ffi::{OsString, c_void},
+        mem::{MaybeUninit, size_of},
+        os::windows::{
+            ffi::OsStringExt,
+            io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        },
+        path::PathBuf,
+        ptr::null_mut,
+    };
+    use windows_sys::{
+        Wdk::System::Threading::{
+            NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
+        },
+        Win32::{
+            Foundation::{FILETIME, INVALID_HANDLE_VALUE, LocalFree, UNICODE_STRING},
+            System::{
+                Diagnostics::{
+                    Debug::ReadProcessMemory,
+                    ToolHelp::{
+                        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+                        TH32CS_SNAPPROCESS,
+                    },
+                },
+                Memory::{MEMORY_BASIC_INFORMATION, VirtualQueryEx},
+                Threading::{
+                    GetProcessTimes, OpenProcess, PEB, PROCESS_ACCESS_RIGHTS,
+                    PROCESS_BASIC_INFORMATION, PROCESS_QUERY_INFORMATION,
+                    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, QueryFullProcessImageNameW,
+                    RTL_USER_PROCESS_PARAMETERS,
+                },
+            },
+            UI::Shell::CommandLineToArgvW,
+        },
+    };
+
+    // `Environment` follows `CommandLine`, the last field windows-sys declares.
+    const ENVIRONMENT_OFFSET: usize = size_of::<RTL_USER_PROCESS_PARAMETERS>();
+    #[cfg(target_pointer_width = "64")]
+    const _: () = assert!(ENVIRONMENT_OFFSET == 0x80);
+
+    fn open(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> Option<OwnedHandle> {
+        let handle = unsafe { OpenProcess(access, 0, pid) };
+        (!handle.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(handle) })
+    }
+
+    fn created(process: &OwnedHandle) -> Option<u64> {
+        let mut created = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        let ok = unsafe {
+            GetProcessTimes(
+                process.as_raw_handle(),
+                &mut created,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        (ok != 0)
+            .then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+
+    fn image_path(process: &OwnedHandle) -> Option<PathBuf> {
+        let mut path = vec![0u16; 32768];
+        let mut length = path.len() as u32;
+        let ok = unsafe {
+            QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut length)
+        };
+        (ok != 0).then(|| OsString::from_wide(&path[..length as usize]).into())
+    }
+
+    pub fn process_path(pid: u32) -> Option<PathBuf> {
+        image_path(&open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?)
+    }
+
+    /// (pid, parent pid) of every process.
+    fn snapshot() -> Option<Vec<(u32, u32)>> {
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut processes = Vec::new();
+        let mut found = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
+        while found != 0 {
+            processes.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            found = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
+        }
+        Some(processes)
+    }
+
+    pub fn process_in_tree(root: u32) -> Option<TitleProcess> {
+        let processes = snapshot()?;
+        let mut pending = VecDeque::from([(root, 0)]);
+        let mut visited = HashSet::new();
+        while visited.len() < 64 {
+            let (pid, parent_created) = pending.pop_front()?;
+            if !visited.insert(pid) {
+                continue;
+            }
+            let Some(process) = open(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
+                continue;
+            };
+            // Parent ids outlive their process, so an older "child" belongs to a reused pid.
+            let Some(created) = created(&process).filter(|created| *created >= parent_created)
+            else {
+                continue;
+            };
+            if let Some(executable) = image_path(&process) {
+                let arguments = needs_arguments(&executable)
+                    .then(|| arguments(&process))
+                    .flatten()
+                    .unwrap_or_default();
+                let argv = arguments.iter().map(Vec::as_slice).collect::<Vec<_>>();
+                if let Some(cli) = identify(&executable, &argv) {
+                    return Some(TitleProcess { cli, pid });
+                }
+            }
+            pending.extend(
+                processes
+                    .iter()
+                    .filter(|(_, parent)| *parent == pid)
+                    .map(|(child, _)| (*child, created)),
+            );
+        }
+        None
+    }
+
+    pub fn process_arguments(pid: u32) -> Option<Vec<Vec<u8>>> {
+        arguments(&open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?)
+    }
+
+    fn arguments(process: &OwnedHandle) -> Option<Vec<Vec<u8>>> {
+        let mut size = 0u32;
+        // The sizing call reports a failure status; only the size matters.
+        unsafe {
+            NtQueryInformationProcess(
+                process.as_raw_handle(),
+                ProcessCommandLineInformation,
+                null_mut(),
+                0,
+                &mut size,
+            )
+        };
+        let header = size_of::<UNICODE_STRING>();
+        if (size as usize) < header || u64::from(size) > LIMIT {
+            return None;
+        }
+        // u64 elements keep the leading UNICODE_STRING aligned.
+        let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+        let status = unsafe {
+            NtQueryInformationProcess(
+                process.as_raw_handle(),
+                ProcessCommandLineInformation,
+                buffer.as_mut_ptr().cast(),
+                size,
+                &mut size,
+            )
+        };
+        if status < 0 {
+            return None;
+        }
+        let length = usize::from(unsafe { buffer.as_ptr().cast::<UNICODE_STRING>().read() }.Length);
+        let bytes =
+            unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), buffer.len() * 8) };
+        let mut line = bytes
+            .get(header..header + length)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|unit| u16::from_ne_bytes(*unit))
+            .collect::<Vec<_>>();
+        // CommandLineToArgvW answers an empty line with the caller's own executable.
+        if line.is_empty() {
+            return None;
+        }
+        line.push(0);
+        let mut count = 0i32;
+        let argv = unsafe { CommandLineToArgvW(line.as_ptr(), &mut count) };
+        if argv.is_null() {
+            return None;
+        }
+        let arguments = unsafe { std::slice::from_raw_parts(argv, count.max(0) as usize) }
+            .iter()
+            .map(|&argument| {
+                let mut length = 0;
+                while unsafe { *argument.add(length) } != 0 {
+                    length += 1;
+                }
+                let argument = unsafe { std::slice::from_raw_parts(argument, length) };
+                String::from_utf16_lossy(argument).into_bytes()
+            })
+            .collect();
+        unsafe { LocalFree(argv.cast()) };
+        Some(arguments)
+    }
+
+    fn read<T: Copy>(process: &OwnedHandle, address: *const c_void) -> Option<T> {
+        let mut value = MaybeUninit::<T>::uninit();
+        let mut count = 0;
+        let ok = unsafe {
+            ReadProcessMemory(
+                process.as_raw_handle(),
+                address,
+                value.as_mut_ptr().cast(),
+                size_of::<T>(),
+                &mut count,
+            )
+        };
+        // Only used for pointers and PEB, which are valid for any bit pattern.
+        (ok != 0 && count == size_of::<T>()).then(|| unsafe { value.assume_init() })
+    }
+
+    pub fn process_environment(pid: u32) -> Result<Vec<Vec<u8>>, String> {
+        // Another pointer width would need the WOW64 structure layouts.
+        if cfg!(not(target_pointer_width = "64")) {
+            return Err("Reading the CLI environment requires a 64-bit build of Lomi.".into());
+        }
+        environment(pid).ok_or_else(|| "Cannot read the running CLI environment.".into())
+    }
+
+    fn environment(pid: u32) -> Option<Vec<Vec<u8>>> {
+        let process = open(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
+        let mut basic = PROCESS_BASIC_INFORMATION::default();
+        let status = unsafe {
+            NtQueryInformationProcess(
+                process.as_raw_handle(),
+                ProcessBasicInformation,
+                (&raw mut basic).cast(),
+                size_of::<PROCESS_BASIC_INFORMATION>() as u32,
+                null_mut(),
+            )
+        };
+        if status < 0 || basic.PebBaseAddress.is_null() {
+            return None;
+        }
+        let peb: PEB = read(&process, basic.PebBaseAddress.cast())?;
+        if peb.ProcessParameters.is_null() {
+            return None;
+        }
+        let field = peb
+            .ProcessParameters
+            .cast::<u8>()
+            .wrapping_add(ENVIRONMENT_OFFSET);
+        let address = read::<usize>(&process, field.cast())?;
+        let mut region = MEMORY_BASIC_INFORMATION::default();
+        let size = unsafe {
+            VirtualQueryEx(
+                process.as_raw_handle(),
+                address as *const c_void,
+                &mut region,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if address == 0 || size == 0 {
+            return None;
+        }
+        let available = (region.BaseAddress as usize)
+            .checked_add(region.RegionSize)?
+            .checked_sub(address)?
+            .min(LIMIT as usize);
+        let mut block = vec![0u16; available / 2];
+        let mut count = 0;
+        let ok = unsafe {
+            ReadProcessMemory(
+                process.as_raw_handle(),
+                address as *const c_void,
+                block.as_mut_ptr().cast(),
+                block.len() * 2,
+                &mut count,
+            )
+        };
+        if ok == 0 || count != block.len() * 2 {
+            return None;
+        }
+        parse_environment_block(&block)
+    }
+}
+
+/// UTF-8 `NAME=value` entries of a Windows environment block, with upper-cased names
+/// because Windows ignores their case. `None` if the block is cut off.
+#[cfg(any(windows, test))]
+fn parse_environment_block(mut block: &[u16]) -> Option<Vec<Vec<u8>>> {
+    let mut entries = Vec::new();
+    loop {
+        let end = block.iter().position(|unit| *unit == 0)?;
+        if end == 0 {
+            return Some(entries);
+        }
+        let mut entry = String::from_utf16_lossy(&block[..end]).into_bytes();
+        // Hidden per-drive entries such as `=C:=C:\dir` start their name with `=`.
+        if let Some(separator) = entry.iter().skip(1).position(|byte| *byte == b'=') {
+            entry[..=separator].make_ascii_uppercase();
+        }
+        entries.push(entry);
+        block = &block[end + 1..];
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -495,7 +815,7 @@ pub fn parse_process_args(bytes: &[u8]) -> Option<ParsedProcessArgs<'_>> {
     Some(ParsedProcessArgs { argv, environment })
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn environment_value<'a>(entries: &[&'a [u8]], name: &[u8]) -> Option<&'a [u8]> {
     entries
         .iter()
@@ -513,7 +833,7 @@ pub fn environment_path(value: Option<&[u8]>) -> Option<PathBuf> {
     value.map(|value| PathBuf::from(String::from_utf8_lossy(value).into_owned()))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn usage_subprocess_environment(entries: &[&[u8]]) -> Vec<(OsString, OsString)> {
     const ALLOWED: &[&[u8]] = &[
         b"HOME",
@@ -583,7 +903,7 @@ pub struct UsageProcessPaths {
 }
 
 impl UsageProcessPaths {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn from_entries(entries: &[&[u8]]) -> Self {
         let path = |name| environment_path(environment_value(entries, name));
         let string = |name| {
@@ -602,7 +922,12 @@ impl UsageProcessPaths {
         };
         Self {
             subprocess_environment: usage_subprocess_environment(entries),
-            home: path(b"HOME="),
+            // CLIs on Windows use the user profile, whatever a shell calls HOME.
+            home: path(if cfg!(windows) {
+                b"USERPROFILE="
+            } else {
+                b"HOME="
+            }),
             codex_home: path(b"CODEX_HOME="),
             claude_config_dir: path(b"CLAUDE_CONFIG_DIR="),
             claude_secure_storage_config_dir: path(b"CLAUDE_SECURESTORAGE_CONFIG_DIR="),
@@ -610,7 +935,11 @@ impl UsageProcessPaths {
                 .iter()
                 .any(|entry| entry.starts_with(b"CLAUDE_SECURESTORAGE_CONFIG_DIR=")),
             kimi_code_home: path(b"KIMI_CODE_HOME="),
-            user: string(b"USER="),
+            user: string(if cfg!(windows) {
+                b"USERNAME="
+            } else {
+                b"USER="
+            }),
             has_openai_api_key: environment_value(entries, b"OPENAI_API_KEY=").is_some(),
             has_openai_custom_base_url: [
                 b"OPENAI_BASE_URL=".as_slice(),
@@ -721,16 +1050,30 @@ pub fn usage_process_paths(process: TitleProcess) -> Result<UsageProcessPaths, S
     Ok(paths)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(windows)]
+pub fn usage_process_paths(process: TitleProcess) -> Result<UsageProcessPaths, String> {
+    let entries = windows_process::process_environment(process.pid)?;
+    let executable = windows_process::process_path(process.pid)
+        .ok_or("Cannot read the running CLI executable.")?;
+    let arguments = windows_process::process_arguments(process.pid)
+        .ok_or("Cannot read the running CLI arguments.")?;
+    let argv = arguments.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let mut paths =
+        UsageProcessPaths::from_entries(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    paths.executable = Some(executable.clone());
+    paths.has_auth_argument_override =
+        usage_auth_argument_override(process.cli, cli_arguments(process.cli, &executable, &argv)?);
+    paths.is_legacy_kimi_cli = is_legacy_kimi_python(&executable, &argv);
+    Ok(paths)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn is_legacy_kimi_python(executable: &Path, argv: &[&[u8]]) -> bool {
-    executable
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(python_runtime)
+    program_name(executable).is_some_and(|name| python_runtime(&name))
         && identify_python(argv) == Some(TitleCli::Kimi)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn usage_auth_argument_override(cli: TitleCli, arguments: &[&[u8]]) -> bool {
     let arguments = arguments
         .iter()
@@ -804,12 +1147,27 @@ pub fn usage_default_paths(executable: Option<PathBuf>) -> Result<UsageProcessPa
     Ok(paths)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+pub fn usage_default_paths(executable: Option<PathBuf>) -> Result<UsageProcessPaths, String> {
+    let entries = std::env::vars_os()
+        .map(|(name, value)| {
+            let name = name.to_string_lossy().to_ascii_uppercase();
+            format!("{name}={}", value.to_string_lossy()).into_bytes()
+        })
+        .collect::<Vec<_>>();
+    let mut paths =
+        UsageProcessPaths::from_entries(&entries.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    paths.executable = executable;
+    paths.has_auth_argument_override = false;
+    Ok(paths)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub fn usage_default_paths(_executable: Option<PathBuf>) -> Result<UsageProcessPaths, String> {
     Err("Native account usage is currently available on Linux and macOS.".into())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub fn usage_process_paths(_process: TitleProcess) -> Result<UsageProcessPaths, String> {
     Err("Native account usage is currently available on Linux and macOS.".into())
 }
@@ -826,19 +1184,18 @@ pub fn process_environment(pid: u32) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn cli_arguments<'a>(
     cli: TitleCli,
     executable: &Path,
     argv: &'a [&'a [u8]],
 ) -> Result<&'a [&'a [u8]], String> {
-    let executable_name = executable.file_name().and_then(|name| name.to_str());
-    match executable_name {
+    let executable_name = program_name(executable);
+    match executable_name.as_deref() {
         Some("node" | "nodejs" | "bun") => {
             if identify(executable, argv) != Some(cli) {
                 return Err("Cannot safely determine the running CLI argument boundary.".into());
             }
-            use std::os::unix::ffi::OsStrExt;
             let runtime = executable
                 .file_name()
                 .ok_or("Cannot safely determine the running CLI argument boundary.")?;
@@ -848,8 +1205,8 @@ pub fn cli_arguments<'a>(
                 runtime,
             )
             .ok_or("Cannot safely determine the running CLI argument boundary.")?;
-            let script = Path::new(std::ffi::OsStr::from_bytes(invocation.script));
-            if identify_script(script) != Some(cli) {
+            let script = os_string_from_bytes(invocation.script);
+            if identify_script(Path::new(&script)) != Some(cli) {
                 return Err("Cannot safely determine the running CLI argument boundary.".into());
             }
             Ok(invocation.arguments)
@@ -912,5 +1269,72 @@ mod tests {
         // A tool a CLI ships next to itself is not that CLI.
         assert_eq!(at("/Users/a/.pi/agent/bin/rg"), None);
         assert_eq!(at("/Users/a/.codex/packages/standalone/rg"), None);
+    }
+}
+
+#[cfg(test)]
+mod environment_block_tests {
+    use super::parse_environment_block;
+
+    fn parse(block: &str) -> Option<Vec<Vec<u8>>> {
+        parse_environment_block(&block.encode_utf16().collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn splits_entries_and_upper_cases_names() {
+        let entries = parse("=C:=C:\\x\0Path=C:\\Bin\0codex_home=C:\\Zoë\0\0junk").unwrap();
+        assert_eq!(
+            entries,
+            [
+                "=C:=C:\\x".as_bytes(),
+                "PATH=C:\\Bin".as_bytes(),
+                "CODEX_HOME=C:\\Zoë".as_bytes(),
+            ]
+        );
+        assert_eq!(parse("\0"), Some(Vec::new()));
+    }
+
+    #[test]
+    fn rejects_a_block_without_its_terminator() {
+        assert_eq!(parse("A=1\0"), None);
+        assert_eq!(parse("A=1"), None);
+        assert_eq!(parse(""), None);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_child_environment_and_command_line() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "ping -n 5 127.0.0.1"])
+            .env("Lomi_Probe", "yes")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let environment = windows_process::process_environment(child.id());
+        let arguments = windows_process::process_arguments(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(environment.unwrap().contains(&b"LOMI_PROBE=yes".to_vec()));
+        assert!(arguments.unwrap().contains(&b"/C".to_vec()));
+    }
+
+    #[test]
+    fn program_names_ignore_case_and_the_exe_suffix() {
+        assert_eq!(
+            identify(Path::new(r"C:\x\Claude.EXE"), &[]),
+            Some(TitleCli::Claude)
+        );
+        let argv: [&[u8]; 2] = [
+            b"node.exe",
+            br"C:\x\node_modules\@anthropic-ai\claude-code\cli.js",
+        ];
+        assert_eq!(
+            identify(Path::new(r"C:\x\node.exe"), &argv),
+            Some(TitleCli::Claude)
+        );
     }
 }
