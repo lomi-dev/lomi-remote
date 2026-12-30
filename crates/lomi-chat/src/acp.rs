@@ -9,7 +9,7 @@ use crate::{
     attachments,
     cli::{self, Ev},
     session::{Answer, Key, NOT_PENDING, Rx, Wire, line, next_generation},
-    settings::Permissions,
+    settings::{Permissions, valid_effort},
     store::{
         self, Activity, ActivityDiff, ActivityKind, ActivityStatus, Decision, ThreadCommand, Usage,
     },
@@ -19,6 +19,7 @@ use lomi_cli_usage::catalog::{Access, Acp};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -38,8 +39,10 @@ const REASONING_STEP: usize = 256;
 /// Everything one turn needs; the process-wide part is [`Params::key_args`].
 pub struct Params {
     pub cwd: String,
-    /// None for the CLI's own default model.
-    pub model: Option<String>,
+    /// [`cli::DEFAULT_MODEL`] keeps the CLI's own, unless the agent lists a model of that name.
+    pub model: String,
+    /// None for the model's default.
+    pub effort: Option<String>,
     pub permissions: Permissions,
     /// The agent's launch and mode facts.
     pub agent: Acp,
@@ -50,7 +53,7 @@ pub struct Params {
     pub attach_dir: String,
 }
 
-/// Something the session lets the client choose: its mode or its model.
+/// Something the session lets the client choose: its mode, model or effort.
 struct Choice {
     /// Set through `session/set_config_option` with this id instead of the older method.
     config: Option<String>,
@@ -60,8 +63,9 @@ struct Choice {
 }
 
 impl Choice {
-    /// `kind` is `mode` or `model`. Agents report it as a `modes`/`models` table, as one
-    /// of their `configOptions`, or both.
+    /// `kind` is `mode`, `model` or `thought_level`. Agents report it as one of their
+    /// `configOptions`, as a `modes`/`models` table, or both. The option wins for models:
+    /// Antigravity's table repeats each model once per effort.
     fn new(info: &Value, kind: &str) -> Self {
         let pairs = |list: &Value, id: &str| {
             list.as_array().map(|l| {
@@ -79,16 +83,16 @@ impl Choice {
                     .collect()
             })
         };
-        let (table, available, current, id) = if kind == "mode" {
-            ("modes", "availableModes", "currentModeId", "id")
-        } else {
-            ("models", "availableModels", "currentModelId", "modelId")
+        let (table, available, current, id) = match kind {
+            "mode" => ("modes", "availableModes", "currentModeId", "id"),
+            "model" => ("models", "availableModels", "currentModelId", "modelId"),
+            _ => ("", "", "", ""),
         };
         let option = info["configOptions"].as_array().and_then(|options| {
             let is = |key: &str| options.iter().find(|o| o[key] == kind);
             is("category").or_else(|| is("id"))
         });
-        match option.filter(|_| !info[table].is_object()) {
+        match option.filter(|_| kind != "mode" || !info[table].is_object()) {
             Some(o) => Self {
                 config: cli::str_at(o, &["id"]).map(String::from),
                 current: cli::str_at(o, &["currentValue"]).map(String::from),
@@ -160,7 +164,8 @@ impl Params {
     /// Settings fixed when the thread starts; a change needs a new process.
     pub fn key_args(&self) -> Vec<String> {
         vec![
-            self.model.clone().unwrap_or_default(),
+            self.model.clone(),
+            self.effort.clone().unwrap_or_default(),
             format!("{:?}", self.permissions),
         ]
     }
@@ -538,8 +543,6 @@ pub struct AcpSession {
     images: AtomicBool,
     /// Slash commands from the agent's last `available_commands_update`.
     commands: Mutex<Vec<ThreadCommand>>,
-    /// Models the agent offered when the session started.
-    models: Mutex<Vec<cli::CliModel>>,
     /// Prefix of the request ids shown to the UI: a stale answer cannot hit a later process.
     generation: u64,
 }
@@ -576,7 +579,6 @@ impl AcpSession {
             native: Mutex::new(None),
             images: AtomicBool::new(false),
             commands: Mutex::new(Vec::new()),
-            models: Mutex::new(Vec::new()),
             generation: next_generation(),
         }))
     }
@@ -599,10 +601,6 @@ impl AcpSession {
 
     pub fn commands(&self) -> Vec<ThreadCommand> {
         self.commands.lock().map(|c| c.clone()).unwrap_or_default()
-    }
-
-    pub fn models(&self) -> Vec<cli::CliModel> {
-        self.models.lock().map(|m| m.clone()).unwrap_or_default()
     }
 
     pub fn accepts_images(&self) -> bool {
@@ -728,6 +726,153 @@ async fn open_session(
     opened
 }
 
+/// `initialize`; returns the agent's capabilities.
+async fn initialize(s: &AcpSession, rx: &mut Rx) -> Result<Value, String> {
+    let init = json!({
+        "protocolVersion": 1,
+        "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+    });
+    Ok(call(s, rx, "initialize", init).await?["agentCapabilities"].clone())
+}
+
+/// Chooses `value` and keeps the options the agent answers with: those of one model
+/// (its efforts) differ from the next one's.
+async fn choose_option(
+    s: &AcpSession,
+    rx: &mut Rx,
+    session: &str,
+    info: &mut Value,
+    kind: &str,
+    value: &str,
+) -> Result<(), String> {
+    let mut choice = Choice::new(info, kind);
+    if kind == "model" && choice.config.is_some() && choice.lists(value) == Some(false) {
+        // An id from the older table, such as Antigravity's `gemini-helium-high`.
+        let table = Choice::new(&json!({"models": info["models"]}), kind);
+        if table.lists(value) == Some(true) {
+            choice = table;
+        }
+    }
+    if choice.current.as_deref() == Some(value) {
+        return Ok(());
+    }
+    if choice.lists(value) == Some(false) {
+        return Err(format!("The CLI does not offer the {kind} {value}."));
+    }
+    let (method, set) = choice.request(session, kind, value);
+    let answer = call(s, rx, method, set).await?;
+    if answer["configOptions"].is_array() {
+        info["configOptions"] = answer["configOptions"].clone();
+    }
+    Ok(())
+}
+
+/// The efforts of the model the session is on. `default` is Lomi's own first entry.
+fn efforts(info: &Value) -> Vec<String> {
+    let listed = Choice::new(info, "thought_level").listed;
+    let ids = listed.unwrap_or_default().into_iter().map(|(id, _)| id);
+    ids.filter(|id| id != "default" && valid_effort(id).is_ok())
+        .collect()
+}
+
+/// What "Default" means for the session's model, where the agent says so.
+fn default_effort(info: &Value) -> Option<String> {
+    let model = Choice::new(info, "model").current?;
+    let own = table_efforts(info, &model)
+        .and_then(|l| l.iter().find(|e| e["default"] == true))
+        .and_then(|e| cli::str_at(e, &["value"]));
+    Some(own.unwrap_or("default").into())
+}
+
+/// `_meta.reasoningEfforts` of a model in Grok's table: every model's efforts at once.
+fn table_efforts<'a>(info: &'a Value, model: &str) -> Option<&'a Vec<Value>> {
+    let mut models = info["models"]["availableModels"].as_array()?.iter();
+    models.find(|m| m["modelId"] == model)?["_meta"]["reasoningEfforts"].as_array()
+}
+
+/// How long [`models`] may switch through the models to read their efforts.
+const EFFORTS_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The models a fresh agent offers, its own current one first, each with its efforts.
+/// Opens an empty session, since agents name their models nowhere else, and removes it again.
+/// An agent that cannot remove sessions gets the one named in the file `kept` back each time.
+pub async fn models(
+    s: &AcpSession,
+    rx: &mut Rx,
+    p: &Params,
+    kept: &Path,
+) -> Result<Vec<cli::CliModel>, String> {
+    let caps = initialize(s, rx).await?["sessionCapabilities"].clone();
+    let reuse = !caps["delete"].is_object() && caps["resume"].is_object();
+    let mut opened = None;
+    if let (true, Ok(id)) = (reuse, tokio::fs::read_to_string(kept).await) {
+        let again = open_session(s, rx, "session/resume", p, Some(&id), false).await;
+        opened = again.ok().map(|info| (id, info));
+    }
+    let (id, mut info) = match opened {
+        Some(x) => x,
+        None => {
+            let info = open_session(s, rx, "session/new", p, None, false).await?;
+            let id = cli::str_at(&info, &["sessionId"]).ok_or("The CLI returned no session.")?;
+            (id.to_string(), info)
+        }
+    };
+    if reuse {
+        let _ = tokio::fs::write(kept, &id).await;
+    }
+    let choice = Choice::new(&info, "model");
+    let current = choice.current.clone().unwrap_or_default();
+    let mut list: Vec<cli::CliModel> = choice
+        .listed
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(id, _)| cli::valid_model(id).is_ok())
+        .take(cli::MAX_MODELS)
+        .map(|(id, label)| cli::CliModel {
+            id,
+            label,
+            efforts: vec![],
+        })
+        .collect();
+    list.sort_by_key(|m| m.id != current);
+    if info["models"]["availableModels"]
+        .as_array()
+        .is_some_and(|l| l.iter().any(|m| m["_meta"]["reasoningEfforts"].is_array()))
+    {
+        for m in &mut list {
+            let known = table_efforts(&info, &m.id).into_iter().flatten();
+            m.efforts = known
+                .filter_map(|e| cli::str_at(e, &["value"]))
+                .filter(|e| *e != "default" && valid_effort(e).is_ok())
+                .map(String::from)
+                .collect();
+        }
+    } else if choice.config.is_some() {
+        // shortcut: models past the time limit show no efforts, raise it if a CLI needs longer.
+        let _ = tokio::time::timeout(EFFORTS_TIMEOUT, async {
+            for m in &mut list {
+                if choose_option(s, rx, &id, &mut info, "model", &m.id)
+                    .await
+                    .is_ok()
+                {
+                    m.efforts = efforts(&info);
+                }
+            }
+        })
+        .await;
+        // Some agents remember the last model as the user's default.
+        let _ = choose_option(s, rx, &id, &mut info, "model", &current).await;
+    }
+    let end = ["delete", "close"]
+        .into_iter()
+        .find(|m| caps[*m].is_object());
+    if let Some(end) = end {
+        let end = format!("session/{end}");
+        let _ = call(s, rx, &end, json!({"sessionId": id})).await;
+    }
+    Ok(list)
+}
+
 /// Handshake of a fresh process: `initialize`, then the session. A native
 /// session is resumed (or loaded); when that fails (whatever the reason, usually an
 /// unknown session) a new one replaces it. Model and mode are applied. Returns the
@@ -739,11 +884,7 @@ pub async fn start(
     p: &Params,
     native: Option<&str>,
 ) -> Result<(String, Option<String>), String> {
-    let init = json!({
-        "protocolVersion": 1,
-        "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-    });
-    let caps = call(s, rx, "initialize", init).await?["agentCapabilities"].clone();
+    let caps = initialize(s, rx).await?;
     let sessions = &caps["sessionCapabilities"];
     s.images.store(
         caps["promptCapabilities"]["image"] == true,
@@ -768,7 +909,8 @@ pub async fn start(
             None => reset = Some("The CLI cannot resume sessions.".into()),
         }
     }
-    let (id, info) = match started {
+    let resumed = started.is_some();
+    let (id, mut info) = match started {
         Some(x) => x,
         None => {
             let r = open_session(s, rx, "session/new", p, None, dirs).await?;
@@ -776,28 +918,22 @@ pub async fn start(
             (id.to_string(), r)
         }
     };
-    let models = Choice::new(&info, "model");
-    if let (Some(listed), Ok(mut slot)) = (&models.listed, s.models.lock()) {
-        *slot = listed
-            .iter()
-            .filter(|(id, _)| cli::valid_model(id).is_ok())
-            .map(|(id, label)| cli::CliModel {
-                id: id.clone(),
-                label: label.clone(),
-                efforts: vec![],
-            })
-            .collect();
+    let own = Choice::new(&info, "model");
+    // Grok has a model named like Lomi's placeholder.
+    let pick = p.model != cli::DEFAULT_MODEL || own.lists(&p.model) == Some(true);
+    if pick {
+        choose_option(s, rx, &id, &mut info, "model", &p.model).await?;
     }
-    if let Some(m) = p
-        .model
-        .as_ref()
-        .filter(|m| models.current.as_ref() != Some(m))
-    {
-        if models.lists(m) == Some(false) {
-            return Err(format!("The CLI does not offer the model {m}."));
-        }
-        let (method, set) = models.request(&id, "model", m);
-        call(s, rx, method, set).await?;
+    let effort = Choice::new(&info, "thought_level");
+    let listed = |e: &String| effort.lists(e) == Some(true);
+    // A resumed session keeps its last effort and another model takes over the previous
+    // one's, so the default has to be named. Otherwise the CLI's own settings hold.
+    let carried = resumed || (pick && own.current.as_ref() != Some(&p.model));
+    // An effort the model does not have shows as "Default" in the UI, so it means that here.
+    let wanted = p.effort.clone().filter(listed);
+    let wanted = wanted.or_else(|| default_effort(&info).filter(|e| carried && listed(e)));
+    if let Some(e) = wanted {
+        choose_option(s, rx, &id, &mut info, "thought_level", &e).await?;
     }
     let modes = Choice::new(&info, "mode");
     // Read-only and edit rely on the agent's own mode, so a refusal fails the start;
@@ -839,7 +975,8 @@ mod tests {
     fn params(permissions: Permissions) -> Params {
         Params {
             cwd: "/w".into(),
-            model: Some("m-1".into()),
+            model: "m-1".into(),
+            effort: None,
             permissions,
             agent: agent("kimi"),
             prompt: "hi".into(),
@@ -989,6 +1126,26 @@ mod tests {
     }
 
     #[test]
+    fn grok_names_the_efforts_and_the_default_of_every_model() {
+        let info = json!({
+            "models": {"currentModelId": "a", "availableModels": [
+                {"modelId": "a", "_meta": {"reasoningEfforts": [
+                    {"value": "low", "default": false}, {"value": "high", "default": true},
+                ]}},
+                {"modelId": "b"},
+            ]},
+            "configOptions": [{"id": "effort", "category": "thought_level", "options": [
+                {"value": "low"}, {"value": "default"}, {"value": "Not An Effort"},
+            ]}],
+        });
+        assert_eq!(table_efforts(&info, "a").map(Vec::len), Some(2));
+        assert_eq!(table_efforts(&info, "b"), None);
+        assert_eq!(default_effort(&info).as_deref(), Some("high"));
+        assert_eq!(efforts(&info), ["low"]);
+        assert!(efforts(&json!({})).is_empty());
+    }
+
+    #[test]
     fn choices_use_the_interface_the_agent_reports() {
         let info = json!({
             "modes": {"currentModeId": "agent", "availableModes": [{"id": "agent"}]},
@@ -1003,6 +1160,11 @@ mod tests {
         let modes = Choice::new(&info, "mode");
         assert_eq!(modes.current.as_deref(), Some("agent"));
         assert_eq!(modes.request("S", "mode", "agent").0, "session/set_mode");
+        // Antigravity's table has one entry per effort, its option one per model.
+        let mut both = info.clone();
+        both["models"] =
+            json!({"currentModelId": "a-high", "availableModels": [{"modelId": "a-high"}]});
+        assert_eq!(Choice::new(&both, "model").current.as_deref(), Some("a"));
         let models = Choice::new(&info, "model");
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
         assert_eq!(models.listed, Some(vec![pair("a", "A"), pair("b", "b")]));

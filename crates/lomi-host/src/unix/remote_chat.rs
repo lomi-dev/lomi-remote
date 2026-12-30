@@ -1409,15 +1409,25 @@ impl Ctx {
                 list.push(provider);
             }
         }
-        for p in settings.into_iter().filter(|p| p.enabled) {
-            if (ctx.resolve)(&p.cli).is_none() {
-                continue;
-            }
-            let (models, logged_in) = if ctx.probe {
-                let models = ctx.engine.cli_models(&p.cli, claude_access_token).await;
-                (models, cli::status(&p.cli).await.signed_in)
-            } else {
-                (Vec::new(), None)
+        // All at once: an agent asked for its models for the first time takes seconds.
+        let probed: Vec<_> = settings
+            .into_iter()
+            .filter(|p| p.enabled && (ctx.resolve)(&p.cli).is_some())
+            .map(|p| {
+                let (engine, cli) = (ctx.engine.clone(), p.cli.clone());
+                let probe = ctx.probe.then(|| {
+                    tokio::spawn(async move {
+                        let models = engine.cli_models(&cli, false, claude_access_token).await;
+                        (models, cli::status(&cli).await.signed_in)
+                    })
+                });
+                (p, probe)
+            })
+            .collect();
+        for (p, probe) in probed {
+            let (models, logged_in) = match probe {
+                Some(probe) => probe.await.unwrap_or_default(),
+                None => (Vec::new(), None),
             };
             let mut efforts: Vec<String> = Vec::new();
             for e in models.iter().flat_map(|m| &m.efforts) {

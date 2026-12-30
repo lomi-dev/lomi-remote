@@ -14,7 +14,7 @@ use crate::{
     storage::Owner,
     store::{self, *},
 };
-use lomi_cli_usage::catalog::Chat;
+use lomi_cli_usage::catalog::{Acp, Chat};
 use serde_json::json;
 use std::{
     collections::{HashMap, HashSet},
@@ -148,6 +148,8 @@ struct Shared {
     status: OnceLock<Box<StatusFn>>,
     /// Extra listeners (an embedded Host serving this engine remotely), by id.
     watchers: Mutex<Vec<(u64, Arc<(Box<ChangedFn>, Box<StatusFn>)>)>>,
+    /// When each agent was last asked for its models in this run; held while it is asked.
+    asked: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Instant>>>>>,
     /// Slash commands each thread's CLI last reported. Never held across `.await`.
     commands: Mutex<HashMap<String, Vec<ThreadCommand>>>,
 }
@@ -229,6 +231,7 @@ impl Engine {
             live: Mutex::new(HashMap::new()),
             status: OnceLock::new(),
             watchers: Mutex::new(Vec::new()),
+            asked: Mutex::new(HashMap::new()),
             commands: Mutex::new(HashMap::new()),
         }))
     }
@@ -381,23 +384,84 @@ impl Engine {
         }
     }
 
-    fn keep_models(&self, cli: &str, list: Vec<cli::CliModel>) {
-        if !list.is_empty() {
-            let (chat, cli) = (self.clone(), cli.to_string());
-            std::thread::spawn(move || chat.with(|i| i.store.cache_models(&cli, &list)));
+    /// The CLI's models with the efforts of each. Agents name them only inside a session, so
+    /// they are asked in one of their own: right away when nothing is known yet or `refresh`
+    /// is set, otherwise in the background, once per run, for the next start.
+    pub async fn cli_models(
+        &self,
+        cli: &str,
+        refresh: bool,
+        token: cli::AccessToken,
+    ) -> Vec<cli::CliModel> {
+        let mut list = cli::models(cli, token).await;
+        if let (true, Chat::Acp(agent)) = (list.is_empty(), cli::protocol(cli)) {
+            list = self.known_models(cli).await;
+            let (chat, id) = (self.clone(), cli.to_string());
+            let ask = tokio::spawn(async move { chat.ask_models(&id, &agent, refresh).await });
+            if list.is_empty() || refresh {
+                // A slower answer is there the next time.
+                if let Ok(Ok(asked)) = tokio::time::timeout(MODELS_WAIT, ask).await {
+                    list = asked;
+                }
+            }
         }
+        cli::with_default_model(list)
     }
 
-    /// The CLI's models. Agents that name them only inside a session offer the CLI's
-    /// default first and, after their first session, the models it listed.
-    pub async fn cli_models(&self, cli: &str, token: cli::AccessToken) -> Vec<cli::CliModel> {
-        let mut list = cli::models(cli, token).await;
-        if list.iter().all(|m| m.id == cli::DEFAULT_MODEL) {
-            let (chat, cli) = (self.clone(), cli.to_string());
-            let known =
-                tokio::task::spawn_blocking(move || chat.with(|i| i.store.cached_models(&cli)));
-            list.extend(known.await.ok().and_then(Result::ok).unwrap_or_default());
+    async fn known_models(&self, cli: &str) -> Vec<cli::CliModel> {
+        let (chat, cli) = (self.clone(), cli.to_string());
+        let known = tokio::task::spawn_blocking(move || chat.with(|i| i.store.cached_models(&cli)));
+        known.await.ok().and_then(Result::ok).unwrap_or_default()
+    }
+
+    /// Asks the agent for its models and keeps the answer; one process per CLI at a time.
+    async fn ask_models(&self, cli: &str, agent: &Acp, again: bool) -> Vec<cli::CliModel> {
+        let Some(asked) = self.0.asked.lock().ok().map(|mut m| {
+            let slot = m.entry(cli.to_string()).or_default();
+            slot.clone()
+        }) else {
+            return vec![];
+        };
+        let mut asked = asked.lock().await;
+        let known = self.known_models(cli).await;
+        // An agent that named none (not signed in, broken) is not started for every caller.
+        if !again && asked.is_some_and(|at| !known.is_empty() || at.elapsed() < MODELS_RETRY) {
+            return known;
         }
+        let list = self.list_models(cli, agent).await.unwrap_or_default();
+        *asked = Some(Instant::now());
+        if list.is_empty() {
+            return known;
+        }
+        let (chat, cli, kept) = (self.clone(), cli.to_string(), list.clone());
+        let keep = move || chat.with(|i| i.store.cache_models(&cli, &kept));
+        let _ = tokio::task::spawn_blocking(keep).await;
+        list
+    }
+
+    async fn list_models(&self, cli: &str, agent: &Acp) -> Result<Vec<cli::CliModel>, String> {
+        let bin = (self.0.hooks.resolve_cli)(cli).ok_or("The CLI is not installed.")?;
+        // A folder of its own: the user's projects and home folder may hold their own settings.
+        let cwd = self.0.root.join("agent-models");
+        tokio::fs::create_dir_all(&cwd)
+            .await
+            .map_err(|e| e.to_string())?;
+        // An agent that knows no read-only access gets no prompt here either.
+        let spec = agent_spec(agent, bin, Permissions::ReadOnly, cwd.clone());
+        let p = acp::Params {
+            cwd: cwd.to_string_lossy().into_owned(),
+            model: cli::DEFAULT_MODEL.into(),
+            effort: None,
+            permissions: Permissions::ReadOnly,
+            agent: *agent,
+            prompt: String::new(),
+            images: vec![],
+            attach_dir: String::new(),
+        };
+        let session = AcpSession::spawn(&spec, &p, |pid| self.track_group(pid))?;
+        let mut rx = session.rx().await;
+        let list = acp::models(&session, &mut rx, &p, &cwd.join(format!("{cli}.session"))).await;
+        session.kill();
         list
     }
 
@@ -1276,6 +1340,36 @@ enum Provider {
     Cli(String, std::path::PathBuf),
 }
 
+/// How long a caller waits for an agent to name its models.
+const MODELS_WAIT: Duration = Duration::from_secs(30);
+/// How soon an agent that named no models is asked again on its own.
+const MODELS_RETRY: Duration = Duration::from_secs(60);
+
+/// The process of an ACP agent held to `permissions`.
+fn agent_spec(agent: &Acp, bin: PathBuf, permissions: Permissions, cwd: PathBuf) -> cli::Spec {
+    let held = match permissions {
+        Permissions::ReadOnly => agent.read_only_args,
+        Permissions::Edit => agent.edit_args,
+        Permissions::Full => &[],
+    };
+    cli::Spec {
+        // The agent of some CLIs is a second program next to the command.
+        bin: match agent.program {
+            Some(program) => bin.with_file_name(program),
+            None => bin,
+        },
+        args: held
+            .iter()
+            .chain(agent.args)
+            .map(|a| a.to_string())
+            .collect(),
+        stdin: None,
+        interactive: true,
+        cwd,
+        env: agent.ask_env.filter(|_| permissions != Permissions::Full),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Builds the argv and working directory of a CLI send; a thread without a directory uses home.
 fn cli_job(
@@ -1366,14 +1460,8 @@ fn cli_job(
         (cli::claude_session_argv(&inv), None)
     } else if server {
         (cli::codex_server_argv(inv.permissions), None)
-    } else if let Some(agent) = &agent {
-        let held = match inv.permissions {
-            Permissions::ReadOnly => agent.read_only_args,
-            Permissions::Edit => agent.edit_args,
-            Permissions::Full => &[],
-        };
-        let args = held.iter().chain(agent.args);
-        (args.map(|a| a.to_string()).collect(), None)
+    } else if agent.is_some() {
+        (vec![], None)
     } else {
         cli::argv(&inv)
     };
@@ -1387,15 +1475,14 @@ fn cli_job(
         images: images.clone(),
         compact: !rewinding && files.is_empty() && accepted.user.content.trim() == "/compact",
     });
-    // The agent of some CLIs is a second program next to the command.
-    let bin = match agent.and_then(|agent| agent.program) {
-        Some(program) => bin.with_file_name(program),
-        None => bin,
-    };
     let acp = agent.map(|agent| {
         Box::new(acp::Params {
             cwd: inv.cwd.into(),
-            model: (inv.model != cli::DEFAULT_MODEL).then(|| inv.model.into()),
+            model: inv.model.into(),
+            effort: inv.effort.map(Into::into).or_else(|| {
+                let config = (cli_id == "kimi").then(cli::kimi_config).flatten()?;
+                cli::kimi_default_effort(&config, inv.model)
+            }),
             permissions: inv.permissions,
             agent,
             prompt: prompt.clone(),
@@ -1405,15 +1492,16 @@ fn cli_job(
     });
     CliJob {
         cli: cli_id.into(),
-        spec: cli::Spec {
-            bin,
-            args,
-            stdin,
-            interactive: live || server || agent.is_some(),
-            cwd,
-            env: agent
-                .filter(|_| thread.permissions != Permissions::Full)
-                .and_then(|agent| agent.ask_env),
+        spec: match &agent {
+            Some(agent) => agent_spec(agent, bin, thread.permissions, cwd),
+            None => cli::Spec {
+                bin,
+                args,
+                stdin,
+                interactive: live || server,
+                cwd,
+                env: None,
+            },
         },
         session,
         codex,
@@ -2943,10 +3031,7 @@ async fn run_acp(
                 r = acp::start(&session, rx, p, run.session.as_deref()) => Some(r),
             };
             match started {
-                Some(Ok(started)) => {
-                    chat.keep_models(&run.cli, session.models());
-                    started
-                }
+                Some(Ok(started)) => started,
                 Some(Err(m)) => {
                     chat.drop_acp(&job.thread_id, &session);
                     return Outcome::failed(http::redact(&m, None), String::new(), 0);
@@ -4111,6 +4196,134 @@ printf '%s\n' '{{"jsonrpc":"2.0","method":"session/update","params":{{"update":{
 read -r never
 "#
         )
+    }
+
+    /// A fake ACP agent with other efforts for each model; it logs what the client sets.
+    /// `b` is the user's own model and has no effort.
+    const ACP_EFFORTS: &str = r#"
+model=b effort=default
+while read -r line; do
+  id=${line#*'"id":'}; id=${id%%[,\}]*}
+  value=${line#*'"value":"'}; value=${value%%'"'*}
+  case "$line" in
+    *'"initialize"'*) result='{"agentCapabilities":{"sessionCapabilities":{"resume":{},"delete":{}}}}' ;;
+    *'"session/prompt"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}'
+      result='{"stopReason":"end_turn"}' ;;
+    *'"session/delete"'*) echo delete >> sets.txt; result='{}' ;;
+    *)
+      case "$line" in
+        *'"configId":"model"'*) model=$value effort=default; echo "model $value" >> sets.txt ;;
+        *'"configId":"effort"'*) effort=$value; echo "effort $value" >> sets.txt ;;
+        *'"session/resume"'*) model=a effort=low; echo resume >> sets.txt ;;
+      esac
+      case "$model" in
+        a) list='{"value":"low"},{"value":"high"},{"value":"default"}' ;;
+        b) list= ;;
+        c) list='{"value":"max"},{"value":"default"}' ;;
+      esac
+      efforts=
+      [ -n "$list" ] && efforts=",{\"id\":\"effort\",\"category\":\"thought_level\",\"currentValue\":\"$effort\",\"options\":[$list]}"
+      result="{\"sessionId\":\"0b3e8a1c-2d4f-4a6b-9c7d-1e2f3a4b5c6d\",\"modes\":{\"availableModes\":[{\"id\":\"plan\"}],\"currentModeId\":\"plan\"},\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"$model\",\"options\":[{\"value\":\"a\",\"name\":\"A\"},{\"value\":\"b\"},{\"value\":\"c\"}]}$efforts]}" ;;
+  esac
+  printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+done
+"#;
+
+    #[tokio::test]
+    async fn acp_models_come_with_their_own_efforts_before_any_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, _) = setup_cli("opencode", ACP_EFFORTS, dir.path(), false);
+        let list = engine.cli_models("opencode", false, || None).await;
+        let list: Vec<(&str, &str, String)> = list
+            .iter()
+            .map(|m| (m.id.as_str(), m.label.as_str(), m.efforts.join(" ")))
+            .collect();
+        assert_eq!(
+            list,
+            [
+                ("b", "b", String::new()),
+                ("a", "A", "low high".into()),
+                ("c", "c", "max".into())
+            ]
+        );
+        // The user's own model is put back and the session removed.
+        let sets = dir.path().join("data/agent-models/sets.txt");
+        let asked = "model a\nmodel c\nmodel b\ndelete\n";
+        assert_eq!(std::fs::read_to_string(&sets).unwrap(), asked);
+        // Known from now on; only a refresh asks again.
+        engine.cli_models("opencode", false, || None).await;
+        assert_eq!(std::fs::read_to_string(&sets).unwrap(), asked);
+        engine.cli_models("opencode", true, || None).await;
+        assert_eq!(std::fs::read_to_string(&sets).unwrap(), asked.repeat(2));
+        // An agent that cannot remove its session is asked in the same one again.
+        let dir = tempfile::tempdir().unwrap();
+        let keeps = ACP_EFFORTS.replace(r#","delete":{}"#, "");
+        let (engine, _) = setup_cli("opencode", &keeps, dir.path(), false);
+        let sets = dir.path().join("data/agent-models/sets.txt");
+        for resumed in [false, true] {
+            assert_eq!(engine.cli_models("opencode", true, || None).await.len(), 3);
+            let log = std::fs::read_to_string(&sets).unwrap();
+            assert_eq!(log.contains("resume"), resumed, "{log}");
+        }
+        // An agent that does not start leaves only the CLI's default.
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, _) = setup_cli("opencode", "exit 1", dir.path(), false);
+        let list = engine.cli_models("opencode", false, || None).await;
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, cli::DEFAULT_MODEL);
+    }
+
+    #[tokio::test]
+    async fn acp_turn_sets_the_effort_the_model_has() {
+        for (model, effort, resume, sets) in [
+            ("a", Some("high"), false, "model a\neffort high\n"),
+            // Not one of this model's: its default, not what the session ran with.
+            ("a", Some("max"), false, "model a\n"),
+            ("a", Some("max"), true, "resume\neffort default\n"),
+            ("b", Some("high"), false, ""),
+            (cli::DEFAULT_MODEL, None, false, ""),
+            // A resumed session goes back to the default by name.
+            ("a", None, true, "resume\neffort default\n"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (engine, thread) = setup_cli("opencode", ACP_EFFORTS, dir.path(), false);
+            let tid = thread.thread_id.clone();
+            let thread = engine
+                .with(|i| {
+                    if resume {
+                        let id = "0b3e8a1c-2d4f-4a6b-9c7d-1e2f3a4b5c6d";
+                        i.store.set_native_session(&tid, Some(id))?;
+                    }
+                    let change = ThreadUpdate {
+                        thread_id: tid.clone(),
+                        expected_revision: thread.revision,
+                        instance_id: None,
+                        model: Some(model.into()),
+                        title: None,
+                        effort: Some(effort.map(Into::into)),
+                        permissions: None,
+                    };
+                    i.store.update(&change, |_| Ok(()))
+                })
+                .unwrap();
+            let (tx, mut rx) = unbounded_channel();
+            let request = ThreadSend {
+                operation_id: "s1".into(),
+                thread_id: tid,
+                expected_revision: thread.revision,
+                instance_id: "opencode".into(),
+                model: model.into(),
+                text: "hi".into(),
+                attachments: vec![],
+            };
+            engine.send(request, Arc::new(Recorder(tx))).await.unwrap();
+            let (_, message) = final_of(&mut rx).await;
+            assert_eq!(message.content, "ok", "{:?}", message.error);
+            let log = std::fs::read_to_string(dir.path().join("sets.txt")).unwrap_or_default();
+            assert_eq!(log, sets, "{model} {effort:?}");
+            engine.kill_cli_groups();
+        }
     }
 
     const MODE_REFUSED: &str =
@@ -6117,6 +6330,24 @@ mod real_cli {
         engine.forget_session(&tid);
     }
 
+    /// `cargo test -p lomi-chat real_models -- --ignored --nocapture`: the models and efforts
+    /// of every installed agent, without a prompt.
+    #[tokio::test]
+    #[ignore = "starts every installed CLI"]
+    async fn real_models_of_every_installed_cli() {
+        for cli in cli::chat_clis().filter(|c| which(c).is_some()) {
+            let dir = tempfile::tempdir().unwrap();
+            let (engine, _) = real_engine(cli, dir.path(), Permissions::ReadOnly);
+            let token = || lomi_cli_usage::claude_access_token(&crate::home());
+            let list = engine.cli_models(cli, false, token).await;
+            println!("{cli}: {} models", list.len());
+            for m in &list {
+                println!("  {} | {} | {}", m.id, m.label, m.efforts.join(" "));
+            }
+            assert_ne!(list[0].id, cli::DEFAULT_MODEL, "{cli}");
+        }
+    }
+
     /// `LOMI_ACP_CLI=crush cargo test -p lomi-chat real_acp -- --ignored`: the agent named
     /// there asks before it writes, and a denial leaves the folder unchanged.
     #[tokio::test]
@@ -6153,8 +6384,6 @@ mod real_cli {
             }
         };
         println!("{cli}: {:?} {:?}", message.state, message.error);
-        let models = engine.with(|i| i.store.cached_models(&cli)).unwrap();
-        println!("models: {:?}", models);
         println!("activity: {:?}", message.activity);
         assert_eq!(asked > 0, !read_only);
         assert!(!dir.path().join("made.txt").exists());

@@ -1246,13 +1246,13 @@ impl Store {
         Ok(())
     }
 
-    /// Models the CLI's last session listed, for agents that name them nowhere else.
+    /// Models the CLI's agent last listed, for agents that name them only in a session.
     pub fn cached_models(&self, cli: &str) -> Result<Vec<crate::cli::CliModel>, String> {
         let list: Option<String> = self
             .db
             .query_row(
                 "SELECT list FROM command_cache WHERE key=?1",
-                [format!("models:{cli}")],
+                [format!("agent-models:{cli}")],
                 |r| r.get(0),
             )
             .optional()
@@ -1268,7 +1268,7 @@ impl Store {
             .execute(
                 "INSERT INTO command_cache(key, list) VALUES(?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET list=excluded.list",
-                [format!("models:{cli}"), list],
+                [format!("agent-models:{cli}"), list],
             )
             .map_err(db_err)?;
         Ok(())

@@ -21,7 +21,7 @@ use tokio::{
 const LINE_CAP: usize = 1024 * 1024;
 const STDERR_CAP: usize = 64 * 1024;
 const STDERR_SHOWN: usize = 2000;
-const MAX_MODELS: usize = 500;
+pub(crate) const MAX_MODELS: usize = 500;
 
 /// Ids of the CLIs that can run a chat.
 pub fn chat_clis() -> impl Iterator<Item = &'static str> {
@@ -89,11 +89,11 @@ pub fn valid_arg_id(id: &str, max: usize) -> bool {
         && !id.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
-/// Fallback model id meaning "omit the model flag"; real model ids are never this bare word.
+/// Fallback model id meaning "omit the model flag".
 pub const DEFAULT_MODEL: &str = "default";
 
-/// Most CLIs list nothing before their first session; offer the CLI default.
-fn with_default_model(mut list: Vec<CliModel>) -> Vec<CliModel> {
+/// Offers the CLI's own default while its models are unknown.
+pub(crate) fn with_default_model(mut list: Vec<CliModel>) -> Vec<CliModel> {
     if list.is_empty() {
         list.push(CliModel {
             id: DEFAULT_MODEL.into(),
@@ -1075,7 +1075,7 @@ pub struct CliModel {
     pub efforts: Vec<String>,
 }
 
-/// Efforts shared by every Claude Code and Antigravity model.
+/// Efforts of the Claude Code aliases and of models whose own are not reported.
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// Runs a short read-only probe; `None` on spawn failure or timeout. Returns (success, stdout+stderr).
@@ -1125,21 +1125,6 @@ pub fn parse_codex_status(success: bool, text: &str) -> Option<bool> {
     }
 }
 
-/// `agy models` lines are `<id>\t<label>`; other lines are progress output.
-pub fn parse_agy_models(text: &str) -> Vec<CliModel> {
-    text.lines()
-        .filter_map(|l| l.split_once('\t'))
-        .map(|(id, label)| (id.trim(), label.trim()))
-        .filter(|(id, _)| valid_arg_id(id, 256))
-        .take(MAX_MODELS)
-        .map(|(id, label)| CliModel {
-            id: id.into(),
-            label: if label.is_empty() { id } else { label }.into(),
-            efforts: vec![],
-        })
-        .collect()
-}
-
 /// Reads `models[]` of Codex's `models_cache.json`, keeping user-visible entries.
 pub fn parse_codex_models(json: &str) -> Vec<CliModel> {
     let Ok(v) = serde_json::from_str::<Value>(json) else {
@@ -1170,6 +1155,16 @@ pub fn parse_codex_models(json: &str) -> Vec<CliModel> {
         .collect()
 }
 
+/// The effort Kimi itself starts `model` with. Its agent carries the last one over instead,
+/// so Lomi names it when a thread has none.
+pub fn kimi_default_effort(toml: &str, model: &str) -> Option<String> {
+    let doc = toml.parse::<toml_edit::DocumentMut>().ok()?;
+    let model = doc.get("models")?.get(model)?;
+    let own = doc.get("thinking").and_then(|t| t.get("effort"));
+    let effort = own.or_else(|| model.get("default_effort"))?.as_str()?;
+    Some(effort.into())
+}
+
 /// Kimi lists model aliases as `[models."<alias>"]` tables with an optional `display_name`.
 pub fn parse_kimi_models(toml: &str) -> Vec<CliModel> {
     let Ok(doc) = toml.parse::<toml_edit::DocumentMut>() else {
@@ -1190,7 +1185,15 @@ pub fn parse_kimi_models(toml: &str) -> Vec<CliModel> {
                 .filter(|l| !l.is_empty())
                 .unwrap_or(id)
                 .into(),
-            efforts: vec![],
+            efforts: item
+                .get("support_efforts")
+                .and_then(|l| l.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.as_str())
+                .filter(|e| crate::settings::valid_effort(e).is_ok())
+                .map(String::from)
+                .collect(),
         })
         .collect()
 }
@@ -1251,6 +1254,11 @@ fn kimi_home() -> PathBuf {
     crate::home().join(".kimi-code")
 }
 
+/// Blocking.
+pub(crate) fn kimi_config() -> Option<String> {
+    read_capped(&kimi_home().join("config.toml"))
+}
+
 /// Kimi keeps its OAuth login in `credentials/*.json`; absence proves nothing (API keys, env).
 fn kimi_has_credentials() -> bool {
     std::fs::read_dir(kimi_home().join("credentials")).is_ok_and(|mut d| {
@@ -1296,10 +1304,10 @@ pub async fn status(cli: &str) -> CliStatus {
             }
         }
         "kimi" => out.signed_in = kimi_has_credentials().then_some(true),
-        // No status command: a successful model listing needs a valid session.
+        // No status command: a model listing (`<id>\t<label>` lines) needs a valid session.
         "agy" => {
             if let Some((true, text)) = probe(&bin, &["models"], 10).await {
-                out.signed_in = (!parse_agy_models(&text).is_empty()).then_some(true);
+                out.signed_in = text.contains('\t').then_some(true);
             }
         }
         // Unknown until the first message: the agent then answers or asks to sign in.
@@ -1313,6 +1321,8 @@ async fn claude_account_models(access_token: AccessToken) -> Vec<CliModel> {
     let Ok(Some(token)) = tokio::task::spawn_blocking(access_token).await else {
         return Vec::new();
     };
+    // Building the client panics without a TLS provider.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let Ok(client) = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
@@ -1335,6 +1345,16 @@ async fn claude_account_models(access_token: AccessToken) -> Vec<CliModel> {
     }
 }
 
+/// The levels a model's `capabilities.effort` marks as supported.
+fn claude_efforts(effort: &Value) -> Vec<String> {
+    let known = effort.is_object();
+    EFFORTS
+        .into_iter()
+        .filter(|e| !known || (effort["supported"] == true && effort[*e]["supported"] == true))
+        .map(String::from)
+        .collect()
+}
+
 /// Parses an Anthropic `/v1/models` page into `{id, label}` entries.
 fn parse_claude_models(body: &[u8]) -> Vec<CliModel> {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
@@ -1351,7 +1371,7 @@ fn parse_claude_models(body: &[u8]) -> Vec<CliModel> {
         out.push(CliModel {
             id: id.into(),
             label: m["display_name"].as_str().unwrap_or(id).into(),
-            efforts: vec![],
+            efforts: claude_efforts(&m["capabilities"]["effort"]),
         });
     }
     out.truncate(500);
@@ -1361,18 +1381,10 @@ fn parse_claude_models(body: &[u8]) -> Vec<CliModel> {
 /// Reads the Claude Code OAuth access token; supplied by the host application.
 pub type AccessToken = fn() -> Option<zeroize::Zeroizing<String>>;
 
+/// The models a CLI's account or files list. Empty for agents that name them only inside a
+/// session (see `Engine::cli_models`).
 pub async fn models(cli: &str, access_token: AccessToken) -> Vec<CliModel> {
-    let mut list = listed_models(cli, access_token).await;
-    if matches!(cli, "claude" | "agy") {
-        for m in &mut list {
-            m.efforts = EFFORTS.map(String::from).into();
-        }
-    }
-    list
-}
-
-async fn listed_models(cli: &str, access_token: AccessToken) -> Vec<CliModel> {
-    let list = match cli {
+    match cli {
         "claude" => {
             let listed = claude_account_models(access_token).await;
             if listed.is_empty() {
@@ -1385,7 +1397,7 @@ async fn listed_models(cli: &str, access_token: AccessToken) -> Vec<CliModel> {
                 .map(|(id, label)| CliModel {
                     id: id.into(),
                     label: label.into(),
-                    efforts: vec![],
+                    efforts: EFFORTS.map(String::from).into(),
                 })
                 .into()
             } else {
@@ -1401,28 +1413,13 @@ async fn listed_models(cli: &str, access_token: AccessToken) -> Vec<CliModel> {
                 .map(|t| parse_codex_models(&t))
                 .unwrap_or_default()
         }
-        "kimi" => {
-            let path = kimi_home().join("config.toml");
-            tokio::task::spawn_blocking(move || read_capped(&path))
-                .await
-                .ok()
-                .flatten()
-                .map(|t| parse_kimi_models(&t))
-                .unwrap_or_default()
-        }
-        "agy" => match crate::cli_bin::resolve(cli) {
-            Some(bin) => match probe(&bin, &["models"], 10).await {
-                Some((true, text)) => parse_agy_models(&text),
-                _ => vec![],
-            },
-            None => vec![],
-        },
+        "kimi" => tokio::task::spawn_blocking(kimi_config)
+            .await
+            .ok()
+            .flatten()
+            .map(|t| parse_kimi_models(&t))
+            .unwrap_or_default(),
         _ => vec![],
-    };
-    if cli == "claude" {
-        list
-    } else {
-        with_default_model(list)
     }
 }
 
@@ -2191,7 +2188,6 @@ not json"#,
         assert!(valid_model(DEFAULT_MODEL).is_ok());
         let l = with_default_model(vec![]);
         assert_eq!((l.len(), l[0].id.as_str()), (1, "default"));
-        assert_eq!(with_default_model(parse_agy_models("")).len(), 1);
     }
 
     #[test]
@@ -2259,14 +2255,14 @@ not json"#,
             ]
         );
         assert!(parse_codex_models("nope").is_empty());
-        let toml = "default_model = \"a\"\n[models.\"kimi-code/k3\"]\nprovider = \"p\"\ndisplay_name = \"K3\"\n[models.plain]\nprovider = \"p\"\n";
+        let toml = "default_model = \"a\"\n[models.\"kimi-code/k3\"]\nprovider = \"p\"\ndisplay_name = \"K3\"\nsupport_efforts = [\"low\", \"max\", \"No!\"]\ndefault_effort = \"max\"\n[models.plain]\nprovider = \"p\"\n";
         assert_eq!(
             parse_kimi_models(toml),
             vec![
                 CliModel {
                     id: "kimi-code/k3".into(),
                     label: "K3".into(),
-                    efforts: vec![]
+                    efforts: vec!["low".into(), "max".into()]
                 },
                 CliModel {
                     id: "plain".into(),
@@ -2276,12 +2272,14 @@ not json"#,
             ]
         );
         assert_eq!(
-            parse_agy_models("Fetching available models...\ngemini-x\tGemini X\n"),
-            vec![CliModel {
-                id: "gemini-x".into(),
-                label: "Gemini X".into(),
-                efforts: vec![]
-            }]
+            kimi_default_effort(toml, "kimi-code/k3").as_deref(),
+            Some("max")
+        );
+        assert_eq!(kimi_default_effort(toml, "plain"), None);
+        let own = format!("{toml}[thinking]\neffort = \"low\"\n");
+        assert_eq!(
+            kimi_default_effort(&own, "kimi-code/k3").as_deref(),
+            Some("low")
         );
     }
 
@@ -2383,6 +2381,14 @@ not json"#,
         assert_eq!(m[0].label, "Claude Opus 5.5");
         assert_eq!(m[1].label, "claude-haiku-5-5");
         assert!(parse_claude_models(b"nope").is_empty());
+        // Unknown capabilities offer every effort, known ones only what they name.
+        assert_eq!(m[0].efforts, EFFORTS);
+        let body = br#"{"data":[
+            {"id":"a","capabilities":{"effort":{"supported":true,"low":{"supported":true},"max":{"supported":true},"xhigh":null,"high":{"supported":false}}}},
+            {"id":"b","capabilities":{"effort":{"supported":false,"low":{"supported":false}}}}]}"#;
+        let m = parse_claude_models(body);
+        assert_eq!(m[0].efforts, ["low", "max"]);
+        assert!(m[1].efforts.is_empty());
     }
 
     #[test]
