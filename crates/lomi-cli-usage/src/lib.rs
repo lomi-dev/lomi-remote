@@ -30,6 +30,8 @@ const MAX_CREDENTIAL_BYTES: usize = 256 * 1024;
 const MAX_CACHE_ENTRIES: usize = 256;
 const MAX_CONCURRENT_TARGETS: usize = 8;
 const SUCCESS_TTL: Duration = Duration::from_secs(5);
+// Anthropic rate-limits its usage endpoint when it is asked every few seconds.
+const CLAUDE_SUCCESS_TTL: Duration = Duration::from_secs(180);
 const FORCE_COOLDOWN: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -1923,6 +1925,14 @@ async fn request_lock(state: &CliUsage, key: &CacheKey) -> Arc<Mutex<()>> {
     lock
 }
 
+fn success_ttl(cli: TitleCli) -> Duration {
+    if cli == TitleCli::Claude {
+        CLAUDE_SUCCESS_TTL
+    } else {
+        SUCCESS_TTL
+    }
+}
+
 async fn cached_snapshot(state: &CliUsage, key: &CacheKey, force: bool) -> Option<UsageSnapshot> {
     let mut cache = state.cache.lock().await;
     let record = cache.records.get_mut(key)?;
@@ -1936,7 +1946,7 @@ async fn cached_snapshot(state: &CliUsage, key: &CacheKey, force: bool) -> Optio
         && record.status == UsageStatus::Ready
         && record
             .last_success
-            .is_some_and(|last| now.duration_since(last) < SUCCESS_TTL);
+            .is_some_and(|last| now.duration_since(last) < success_ttl(key.namespace.cli));
     let backoff = record.next_retry.is_some_and(|retry| now < retry);
     (forced_cooldown || fresh_success || backoff).then(|| record.clone())
 }
@@ -2065,9 +2075,7 @@ async fn failed_snapshot_with_policy(
         .as_ref()
         .map(|snapshot| snapshot.failure_count.saturating_add(1))
         .unwrap_or(1);
-    let delay = failure
-        .retry_after
-        .unwrap_or_else(|| backoff_delay(count, failure.status));
+    let delay = retry_delay(failure.retry_after, count, failure.status);
     let next_retry = Instant::now() + delay;
     let mut snapshot = previous.unwrap_or_else(|| UsageSnapshot {
         status: failure.status,
@@ -2097,6 +2105,12 @@ async fn failed_snapshot_with_policy(
     cache.records.insert(key.clone(), snapshot.clone());
     prune_cache(&mut cache);
     Some(snapshot)
+}
+
+/// Anthropic sends `retry-after: 0` with a 429; obeying it alone keeps the account rate-limited.
+fn retry_delay(retry_after: Option<Duration>, failure_count: u32, status: UsageStatus) -> Duration {
+    let backoff = backoff_delay(failure_count, status);
+    retry_after.map_or(backoff, |wait| wait.max(backoff))
 }
 
 fn backoff_delay(failure_count: u32, status: UsageStatus) -> Duration {
@@ -2510,6 +2524,14 @@ mod chat_target_tests {
             CliUsage::default().cache,
             CliUsage::default().cache
         ));
+    }
+
+    #[test]
+    fn claude_usage_is_asked_for_slowly_enough_to_stay_unlimited() {
+        let limited = |wait| retry_delay(Some(wait), 1, UsageStatus::RateLimited);
+        assert_eq!(limited(Duration::from_secs(1)), Duration::from_secs(30));
+        assert_eq!(limited(Duration::from_secs(600)), Duration::from_secs(600));
+        assert!(success_ttl(TitleCli::Claude) > success_ttl(TitleCli::Codex));
     }
 
     #[test]
