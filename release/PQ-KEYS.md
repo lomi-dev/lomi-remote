@@ -37,7 +37,8 @@ the secret into the job environment:
   `LOMI_PQ_SIGN` to a prebuilt `lomi-pq-sign` binary.
 - Desktop release job: `LOMI_RELEASE_PQ_DESKTOP_KEY`, see section 4.
 
-Workflow YAML is not edited by this change; the two lines above are the requested workflow edits.
+Both workflows already pass these secrets. The production keys were generated on 2026-12-30; the
+public halves are in `crates/lomi-update-trust/src/release_manifest.rs` and `updater.rs`.
 
 ## 3. Put the public keys into the verifiers
 

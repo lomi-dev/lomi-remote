@@ -202,6 +202,7 @@ jobs:
           LOMI_TUF_SNAPSHOT_KEY: ${{ secrets.LOMI_TUF_SNAPSHOT_KEY }}
           LOMI_TUF_TIMESTAMP_KEY: ${{ secrets.LOMI_TUF_TIMESTAMP_KEY }}
           LOMI_RELEASE_INDEX_KEY: ${{ secrets.LOMI_RELEASE_INDEX_KEY }}
+          LOMI_RELEASE_PQ_HOST_KEY: ${{ secrets.LOMI_RELEASE_PQ_HOST_KEY }}
         run: python3 release/ci_publish.py assemble --tag "$RELEASE_TAG" --revision "$RELEASE_REVISION" --platforms "$REQUIRED_PLATFORMS" --bundles "$RUNNER_TEMP/bundles" --output "$RUNNER_TEMP/publication"
       - name: Publish the complete GitHub Release
         env:
